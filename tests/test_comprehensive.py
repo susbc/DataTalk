@@ -1,5 +1,5 @@
 """
-Text2SQL 智能体 - 综合功能测试套件
+数语 DataTalk - 综合功能测试套件
 覆盖全部核心功能的 30+ 测试用例
 """
 import os
@@ -524,7 +524,7 @@ _test_results = {'passed': 0, 'failed': 0, 'skipped': 0}
 def run_tests_and_generate_report():
     """运行所有测试并生成报告"""
     print("=" * 60)
-    print("Text2SQL 智能体 - 综合功能测试")
+    print("数语 DataTalk - 综合功能测试")
     print("=" * 60)
     print()
     
@@ -589,7 +589,7 @@ def run_tests_and_generate_report():
                     print(f"  ❌ {method_name}: {e}")
     
     # 生成报告
-    report_content = f"""# Text2SQL 智能体 - 综合功能测试报告
+    report_content = f"""# 数语 DataTalk - 综合功能测试报告
 
 **生成时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  
 **测试文件**: tests/test_comprehensive.py  
@@ -659,7 +659,7 @@ def run_tests_and_generate_report():
 
 ## ✅ 测试结论
 
-本次测试覆盖了 Text2SQL 智能体的全部核心功能模块：
+本次测试覆盖了数语 DataTalk 的全部核心功能模块：
 
 1. **配置系统** - 环境变量加载和验证
 2. **文本检索** - BM25+TF-IDF 混合检索算法

@@ -1,482 +1,429 @@
-"""侧边栏（自 app.py「侧边栏」段迁入）。"""
-import json
+"""侧边栏（对话工作台版 · Kimi 网页版布局）。
+
+结构（对齐 Kimi Code 网页版）：
+- 顶部吸顶区（滚动不丢失）：初始化系统 + 新建会话（主操作）
+- 品牌 Logo、新版提示横幅
+- 会话搜索 + 按时间分组的会话列表（悬浮菜单内两步确认删除）
+- 底部左下角用户块：点击弹出菜单（类似 Kimi Code）——
+  系统状态 / 功能导航（知识库管理 / 知识图谱构建 / 执行历史 / 系统信息）/ 关于
+"""
+import base64
+import html
+import io
+import time
+from functools import lru_cache
 from pathlib import Path
 
 import streamlit as st
 
 from app.bootstrap import initialize_system
-from app.ui_icons import icon_header, icon_line
-from config import (
-    APP_VERSION,
-    EMBEDDING_MODEL,
-    EMBEDDING_PROVIDER,
-    FEW_SHOT_ENABLED,
-    FEW_SHOT_TOP_K,
-    NEO4J_ENABLED,
-    SQLITE_PATH,
-    UPLOAD_MAX_BYTES,
-)
+from app.i18n import SUPPORTED_LANGS, _t, current_lang, set_lang
+from app.user_prefs import save_prefs
+from config import APP_VERSION, NEO4J_ENABLED
 from core.update_checker import get_cached_update
-from core.utils.upload_limits import UploadValidationError, read_uploaded_text
 
 project_root = Path(__file__).resolve().parent.parent
-LOGO_PATH = project_root / "assets" / "logo.png"
+# 侧栏默认展示无文字的轨道标志；点击放大后展示带「溯算编程」文字的徽标
+LOGO_PATH = project_root / "assets" / "logo_mark.png"
+LOGO_ZOOM_PATH = project_root / "assets" / "logo_badge.png"
+
+NAV_ITEMS = [
+    "SQL 对话", "知识库管理", "知识图谱构建", "数据库配置管理", "执行历史", "系统信息",
+]
+NAV_ICONS = {
+    "SQL 对话": "💬",
+    "知识库管理": "📚",
+    "知识图谱构建": "🔗",
+    "数据库配置管理": "🗄️",
+    "执行历史": "🕘",
+    "系统信息": "⚙️",
+}
+DEFAULT_NAV = "SQL 对话"
+
+_ONE_DAY = 86400
 
 
-def get_knowledge_graph_template() -> dict:
-    """返回知识图谱 JSON 导入模板。"""
-    return {
-        "version": "2.0",
-        "format": "text2sql_knowledge_graph",
-        "nodes": [
-            {
-                "label": "Database",
-                "properties": {
-                    "database_id": 1,
-                    "name": "example_db",
-                    "db_type": "mysql",
-                    "db_language": "SQL",
-                    "description": "示例数据库"
-                }
-            },
-            {
-                "label": "Table",
-                "properties": {
-                    "name": "customer",
-                    "database": "example_db",
-                    "database_id": 1,
-                    "description": "客户表",
-                    "is_view": False
-                }
-            },
-            {
-                "label": "Column",
-                "properties": {
-                    "name": "customer_id",
-                    "table_name": "customer",
-                    "database_id": 1,
-                    "data_type": "BIGINT",
-                    "description": "客户 ID",
-                    "is_primary_key": True,
-                    "is_nullable": False
-                }
-            }
-        ],
-        "edges": [
-            {
-                "type": "HAS_TABLE",
-                "start": {
-                    "label": "Database",
-                    "properties": {"database_id": 1, "name": "example_db"}
-                },
-                "end": {
-                    "label": "Table",
-                    "properties": {"database_id": 1, "name": "customer"}
-                },
-                "properties": {}
-            },
-            {
-                "type": "HAS_COLUMN",
-                "start": {
-                    "label": "Table",
-                    "properties": {"database_id": 1, "name": "customer"}
-                },
-                "end": {
-                    "label": "Column",
-                    "properties": {"database_id": 1, "table_name": "customer", "name": "customer_id"}
-                },
-                "properties": {}
-            }
-        ],
-        "databases": [
-            {
-                "database_id": 1,
-                "name": "example_db",
-                "db_type": "mysql",
-                "db_language": "SQL",
-                "description": "示例数据库"
-            }
-        ],
-        "tables": [
-            {
-                "name": "customer",
-                "database": "example_db",
-                "database_id": 1,
-                "description": "客户表",
-                "is_view": False
-            }
-        ],
-        "columns": [
-            {
-                "name": "customer_id",
-                "table_name": "customer",
-                "database_id": 1,
-                "data_type": "BIGINT",
-                "description": "客户 ID",
-                "is_primary_key": True,
-                "is_nullable": False
-            }
-        ],
-        "relationships": [
-            {
-                "relationship_type": "CONNECTS",
-                "from_table": "customer",
-                "from_database_id": 1,
-                "from_column": "customer_id",
-                "to_table": "order",
-                "to_database_id": 1,
-                "to_column": "customer_id",
-                "join_type": "LEFT JOIN",
-                "weight": 1.0,
-                "occurrence_count": 1,
-                "source": "manual"
-            }
-        ],
-        "concepts": [
-            {
-                "name": "客户域",
-                "description": "客户相关数据",
-                "tags": ["客户"],
-                "related_tables": ["customer"]
-            }
-        ]
-    }
-
-
-def _render_sidebar_logo() -> None:
-    """侧栏品牌 logo：点击放大全屏，再点击缩小。
-
-    用 components.html（同源 iframe）实现：Streamlit 的 st.markdown 会
-    剥掉内联事件属性且 <script> 不执行，iframe 内不受此限；通过
-    window.frameElement 把 iframe 自身撑满视口来模拟全屏。
-    """
-    import base64
-
-    import streamlit.components.v1 as components
-
-    data = base64.b64encode(LOGO_PATH.read_bytes()).decode()
-    full_path = project_root / "assets" / "logo_full.png"
-    data_full = (
-        base64.b64encode(full_path.read_bytes()).decode()
-        if full_path.exists() else data
-    )
-    components.html(
-        f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-html,body{{margin:0;padding:0;background:transparent;}}
-#ss-logo{{width:160px;cursor:zoom-in;display:block;}}
-</style></head><body>
-<img id="ss-logo" src="data:image/png;base64,{data}" title="点击放大" alt="溯算编程"/>
-<script>
-(function () {{
-  var img = document.getElementById('ss-logo');
-  var frame = window.frameElement;
-  var saved = frame.getAttribute('style') || '';
-  var big = false;
-  img.onclick = function () {{
-    big = !big;
-    if (big) {{
-      frame.style.cssText =
-        'position:fixed;inset:0;width:100vw;height:100vh;z-index:999999;border:0;';
-      document.body.style.background = 'rgba(15,17,26,.88)';
-      img.src = 'data:image/png;base64,{data_full}';
-      // 原图 1312×1199，按视口等比放大到 92%
-      img.style.cssText =
-        'width:min(92vw, 100.7vh);height:auto;cursor:zoom-out;position:absolute;' +
-        'top:50%;left:50%;transform:translate(-50%,-50%);';
-    }} else {{
-      frame.style.cssText = saved;
-      document.body.style.background = 'transparent';
-      img.src = 'data:image/png;base64,{data}';
-      img.style.cssText = 'width:160px;cursor:zoom-in;display:block;';
-    }}
-  }};
-}})();
-</script>
-</body></html>""",
-        height=152,
-    )
+def group_conversations(conversations: list) -> list:
+    """按更新时间分组：今天 / 最近 7 天 / 更早（键保持中文，展示时翻译）。"""
+    groups = [("今天", []), ("最近 7 天", []), ("更早", [])]
+    now = time.time()
+    for conv in conversations:
+        age = now - float(conv.get("updated_at") or 0)
+        if age < _ONE_DAY:
+            groups[0][1].append(conv)
+        elif age < 7 * _ONE_DAY:
+            groups[1][1].append(conv)
+        else:
+            groups[2][1].append(conv)
+    return [(label, items) for label, items in groups if items]
 
 
 def _render_update_banner() -> None:
-    """新版提示横幅（自动更新 spec §3.4）。
-
-    读后台检查器的线程安全缓存（非阻塞、无网络）；有新版且未按版本关闭时
-    显示 info + 下载链接 + 关闭按钮。关闭只记录被关闭的版本号，
-    更新版本出现时横幅会重新触发。
-    """
+    """新版提示横幅（自动更新）。"""
     update = get_cached_update()
     if update is None:
         return
     latest = update["latest_version"]
     if st.session_state.get("update_dismissed") == latest:
         return
-    st.info(f"🎉 发现新版本 v{latest}（当前 v{APP_VERSION}）")
-    st.link_button("下载更新", update["url"])
-    if st.button("关闭", key="dismiss_update"):
+    st.info(_t("发现新版本 v{latest}（当前 v{APP_VERSION}）").format(
+        latest=latest, APP_VERSION=APP_VERSION))
+    st.link_button(_t("下载更新"), update["url"])
+    if st.button(_t("关闭"), key="dismiss_update"):
         st.session_state["update_dismissed"] = latest
         st.rerun()
 
 
-def render_sidebar() -> None:
-    with st.sidebar:
-        if LOGO_PATH.exists():
-            _render_sidebar_logo()
-        st.markdown(icon_header("控制中心", "settings", level=1, size=22), unsafe_allow_html=True)
-
-        # 新版提示（有新版且未关闭时才渲染，不影响既有控件）
-        _render_update_banner()
-
-        # 系统状态卡片
-        st.markdown(icon_header("系统状态", "activity", level=3), unsafe_allow_html=True)
-        ctx = st.session_state.app_context
-        if st.session_state.initialized and ctx:
-            st.success("系统已初始化")
-
-            col1, col2 = st.columns(2)
-            with col1:
-                if NEO4J_ENABLED:
-                    st.markdown(icon_line("Neo4j", "network"), unsafe_allow_html=True)
-                    st.caption("已启用" if ctx.neo4j_client and ctx.neo4j_client.driver else "未连接")
-                else:
-                    st.markdown(icon_line("SQLite 模式", "database"), unsafe_allow_html=True)
-                    st.caption("元数据模式")
-            with col2:
-                st.markdown(icon_line("SQLite", "database"), unsafe_allow_html=True)
-                db_status = "已连接" if (ctx.db_client and ctx.db_client.engine) else "未连接"
-                st.caption(db_status)
-                db_path = getattr(ctx.db_client, "path", None) or SQLITE_PATH
-                st.caption(f"文件：{Path(db_path).name}")
-
-            st.markdown(icon_line("Embedding", "plug"), unsafe_allow_html=True)
-            st.caption(f"{EMBEDDING_PROVIDER}/{EMBEDDING_MODEL}")
-
-            st.markdown(icon_line("Few-Shot", "target"), unsafe_allow_html=True)
-            st.caption(f"{'已启用' if FEW_SHOT_ENABLED else '禁用'} (top {FEW_SHOT_TOP_K})")
-        else:
-            st.warning("系统未初始化")
-            with st.spinner("正在初始化系统..."):
-                init_result = initialize_system()
-                if init_result:
-                    st.success("初始化成功!")
-                    st.rerun()
-                else:
-                    st.error(
-                        st.session_state.get("initialization_error")
-                        or "初始化失败，请检查配置"
-                    )
-
-        st.divider()
-
-        # 重新初始化系统按钮
-        if st.button("重新初始化系统", use_container_width=True, type="secondary"):
-            if ctx:
-                ctx.reset()
-            for key in ['initialized', 'app_context']:
+def _render_init_button() -> None:
+    """吸顶区：初始化 / 重新初始化系统（与「新建会话」一起冻结在顶部）。"""
+    initialized = bool(st.session_state.get("initialized")
+                        and st.session_state.get("app_context"))
+    if initialized:
+        if st.button(_t("重新初始化系统"), key="reinit_top", type="secondary",
+                     use_container_width=True):
+            if st.session_state.get("app_context"):
+                st.session_state.app_context.reset()
+            for key in ["initialized", "app_context"]:
                 if key in st.session_state:
                     del st.session_state[key]
-            st.success("系统状态已重置，正在重新初始化...")
+            st.success(_t("系统状态已重置，正在重新初始化..."))
             st.rerun()
-
-        st.divider()
-
-        # 会话信息
-        st.markdown(icon_header("会话信息", "messages-square", level=3), unsafe_allow_html=True)
-        st.code(f"{st.session_state.session_id[:12]}...", language="text")
-
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button("清空历史", use_container_width=True):
-                st.session_state.history = []
-                st.session_state.last_sql = None
-                st.session_state.last_result = None
-                st.success("历史已清空")
-        with col2:
-            st.metric("会话数", len(st.session_state.get('history', [])))
-
-        st.divider()
-
-        # 知识库管理
-        st.markdown(icon_header("知识库管理", "archive", level=3), unsafe_allow_html=True)
-
-        if NEO4J_ENABLED and ctx and ctx.neo4j_client and ctx.neo4j_client.driver:
-            neo4j = ctx.neo4j_client
-            try:
-                stats = neo4j.execute_query("""
-                MATCH (n)
-                OPTIONAL MATCH (n)-[r]-()
-                RETURN
-                    count(DISTINCT n) as nodes,
-                    count(DISTINCT r) as relationships
-            """)
-                if stats:
-                    st.caption(f"节点：{stats[0].get('nodes', 0)} | 关系：{stats[0].get('relationships', 0)}")
-            except Exception:
-                st.caption("无法获取知识库统计")
-
-            col1, col2 = st.columns(2)
-            with col1:
-                if st.button("导出", use_container_width=True, type="secondary"):
-                    if st.session_state.initialized:
-                        with st.spinner("正在导出知识库..."):
-                            export_data = neo4j.export_knowledge_graph()
-                            if export_data:
-                                json_str = json.dumps(export_data, ensure_ascii=False, indent=2)
-                                st.download_button(
-                                    label="点击下载 JSON 文件",
-                                    data=json_str,
-                                    file_name=f"knowledge_graph_{st.session_state.session_id[:8]}.json",
-                                    mime="application/json",
-                                    use_container_width=True
-                                )
-            with col2:
-                st.download_button(
-                    label="下载模板",
-                    data=json.dumps(get_knowledge_graph_template(), ensure_ascii=False, indent=2),
-                    file_name="knowledge_graph_template.json",
-                    mime="application/json",
-                    use_container_width=True,
-                    help="下载可导入的知识图谱 JSON 模板"
+    else:
+        if st.button(_t("初始化系统"), key="init_top", type="secondary",
+                     use_container_width=True):
+            with st.spinner(_t("正在初始化系统...")):
+                init_result = initialize_system()
+            if init_result:
+                st.rerun()
+            else:
+                st.error(
+                    st.session_state.get("initialization_error")
+                    or _t("初始化失败，请检查配置")
                 )
 
-            uploaded_file = st.file_uploader(
-                "上传知识库 JSON 文件",
-                type=["json"],
-                accept_multiple_files=False,
-                help="上传之前导出的知识库 JSON 文件进行恢复"
+
+def _render_conversation_list(search: str) -> None:
+    """按时间分组的会话列表；删除确认留在悬浮菜单，不插入列表。"""
+    ctx = st.session_state.get("app_context")
+    store = getattr(ctx, "conversation_store", None) if ctx else None
+    if store is None:
+        st.caption(_t("会话存储不可用"))
+        return
+
+    conversations = store.list_conversations(
+        limit=200, search=search or None
+    )
+    if not conversations:
+        st.caption(_t("暂无会话，点击上方「新建会话」开始"))
+        return
+
+    current_id = st.session_state.get("current_conversation_id")
+    for label, items in group_conversations(conversations):
+        st.markdown(f'<div class="dt-conv-group">{_t(label)}</div>',
+                    unsafe_allow_html=True)
+        for conv in items:
+            _render_conversation_row(store, conv, conv["id"] == current_id)
+
+
+def _close_conversation_menus() -> None:
+    """关闭全部会话浮层，确保同时最多只有一个操作菜单。"""
+    for key in list(st.session_state.keys()):
+        if key.startswith(("confirm_del_", "menu_open_")):
+            del st.session_state[key]
+
+
+def _select_conversation(cid: str) -> None:
+    """按钮回调：切换会话后由 Streamlit 自然完成一次刷新。"""
+    st.session_state.current_conversation_id = cid
+    st.session_state.active_nav = DEFAULT_NAV
+    _close_conversation_menus()
+
+
+def _toggle_conversation_menu(cid: str) -> None:
+    """切换轻量浮层；再次点击圆点即可关闭。"""
+    menu_key = f"menu_open_{cid}"
+    was_open = bool(st.session_state.get(menu_key))
+    _close_conversation_menus()
+    if not was_open:
+        st.session_state[menu_key] = True
+
+
+def _request_delete(cid: str) -> None:
+    """进入同一浮层内的确认态。"""
+    _close_conversation_menus()
+    st.session_state[f"menu_open_{cid}"] = True
+    st.session_state[f"confirm_del_{cid}"] = True
+
+
+def _delete_conversation(store, cid: str, confirm_key: str) -> None:
+    """删除会话并清理相关 UI 状态；存储层负责实际持久化。"""
+    store.delete_conversation(cid)
+    if st.session_state.get("current_conversation_id") == cid:
+        st.session_state.current_conversation_id = None
+    st.session_state.pop(confirm_key, None)
+    st.session_state.pop(f"menu_open_{cid}", None)
+
+
+def _render_conversation_row(store, conv, is_current: bool) -> None:
+    """统一的会话卡片：标题切换会话，普通圆点按钮打开独立浮层。"""
+    cid = conv["id"]
+    title = (conv.get("title") or "新会话").strip() or "新会话"
+    confirm_key = f"confirm_del_{cid}"
+    confirming = bool(st.session_state.get(confirm_key))
+    menu_open = confirming or bool(st.session_state.get(f"menu_open_{cid}"))
+    row_classes = ["dt-conv-row"]
+    if is_current:
+        row_classes.append("is-active")
+    if menu_open:
+        row_classes.append("is-menu-open")
+
+    # 标记只负责定位紧随其后的原生分栏，不额外占据列表高度。
+    st.markdown(f'<div class="{" ".join(row_classes)}"></div>', unsafe_allow_html=True)
+    c_title, c_actions = st.columns([6, 1])
+    with c_title:
+        st.button(title, key=f"conv_{cid}", use_container_width=True,
+                  on_click=_select_conversation, args=(cid,))
+
+    with c_actions:
+        # 普通按钮 + 绝对定位容器，避免原生 expander 的描边和底板样式。
+        st.markdown('<div class="dt-conv-overflow"></div>', unsafe_allow_html=True)
+        st.button("⋯", key=f"menu_{cid}", on_click=_toggle_conversation_menu,
+                  args=(cid,))
+        if menu_open:
+            with st.container():
+                st.markdown('<div class="dt-conv-popover"></div>',
+                            unsafe_allow_html=True)
+                if confirming:
+                    st.markdown(
+                        f'<div class="dt-conv-confirm-title">{_t("删除该会话")}</div>'
+                        f'<div class="dt-conv-confirm-copy">'
+                        f'{_t("删除「{title}」？").format(title=html.escape(title))}'
+                        f'<br>{_t("此操作不可撤销")}</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.markdown('<div class="dt-conv-confirm-action"></div>',
+                                unsafe_allow_html=True)
+                    st.button(_t("确认删除"), key=f"ok_del_{cid}",
+                              use_container_width=True, on_click=_delete_conversation,
+                              args=(store, cid, confirm_key))
+                    st.markdown('<div class="dt-conv-cancel-action"></div>',
+                                unsafe_allow_html=True)
+                    st.button(_t("取消"), key=f"cancel_del_{cid}",
+                              use_container_width=True,
+                              on_click=_close_conversation_menus)
+                else:
+                    st.markdown('<div class="dt-conv-delete-action"></div>',
+                                unsafe_allow_html=True)
+                    st.button(_t("删除会话"), key=f"ask_del_{cid}",
+                              use_container_width=True, on_click=_request_delete,
+                              args=(cid,))
+
+
+def _status_dot(ok: bool) -> str:
+    return ('<span class="dt-dot dt-dot-ok"></span>' if ok
+            else '<span class="dt-dot dt-dot-bad"></span>')
+
+
+def _render_system_status() -> None:
+    """弹窗内的极简系统状态（单行）；详情见「系统信息」页。
+
+    弹窗高度有限，状态只保留一行「全部就绪/未就绪」，
+    Embedding / Few-Shot / 存储模式等细节在系统信息页展示。
+    """
+    ctx = st.session_state.get("app_context")
+    if not (st.session_state.get("initialized") and ctx):
+        st.markdown('<div class="dt-status-line">'
+                    f'<span class="dt-dot dt-dot-bad"></span>{_t("系统未初始化")}'
+                    '</div>', unsafe_allow_html=True)
+        return
+
+    db_ok = bool(ctx.db_client and ctx.db_client.engine)
+    neo4j_ok = bool(NEO4J_ENABLED and ctx.neo4j_client and ctx.neo4j_client.driver)
+    llm_ok = bool(getattr(ctx, "llm", None))
+    all_ok = db_ok and llm_ok and (neo4j_ok or not NEO4J_ENABLED)
+    st.markdown(
+        f'<div class="dt-status-line">{_status_dot(all_ok)} '
+        f'{_t("系统就绪") if all_ok else _t("存在未就绪组件")}'
+        f'<span style="color:var(--dt-muted)">{_t("（详见系统信息页）")}</span></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _render_user_menu() -> None:
+    """用户弹窗菜单（渲染在用户块上方，类似 Kimi Code 弹窗）。"""
+    active = st.session_state.get("active_nav", DEFAULT_NAV)
+
+    # 系统状态
+    _render_system_status()
+    st.divider()
+
+    # 功能导航
+    st.markdown(f'<div class="dt-side-label">{_t("功能导航")}</div>',
+                unsafe_allow_html=True)
+    for item in NAV_ITEMS:
+        icon = NAV_ICONS.get(item, "")
+        name = _t(item)
+        label = f"● {icon} {name}" if item == active else f"{icon} {name}"
+        if st.button(label, key=f"nav_{item}", use_container_width=True):
+            st.session_state.active_nav = item
+            st.session_state.user_menu_open = False
+            st.rerun()
+
+    st.divider()
+
+    # 偏好设置（夜间模式 / 语言切换，持久化到 .datatalk_prefs.json）
+    st.markdown(f'<div class="dt-side-label">{_t("偏好设置")}</div>',
+                unsafe_allow_html=True)
+    lang_options = list(SUPPORTED_LANGS.values())
+    lang_idx = lang_options.index(SUPPORTED_LANGS[current_lang()])
+    chosen_lang = st.selectbox(
+        _t("语言 / Language"), options=lang_options, index=lang_idx,
+        key="pref_lang",
+    )
+    lang_code = next(
+        code for code, name in SUPPORTED_LANGS.items() if name == chosen_lang
+    )
+    if lang_code != current_lang():
+        set_lang(lang_code)
+        save_prefs(lang=lang_code)
+        st.rerun()
+    dark = st.checkbox(
+        _t("🌙 夜间模式"),
+        value=bool(st.session_state.get("theme_dark")),
+        key="pref_dark",
+    )
+    if dark != bool(st.session_state.get("theme_dark")):
+        st.session_state.theme_dark = dark
+        save_prefs(dark=dark)
+        st.rerun()
+
+    st.divider()
+
+    # 关于
+    with st.expander(_t("关于我们")):
+        st.markdown(f"""
+**数语 DataTalk v{APP_VERSION}**
+
+{_t("数语 · AI 数据智能助手")}
+
+{_t("出品 · 溯算编程")}
+
+{_t("© 2026 溯算编程")}
+""")
+
+
+def _render_user_block() -> None:
+    """左下角用户块（整块可点击）：点击展开/收起弹窗菜单。"""
+    menu_open = bool(st.session_state.get("user_menu_open"))
+
+    # 弹窗菜单渲染在用户块上方（独立滚动，不顶走用户按钮）
+    if menu_open:
+        with st.container():
+            st.markdown('<div class="dt-menu-wrap"></div>',
+                        unsafe_allow_html=True)
+            _render_user_menu()
+
+    label = (f"数语 DataTalk · v{APP_VERSION} ▴" if menu_open
+             else f"数语 DataTalk · v{APP_VERSION} ▾")
+    # 标记 div：样式表据此把紧随其后的按钮渲染成用户卡片
+    st.markdown('<div class="dt-user-btn"></div>', unsafe_allow_html=True)
+    if st.button(label, key="user_menu_toggle", use_container_width=True):
+        st.session_state.user_menu_open = not menu_open
+        st.rerun()
+
+
+def _on_new_conversation() -> None:
+    """「新建会话」点击处理：当次运行内原子创建（不延迟到下一轮渲染），
+    并做 600ms 防抖——连点/网络重发只建一个。
+
+    未初始化时回退为延迟标志，由对话页初始化后接管。
+    """
+    now = time.time()
+    if now - float(st.session_state.get("_last_new_conv_ts") or 0) < 0.6:
+        return
+    st.session_state["_last_new_conv_ts"] = now
+
+    ctx = st.session_state.get("app_context")
+    store = getattr(ctx, "conversation_store", None) if ctx else None
+    if store is not None:
+        st.session_state.current_conversation_id = store.create_conversation()
+    else:
+        st.session_state.pending_new_conversation = True
+    st.session_state.active_nav = DEFAULT_NAV
+    st.rerun()
+
+
+@lru_cache(maxsize=1)
+def _brand_logo_data_uri() -> str:
+    """把轨道标志缩到 96px 并以 data URI 内联（侧栏头部小图，避免额外请求）。"""
+    from PIL import Image
+
+    im = Image.open(LOGO_PATH).convert("RGBA")
+    im.thumbnail((96, 96), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _render_logo() -> None:
+    """品牌区：小 logo + 数语 DataTalk 文字标（横向一排，不再占大方块）；
+    仅小 logo 可点击（透明热区只覆盖图标，文字标不响应），
+    点击弹出带「溯算编程」文字的大图徽标浮层。"""
+    st.markdown(
+        '<div class="dt-brand">'
+        f'<img class="dt-brand-logo" src="{_brand_logo_data_uri()}" alt="logo"/>'
+        '<div class="dt-brand-text">'
+        '<div class="dt-brand-zh">数语</div>'
+        '<div class="dt-brand-en">DataTalk</div>'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    # 标记 div：样式表把紧随其后的透明按钮盖到品牌区上
+    st.markdown('<div class="dt-logo-btn"></div>', unsafe_allow_html=True)
+    if st.button("", key="logo_zoom_toggle"):
+        st.session_state.logo_zoom_open = not bool(st.session_state.get("logo_zoom_open"))
+        st.rerun()
+    if st.session_state.get("logo_zoom_open"):
+        with st.container():
+            st.markdown('<div class="dt-logo-zoom"></div>', unsafe_allow_html=True)
+            # 遮罩按钮：点击任意处（含大图）关闭浮层
+            if st.button("", key="logo_zoom_close"):
+                st.session_state.logo_zoom_open = False
+                st.rerun()
+            st.image(str(LOGO_ZOOM_PATH), width=420)
+
+
+def render_sidebar() -> str:
+    """渲染侧边栏（三段式：顶部冻结 / 中部滚动 / 底部冻结），返回选中的导航项。"""
+    with st.sidebar:
+        # ── 顶部冻结区 ──
+        with st.container():
+            st.markdown('<div class="sb-zone-top"></div>', unsafe_allow_html=True)
+            if LOGO_PATH.exists():
+                _render_logo()
+
+            _render_update_banner()
+
+            # 初始化系统 + 新建会话（冻结在顶部）
+            _render_init_button()
+            if st.button(_t("＋ 新建会话"), type="primary",
+                         use_container_width=True):
+                _on_new_conversation()
+
+            search = st.text_input(
+                _t("搜索会话"), placeholder=_t("🔍  搜索会话"), key="conv_search",
+                label_visibility="collapsed",
             )
 
-            if uploaded_file is not None:
-                try:
-                    content = read_uploaded_text(uploaded_file, UPLOAD_MAX_BYTES)
-                    import_data = json.loads(content)
-                except json.JSONDecodeError as e:
-                    import_data = None
-                    st.error(f"JSON 格式异常：第 {e.lineno} 行第 {e.colno} 列，{e.msg}")
-                except UploadValidationError as e:
-                    import_data = None
-                    st.error(str(e))
+        # ── 中部滚动区 ──
+        with st.container():
+            st.markdown('<div class="sb-zone-mid"></div>', unsafe_allow_html=True)
+            _render_conversation_list(search)
 
-                if import_data is None:
-                    st.warning("格式异常，是否下载模板后按模板调整？")
-                    st.download_button(
-                        label="下载知识图谱 JSON 模板",
-                        data=json.dumps(get_knowledge_graph_template(), ensure_ascii=False, indent=2),
-                        file_name="knowledge_graph_template.json",
-                        mime="application/json",
-                        use_container_width=True
-                    )
-                else:
-                    validation = neo4j.validate_knowledge_graph_json(import_data)
-                    if not validation["valid"]:
-                        st.error("知识图谱 JSON 结构异常：")
-                        for error in validation["errors"]:
-                            st.write(f"- {error}")
-                        st.warning("是否下载模板后按模板调整？")
-                        st.download_button(
-                            label="下载知识图谱 JSON 模板",
-                            data=json.dumps(get_knowledge_graph_template(), ensure_ascii=False, indent=2),
-                            file_name="knowledge_graph_template.json",
-                            mime="application/json",
-                            use_container_width=True
-                        )
-                    else:
-                        database_refs = validation.get("database_refs", [])
-                        existing_databases = neo4j.get_existing_import_databases(import_data)
-                        if database_refs:
-                            st.caption("导入文件包含数据库：" + "、".join(
-                                str(db.get("name") or db.get("database_id")) for db in database_refs
-                            ))
+        # ── 底部冻结区 ──
+        with st.container():
+            st.markdown('<div class="sb-zone-bot"></div>', unsafe_allow_html=True)
+            _render_user_block()
 
-                        if existing_databases:
-                            st.warning(
-                                "检测到导入文件中的数据库图谱已存在："
-                                + "、".join(str(db.get("name") or db.get("database_id")) for db in existing_databases)
-                                + "。请确认是否覆盖这些数据库的现有图谱。"
-                            )
-                            confirm_import = st.checkbox(
-                                "确认覆盖已存在数据库图谱",
-                                key="confirm_overwrite_import_kg"
-                            )
-                            import_clicked = st.button(
-                                "覆盖并导入",
-                                type="primary",
-                                use_container_width=True,
-                                disabled=not confirm_import,
-                                key="overwrite_import_kg_btn"
-                            )
-                            overwrite = True
-                        else:
-                            st.info("未检测到同名或同 ID 数据库图谱，将直接导入。")
-                            import_clicked = st.button(
-                                "直接导入",
-                                type="primary",
-                                use_container_width=True,
-                                key="direct_import_kg_btn"
-                            )
-                            overwrite = False
-
-                        if import_clicked:
-                            with st.spinner("正在导入知识库..."):
-                                result = neo4j.import_knowledge_graph(import_data, overwrite=overwrite)
-                                if "error" in result:
-                                    st.error(f"导入失败：{result['error']}")
-                                else:
-                                    st.success(
-                                        f"导入完成：{result['nodes']} 个节点，"
-                                        f"{result['relationships']} 个关系"
-                                    )
-                                    if ctx:
-                                        ctx.reset()
-                                    for key in ['initialized', 'app_context']:
-                                        if key in st.session_state:
-                                            del st.session_state[key]
-                                    st.rerun()
-
-            col_clear1, col_clear2 = st.columns([3, 1])
-            with col_clear1:
-                if "confirm_clear_kg" not in st.session_state:
-                    st.session_state.confirm_clear_kg = False
-                clear_confirm = st.checkbox("确认清除", key="confirm_clear_kg",
-                                            help="勾选后点击清除按钮将删除所有知识图谱数据")
-            with col_clear2:
-                clear_btn = st.button("清除知识库", use_container_width=True, type="secondary",
-                                     disabled=not clear_confirm)
-
-            if clear_btn:
-                if st.session_state.initialized:
-                    with st.spinner("正在清除知识库..."):
-                        result = neo4j.clear_knowledge_graph()
-                        if "error" in result:
-                            st.error(f"清除失败：{result['error']}")
-                        else:
-                            st.success(f"已删除 {result['nodes']} 个节点，{result['relationships']} 个关系")
-                            if ctx:
-                                ctx.reset()
-                            for key in ['initialized', 'app_context']:
-                                if key in st.session_state:
-                                    del st.session_state[key]
-                            if "confirm_clear_kg" in st.session_state:
-                                del st.session_state.confirm_clear_kg
-                            st.success("知识库已清除，系统将重新初始化...")
-                            st.rerun()
-        else:
-            st.caption("Neo4j 未启用")
-
-        st.divider()
-
-        # 关于
-        st.markdown(icon_header("关于", "info", level=3), unsafe_allow_html=True)
-        st.markdown("""
-    **溯算编程 · Text2SQL 智能体 v1.0**
-
-    基于本地知识库的 SQL 智能生成系统
-
-    **核心技术**:
-    - BM25 + FAISS 混合检索
-    - LangChain + LLM 智能生成
-    - SQLFluff 语法校验
-    - Neo4j/SQLite 双模式
-    """)
-
-        st.markdown("---")
-        st.caption("© 2026 溯算编程")
+    return st.session_state.get("active_nav", DEFAULT_NAV)

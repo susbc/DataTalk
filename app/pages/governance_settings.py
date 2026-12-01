@@ -4,6 +4,7 @@
 使正确性内核可以热开关，而不必修改 .env 后重启。
 """
 # ruff: noqa: E402
+from app.i18n import _t
 from app.ui_icons import icon_header
 import streamlit as st
 from pathlib import Path
@@ -65,6 +66,8 @@ _FLOAT_WIDGET_KEYS = (
 
 # 纠错次数上限刻意用自描述字符串而非 format_func：Streamlit 的 AppTest 会以
 # str(value) 反查 options，格式化标签与原始值不一致时无法渲染测试。
+# 选项串前导数字参与解析（repair_choice_value 按第一个空格切分），
+# 翻译必须保留 "0 — " / "1 — " 前缀
 _REPAIR_ATTEMPT_CHOICES = ("0 — 校验失败即拒绝", "1 — 允许一次纠错")
 
 
@@ -121,21 +124,21 @@ def apply_governance_config(updates: dict) -> tuple[bool, str]:
     """把治理配置变更交给 `reload_governance` 事务式重载。"""
     ctx = st.session_state.get("app_context")
     if not ctx:
-        return False, "系统未初始化，无法应用治理配置"
+        return False, _t("系统未初始化，无法应用治理配置")
     if not updates:
-        return True, "配置未发生变化"
+        return True, _t("配置未发生变化")
     try:
-        with st.spinner("正在重新加载语义治理配置..."):
+        with st.spinner(_t("正在重新加载语义治理配置...")):
             ctx.reload_governance(**updates)
     except ApplicationConfigurationError as e:
         # 该异常的消息按设计只含配置键名、不含取值，可安全展示
         log_safe_exception("governance_config_reload", e)
-        return False, f"配置未生效：{e}"
+        return False, _t("配置未生效：{err}").format(err=e)
     except Exception as e:
         log_safe_exception("governance_config_reload", e)
-        return False, "配置未生效，详情请查看 logs/app.log 中的错误编号"
+        return False, _t("配置未生效，详情请查看 logs/app.log 中的错误编号")
     logger.info(f"语义治理配置已更新：{sorted(updates)}")
-    return True, f"已应用 {len(updates)} 项治理配置变更"
+    return True, _t("已应用 {n} 项治理配置变更").format(n=len(updates))
 
 
 def _collect_desired() -> dict:
@@ -181,7 +184,7 @@ def _submit(current: dict, desired: dict, ctx=None) -> None:
         st.session_state["_gov_reseed"] = True
         refreshed = current_governance_config(ctx)
         st.caption(
-            "当前生效："
+            _t("当前生效：")
             + describe_status(
                 refreshed,
                 active_semantic_version(getattr(ctx, "semantic_registry", None)),
@@ -191,7 +194,8 @@ def _submit(current: dict, desired: dict, ctx=None) -> None:
 
 def show_governance_settings() -> None:
     """渲染语义治理与执行预检设置面板。"""
-    st.markdown(icon_header("语义治理与执行预检", "shield-check", level=3), unsafe_allow_html=True)
+    st.markdown(icon_header(_t("语义治理与执行预检"), "shield-check", level=3),
+                unsafe_allow_html=True)
 
     ctx = st.session_state.get("app_context")
     current = current_governance_config(ctx)
@@ -207,128 +211,129 @@ def show_governance_settings() -> None:
     )
     st.caption(describe_status(current, semantic_version))
     st.caption(
-        "开关变更会事务式重建治理组件；语义快照由 "
-        f"`{current['semantic_model_dir']}/{current['semantic_datasource']}.yaml` "
-        "自动编译，校验失败时保持原有配置不变。"
+        _t("开关变更会事务式重建治理组件；语义快照由 `{path}` 自动编译，校验失败时保持原有配置不变。"
+           ).format(
+            path=f"{current['semantic_model_dir']}/{current['semantic_datasource']}.yaml"
+        )
     )
-    st.caption("语义治理仅支持 MySQL（SQLite 模式下不可用）")
+    st.caption(_t("语义治理仅支持 MySQL（SQLite 模式下不可用）"))
 
     # ── 语义治理 ──
-    with st.expander("── 语义治理 ──", expanded=False):
+    with st.expander(_t("── 语义治理 ──"), expanded=False):
         gov_enabled = st.toggle(
-            "启用语义治理",
+            _t("启用语义治理"),
             value=bool(current['semantic_governance_enabled']),
             key="cfg_gov_semantic_governance_enabled",
-            help="开启后执行前做表/字段/关联/指标/时间维度/策略的确定性校验",
+            help=_t("开启后执行前做表/字段/关联/指标/时间维度/策略的确定性校验"),
         )
         st.text_input(
-            "数据源",
+            _t("数据源"),
             value=str(current['semantic_datasource']),
             key="cfg_gov_semantic_datasource",
-            help="对应 semantic_models/<数据源>.yaml；仅允许字母、数字、下划线和连字符",
+            help=_t("对应 semantic_models/<数据源>.yaml；仅允许字母、数字、下划线和连字符"),
         )
         col_chars, col_items = st.columns(2)
         with col_chars:
             st.number_input(
-                "语义上下文最大字符",
+                _t("语义上下文最大字符"),
                 min_value=1, max_value=100_000,
                 value=int(current['semantic_context_max_chars']),
                 key="cfg_gov_semantic_context_max_chars",
             )
         with col_items:
             st.number_input(
-                "语义上下文最大条目",
+                _t("语义上下文最大条目"),
                 min_value=1, max_value=10_000,
                 value=int(current['semantic_context_max_items']),
                 key="cfg_gov_semantic_context_max_items",
             )
         st.radio(
-            "模型纠错次数上限",
-            options=list(_REPAIR_ATTEMPT_CHOICES),
+            _t("模型纠错次数上限"),
+            options=[_t(c) for c in _REPAIR_ATTEMPT_CHOICES],
             index=repair_choice_index(int(current['sql_repair_max_attempts'])),
             key="cfg_gov_sql_repair_max_attempts",
             horizontal=True,
-            help="设计上限恒为 1；纠错输入只含结构化错误码与最小语义切片",
+            help=_t("设计上限恒为 1；纠错输入只含结构化错误码与最小语义切片"),
         )
         if gov_enabled:
             if semantic_version:
-                st.info(f"激活语义版本：{semantic_version}")
+                st.info(_t("激活语义版本：{version}").format(version=semantic_version))
             else:
-                st.info("语义快照尚未加载，保存时将编译并激活")
+                st.info(_t("语义快照尚未加载，保存时将编译并激活"))
 
     # ── MySQL EXPLAIN 预检 ──
-    with st.expander("── MySQL EXPLAIN 预检 ──", expanded=False):
+    with st.expander(_t("── MySQL EXPLAIN 预检 ──"), expanded=False):
         st.toggle(
-            "启用 EXPLAIN 预检",
+            _t("启用 EXPLAIN 预检"),
             value=bool(current['sql_explain_enabled']),
             key="cfg_gov_sql_explain_enabled",
             disabled=not gov_enabled,
-            help="需先启用语义治理；预检与正式查询共用只读连接与超时上限",
+            help=_t("需先启用语义治理；预检与正式查询共用只读连接与超时上限"),
         )
         if not gov_enabled:
-            st.caption("语义治理关闭时不可启用预检")
+            st.caption(_t("语义治理关闭时不可启用预检"))
         col_explain_timeout, col_explain_rows = st.columns(2)
         with col_explain_timeout:
             st.number_input(
-                "预检超时 (毫秒)",
+                _t("预检超时 (毫秒)"),
                 min_value=1, max_value=3_600_000,
                 value=int(current['sql_explain_timeout_ms']),
                 key="cfg_gov_sql_explain_timeout_ms",
             )
         with col_explain_rows:
             st.number_input(
-                "估算扫描行数上限",
+                _t("估算扫描行数上限"),
                 min_value=0, max_value=1_000_000_000,
                 value=int(current['sql_explain_max_estimated_rows']),
                 key="cfg_gov_sql_explain_max_estimated_rows",
-                help="0 表示不按估算行数拒绝",
+                help=_t("0 表示不按估算行数拒绝"),
             )
 
     # ── 执行范围与安全 ──
-    with st.expander("── 执行范围与安全 ──", expanded=False):
+    with st.expander(_t("── 执行范围与安全 ──"), expanded=False):
         st.caption(
-            f"当前 SQL 方言：`{current['sql_dialect']}`"
-            "（语义治理仅支持 mysql，如需修改请编辑 .env 后重启）"
+            _t("当前 SQL 方言：`{dialect}`（语义治理仅支持 mysql，如需修改请编辑 .env 后重启）"
+               ).format(dialect=current['sql_dialect'])
         )
         col_rows, col_timeout = st.columns(2)
         with col_rows:
             st.number_input(
-                "最大返回行数",
+                _t("最大返回行数"),
                 min_value=1, max_value=100_000,
                 value=int(current['sql_query_max_rows']),
                 key="cfg_gov_sql_query_max_rows",
             )
         with col_timeout:
             st.number_input(
-                "查询超时 (毫秒)",
+                _t("查询超时 (毫秒)"),
                 min_value=1, max_value=3_600_000,
                 value=int(current['sql_query_timeout_ms']),
                 key="cfg_gov_sql_query_timeout_ms",
             )
         st.number_input(
-            "SQL 最大长度",
+            _t("SQL 最大长度"),
             min_value=1, max_value=100_000,
             value=int(current['sql_max_length']),
             key="cfg_gov_sql_max_length",
         )
         st.toggle(
-            "强制查询范围校验",
+            _t("强制查询范围校验"),
             value=bool(current['sql_scope_enforcement']),
             key="cfg_gov_sql_scope_enforcement",
-            help="关闭后不再拦截越权表访问，仅建议在隔离环境调试时使用",
+            help=_t("关闭后不再拦截越权表访问，仅建议在隔离环境调试时使用"),
         )
         st.text_area(
-            "禁用表（逗号或换行分隔）",
+            _t("禁用表（逗号或换行分隔）"),
             value=format_blocked_tables(current['sql_blocked_tables']),
             key="cfg_gov_sql_blocked_tables",
             height=88,
-            help="这些表即使用户提问命中也会被 POLICY_DENIED 拒绝",
+            help=_t("这些表即使用户提问命中也会被 POLICY_DENIED 拒绝"),
         )
 
     # ── 高级：进程内缓存与 TTL ──
-    with st.expander("── 高级（进程内缓存与 TTL）──", expanded=False):
+    with st.expander(_t("── 高级（进程内缓存与 TTL）──"), expanded=False):
         st.number_input(
-            "已预备请求上限",
+            _t("已预备请求上限"),
             min_value=1, max_value=4_096,
             value=int(current['max_prepared_requests']),
             key="cfg_gov_max_prepared_requests",
@@ -336,14 +341,14 @@ def show_governance_settings() -> None:
         col_prep, col_hist = st.columns(2)
         with col_prep:
             st.number_input(
-                "已预备请求存活时间 (秒)",
+                _t("已预备请求存活时间 (秒)"),
                 min_value=0.0, max_value=3_600.0, step=1.0,
                 value=float(current['prepared_request_ttl_seconds']),
                 key="cfg_gov_prepared_request_ttl_seconds",
             )
         with col_hist:
             st.number_input(
-                "治理历史绑定存活时间 (秒)",
+                _t("治理历史绑定存活时间 (秒)"),
                 min_value=0.0, max_value=3_600.0, step=1.0,
                 value=float(current['governed_history_binding_ttl_seconds']),
                 key="cfg_gov_governed_history_binding_ttl_seconds",
@@ -351,11 +356,11 @@ def show_governance_settings() -> None:
 
     col_save, col_reset = st.columns([1, 1])
     with col_save:
-        if st.button("保存并重新加载治理配置", use_container_width=True,
+        if st.button(_t("保存并重新加载治理配置"), use_container_width=True,
                      type="primary", key="btn_save_gov"):
             _submit(current, _collect_desired(), ctx)
 
     with col_reset:
-        if st.button("↩恢复 .env 默认治理配置", use_container_width=True,
+        if st.button(_t("↩恢复 .env 默认治理配置"), use_container_width=True,
                      key="btn_reset_gov"):
             _submit(current, governance_defaults(), ctx)

@@ -94,6 +94,10 @@ def _launch(ctx: FakeContext) -> AppTest:
     at = AppTest.from_file(str(APP_PY), default_timeout=90)
     at.session_state["initialized"] = True
     at.session_state["app_context"] = ctx
+    # 工作台改为导航路由：模型配置面板在「系统信息」页，需先切过去
+    at.session_state["active_nav"] = "系统信息"
+    # 侧栏系统状态文案在左下角用户弹窗菜单里，需先展开
+    at.session_state["user_menu_open"] = True
     at.run()
     assert not at.exception, f"app.py 渲染异常：{at.exception}"
     return at

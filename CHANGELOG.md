@@ -5,6 +5,202 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased] - 2026-11-23（对话式工作台 + 会话记忆）
+
+### Added
+
+- **血缘知识库统一挂载与受控覆盖（2026-11-26）**：标准血缘 JSON 与 SQL 血缘
+  解析导入共用目标知识库选择器，可补充到图谱已有 Database，也可新建同时携带
+  `id/database_id` 的知识库节点；已有 `DERIVES_TO/DEPENDS_ON` 关系会预先计数并
+  要求明确勾选覆盖确认，清理与新写入处于同一原子批次，且保留元数据节点与旧版
+  `CONNECTS` 业务关系。目标模式下 ODS/DIM/DWD/DWM/DWS/ADS 自动补建 Layer 并
+  统一挂载同一数仓知识库，不再按层拆成多个数据库选项。生成侧 Schema 查询兼容
+  `HAS_TABLE/HAS_COLUMN` 与 `CONTAINS` 两套结构，候选表及血缘 notes 均按对话页
+  当前选择的知识库过滤，并将 Schema 表 ID 传入局部血缘检索。
+
+- **血缘知识库（2026-11-26，按《方案.md》§1-§13 重构）**：新增
+  `core/lineage/` 六模块，把数仓元数据、Hive SQL 血缘解析与 Text2SQL
+  上下文串成一条链。**标准血缘 JSON v1.0**：`metadata/layers/domains/
+  databases/tables/processes/sql_versions/table_lineage/column_lineage/
+  dependency_lineage/parse_issues` 顶层结构，稳定 ID（§3.4，
+  `table:{catalog}:{env}:{db}.{tbl}` 等），`core/lineage/template.py`
+  内置 ODS/DWD/DWS/ADS 四层模板；**知识图谱构建页**新增「SQL 血缘解析」
+  页签（粘贴 Hive 任务 SQL → sqlglot AST 解析，禁正则 §2.2）与标准模板
+  下载，Tab1 上传标准血缘 JSON 时自动识别走校验 + 幂等导入；**解析器**
+  `HiveSqlLineageParser` 用 `build_scope` 作用域穿透 CTE/子查询，覆盖
+  INSERT/CTAS/SELECT、JOIN、CASE/聚合/CAST/窗口、静态/动态分区；分类
+  按 §6.5（DIRECT/CAST/AGGREGATION/CONDITIONAL/WINDOW/UDF/CONSTANT/
+  EXPRESSION），依赖覆盖 JOIN_KEY/FILTER/HAVING/GROUP_BY/WINDOW_*/
+  PARTITION_FILTER；**歧义不猜（§1.3）**：同名字段歧义、SELECT *、UDF
+  黑盒只记 `parse_issues` 并置 PARTIAL，绝不生成猜测边；**质量标记**
+  SUCCESS/PARTIAL/FAILED + parse_issues（§9.2）；**校验器**
+  `LineageValidator` 查 ID 唯一性、引用完整性、partition_key 存在性、
+  类型不一致降级 Warning；**导入** `LineageNeo4jLoader` 按 §7.3 顺序
+  UNWIND+MERGE 幂等装载（§7.1 七约束 + §7.2 四索引），字段血缘多源拆边
+  共用 lineage_group_id，全部写操作包在 `atomic_writes` 原子批次；
+  **查询** `LineageQueryRepository`（§8：表/字段上下游、影响范围、
+  任务 SQL 版本，深度上限 10）；**生成侧增强**（§13）
+  `LineageContextBuilder` 按问题检索局部子图（中文二元组 + 英文小写分词），
+  渲染表注释/数据粒度/分区推荐过滤/主键/推荐 JOIN 键/字段加工口径文本块，
+  每条事实带 source_type/confidence/verification_status 标注，任何失败
+  降级为空串不阻断生成主链路；经 `schema_info['notes']` 注入
+  `format_schema_info` 提示词。旧版 `core/graph_builder/` 流水线保留，
+  两种 JSON 导入格式并存自动识别。新增 `tests/test_lineage.py` 33 例。
+
+- **活体数据库支持（2026-11-26）**：对话页「目标数据库」下拉新增
+  MySQL / Hive / Oracle / OceanBase / openGauss / GoldenDB 六个执行目标，
+  与本地 SQLite、Neo4j 库并列可选。新增 `core/live_db/` 包：
+  `registry` 集中维护每种库的 SQLAlchemy 方言前缀、解析方言映射
+  （OceanBase/GoldenDB→mysql，openGauss→postgres）、默认端口与驱动模块；
+  `manager` 按方言惰性建引擎（逐查询短连接、pool_pre_ping），统一执行
+  （行数截断语义与 SQLite 路径一致、Decimal/datetime/bytes 转 JSON 安全类型）
+  与 Schema 反射（供生成提示词）。连接配置走环境变量
+  `LIVE_DB_<KEY>_URL`（整串）或 `_HOST/_PORT/_USER/_PASSWORD/_DATABASE`
+  （散件），launcher .env 模板已附说明；未配置时选项仍可选、caption 标注
+  「（连接未配置）」、执行返回可操作的配置提示。执行路由：会话 meta 透传
+  `db_target="live:<dialect>"`，`SQLGenerator.execute_sql` 据此走外部引擎；
+  生成侧 `_parse_dialect` 把品牌方言映射回协议母方言后再做 sqlglot/SQLFluff
+  解析与 prompt 切换，未知方言不再打断校验链路。驱动依赖
+  PyMySQL/oracledb/PyHive/thrift/psycopg2 已入 requirements.txt 与
+  packaging/constraints.txt（懒加载，未配置不触发导入）。
+
+- **夜间模式 + 中英文切换（2026-11-25）**：入口在左下角用户菜单弹窗的
+  「偏好设置」区（语言 selectbox + 🌙 夜间模式 checkbox）。偏好持久化到项目根
+  `.datatalk_prefs.json`（已加入 .gitignore），重启/刷新后自动恢复。
+  架构：新增 `app/user_prefs.py`（load/save/apply_prefs_to_session，损坏回落默认）
+  与 `app/i18n.py`（`_t(中文原文)` 以中文为键查 `_EN` 字典，未命中回落中文；
+  内部标识如导航键 `active_nav`、会话默认标题「新会话」不翻译、仅译展示）；
+  全站约 300 条文案包 `_t()`（侧栏 / 对话页 / 执行历史 / 系统信息 / 知识库 /
+  知识图谱构建 / 模型配置 / 语义治理 / 页脚）。暗色通过追加 `DARK_CSS`
+  覆盖 `--dt-*` 设计变量 + Streamlit 原生控件（输入框 / 按钮 / selectbox 及其
+  body 下 portal 弹层 / chat_input / 代码块 / expander / metric / 上传器）；
+  自定义组件全部走 `--dt-*` 变量自动换肤。已知限制：`st.dataframe` 为 canvas
+  绘制保持浅色主题。修复：init_session_state 须先于 inject_global_styles
+  （原顺序导致偏好文件中的夜间模式在冷启动时不生效）。
+- **侧栏品牌区改版（2026-11-25）**：占大块的 128px logo 缩为小标志 +
+  「数语 / DataTalk」文字标（横向一排，`_brand_logo_data_uri` 把轨道标志
+  内联为 96px data URI 免额外请求），右侧空白不再浪费；整块品牌区仍可点击
+  放大展示带「溯算编程」文字的徽标浮层（覆盖按钮几何同步改为 56px 全宽）。
+  热区对齐修复：覆盖按钮改用负边距精确重叠品牌区（原 absolute 方案因兄弟关系
+  错位只盖住图标条带，点文字无法放大）。
+  热区收窄：按需求改为仅小 logo（40px）可点击放大，「数语 / DataTalk」文字标
+  不响应。关键是 Streamlit 会给 .stButton 写内联 width（侧栏全宽），样式表
+  压不过，须对 .stButton 用 `width: 44px !important` 才收窄热区。
+- **暗色细节修复（2026-11-25）**：① 对话输入框——白底其实在
+  `.stChatInputContainer`（testid 挂在 textarea 上）与钉底悬浮层
+  `.stChatFloatingInputContainer`，连同占位符与发送按钮一并覆盖；
+  ② 会话行 ✕ 删除按钮——带 help 提示的按钮 DOM 被 tooltip 元素包裹
+  （`.stButton` 非直接父级），原 `.stButton > button` 子选择器从未命中
+  （亮色下也是白底默认按钮），改后代选择器 `.stButton button`；
+  ③ 当前会话高亮 `.dt-conv-active` 暗色下改深红底浅红字；
+  ④ 语言下拉弹层挂在 body portal，选择器去 `.stApp` 限定并压除
+  baseweb 高亮项的内联浅色背景。
+- **对话式工作台**：UI 由单页 Tab 重构为左侧栏 + 主区对话流（`app/pages/chat.py`）。
+  左侧栏含品牌 logo、朱红「新建会话」按钮、搜索框、按今天/最近 7 天/更早分组的
+  会话列表（重命名/删除，删除级联清理消息）；主区含页头（会话标题 + 面包屑 +
+  目标数据库选择器，按会话记忆选择）、按日期分隔的对话流（用户气泡右对齐，
+  助手卡片含步骤/SQL 块/结果表格/👍👎/重新生成/导出 CSV）、空会话欢迎页
+  （5 个示例问题一键直达生成）；首问自动生成会话标题（24 字符截断）。
+- **会话管理**：`core/conversation/store.py` `ConversationStore`，SQLite 同库独立表
+  （`conversations` / `chat_messages`），按调用开连接 + 线程锁；超上限自动裁剪最旧；
+  经 `ApplicationContext.conversation_store` 暴露，随上下文 reset/shutdown。
+- **多轮对话与长短期记忆**：`core/memory/`——`short_term.py` 按用户消息切轮取
+  最近 N 轮窗口；`long_term.py` 每 N 条助手消息触发 LLM 滚动摘要 + 事实抽取
+  （JSON 解析，失败静默不影响对话）；`context.py` 组装【长期记忆】+【近期对话】。
+  链路注入：`core/chain/prompts.py` 系统提示词新增 conversation_context 规则
+  （untrusted 数据，转义 + 限长），`create_sql_generation_messages` /
+  `sql_chain` / `core/sql/generator.py` 全链路透传 `conversation_context` 参数
+  （提示词预算双分支均含 context 权重）。
+- **配置**：`CONVERSATION_MAX_RECORDS`（500）、`MEMORY_SHORT_TERM_TURNS`（10）、
+  `MEMORY_LONGTERM_INTERVAL`（4）、`MEMORY_SUMMARY_MAX_CHARS`（600）；
+  `env.example` 同步说明。
+- **测试**：`tests/test_conversation_memory.py` 15 用例（会话存储 + 长短期记忆）。
+
+### Changed
+
+- **侧栏布局（Kimi 网页版）**：三段式冻结——顶部「初始化系统 + 新建会话 + 搜索」与
+  底部用户块始终可见（flex 列 + 中部 overflow 滚动），中部会话列表独立滚动；
+  左下角用户块为整块可点击卡片，点击后在用户块上方弹出菜单（系统状态 / 功能导航 /
+  关于我们）；菜单为绝对定位浮层卡片——白底圆角阴影、悬浮在用户块上方、
+  不占布局不顶走用户按钮，限高 42vh 内部滚动、收进顶部冻结区下方，点导航项自动收起；
+  会话条目去掉 emoji 前缀，每行悬停 ✕ 两步确认删除（不再只藏在「会话操作」里）。
+- **导航路由**：`app.py` 改为路由式分发，侧栏功能导航五项——SQL 对话 /
+  知识库管理 / 知识图谱构建 / 执行历史 / 系统信息；原侧栏知识库管理职能迁入
+  独立页 `app/pages/knowledge_management.py`。
+- **执行历史页**（`app/pages/history.py`）：改读持久化历史，新增「在对话中打开」
+  （回填新会话并跳转 SQL 对话页）。
+- **样式**：`app/styles.py` 重写为工作台视觉（朱红 `--dt-accent: #E0492F` +
+  暖白纸面 `#FBFAF7`），`.dt-user-bubble` / `.dt-sql-card` / `.dt-result-card` 等。
+- **系统信息页**：补充「执行目标：SQLite 业务库」caption；侧栏系统状态块补回
+  「存储：Neo4j/SQLite 双模式」。
+- **修复误创建会话（2026-11-25）**：「新建会话」改为点击当次原子创建
+  （原延迟标志跨 rerun、连点会建两个），并加 600ms 防抖；渲染期不再隐式建会话——
+  `_ensure_conversation` 拆为无副作用的 `_active_conversation_id` +
+  `_create_conversation`，当前会话被删/失效（含他标签页删除、超上限裁剪）时
+  回到欢迎页而不是凭空新建；发送消息、点示例问题仍是合法的创建时机。
+- **侧栏精简（2026-11-25）**：移除「会话操作」expander（重命名入口）——删除已
+  由每行 ✕ 两步确认覆盖，重命名由首问自动生成标题覆盖，入口冗余。
+- **侧栏布局微调（2026-11-25）**：消除 Streamlit 侧栏默认上下 96px 内边距——
+  品牌 logo 贴顶、底部用户块贴底（`stSidebarUserContent` padding 收紧为
+  4px 24px）；功能导航五项加图标（💬 SQL 对话 / 📚 知识库管理 /
+  🔗 知识图谱构建 / 🕘 执行历史 / ⚙️ 系统信息），当前项仍为 ● 前缀。
+- **商标点击放大（2026-11-25）**：修复 logo 放大失效——Streamlit 原生全屏
+  按钮须悬停才出现、且挂在图片右上角外侧（悬停移过去即消失），侧栏内几乎
+  点不到；改为整块 logo 可点击：透明按钮负边距盖在 logo 上，点击弹出
+  全屏暗色遮罩 + 居中大图，点任意处关闭。遮罩与卡片用
+  `100vw/100vh`（侧栏祖先带 transform，fixed 的 inset 会被约束在侧栏内）；
+  大图直接居中于遮罩之上，无白底卡片。
+- **商标图替换（2026-11-25）**：侧栏默认展示无文字的蓝色数字轨道标志
+  （`assets/logo_mark.png`，128px），点击放大后展示带「溯算编程」文字的徽标
+  （`assets/logo_badge.png`）；两张图已修剪透明边距，覆盖层尺寸同步调整
+  （128×125，负边距 -125px - 0.8rem）。原 `assets/logo.png` 保留未删。
+- **用户菜单浮层（2026-11-24 修订）**：弹窗内系统状态由 5 行压缩为 1 行
+  「系统就绪/存在未就绪组件」（Embedding / Few-Shot / 存储模式等细节移至
+  系统信息页「数据库配置」块展示）；浮层不再收进顶部冻结区下方，弹出时覆盖
+  整个侧栏（标准弹窗行为），高度上限放宽为 `calc(100vh - 130px)`、
+  内部滚动——小窗口下全部导航项可直接点达，不再被遮挡。
+- **整体样式审查（2026-11-24）**：全部五个页面统一 `dt-header` 页头
+  （`render_page_header(title, crumb)`，`app/styles.py` 提供），节标题降为四级，
+  与页头拉开层级；知识库管理页「导出 / 下载模板」由整宽按钮改紧凑小按钮；
+  欢迎卡上移 10vh 视觉居中；文件上传器蓝色 dropzone 收进暖色主题；
+  对话页 👍/👎 改窄列、执行/重新生成占宽列；页脚版本号改读 `APP_VERSION`
+  （原硬编码 v1.0）并统一 `.dt-footer` 样式；对话页「执行目标」caption 随
+  所选数据库动态显示，默认名提取为 `BUSINESS_DB_NAME`（config）。
+- **样式表清理**：删除死代码（`.dt-user-block` 系列、`.dt-chip-row`、kg 页无样式的
+  hero/badge 标记、弹窗 caret）；合并重复的 `primary:hover` 规则；
+  侧栏按钮基线规则归拢到「侧栏控件基线」一节；色板补 `--dt-ok/--dt-bad` 变量。
+- **杂项**：助手头像外链（dicebear）改本地 emoji，离线零外部请求；
+  清理 `chat.py` 未使用的 `Optional` / `SQL_QUERY_MAX_ROWS` 导入。
+- **测试适配**：AppTest 启动预设 `active_nav="系统信息"`（模型配置面板所在页）与
+  `user_menu_open=True`（系统状态文案在用户弹窗菜单内）；
+  架构守护入口 `app.pages.chat.show_chat` 与 CSS 断言 `.dt-user-bubble`。
+
+### Removed
+
+- `app/pages/sql_generation.py`（由 `app/pages/chat.py` 对话工作台取代）。
+
+### Fixed
+
+- **血缘解析器规则增强（2026-11-26）**：支持同脚本 `CREATE TABLE` 元数据 DDL
+  （含 COMMENT / NOT NULL / PARTITIONED BY / STORED AS），注册表与字段节点并
+  沉淀为 schema 供同脚本后续 INSERT 目标对齐与未限定字段消歧；列在列列表与
+  PARTITIONED BY 重复出现时去重并标记分区键；修复静态分区 + 已知 schema 时
+  目标列对齐误把分区列计入位置的偏移 bug（静态分区列剔除、动态分区列追加到
+  列尾）；INSERT 目标 schema 未知时 issue 提示新增「附目标表 CREATE TABLE
+  DDL」指引。
+
+  第二轮增强（真实 35 语句全链路脚本驱动）：新增 `CREATE DATABASE`（注册库
+  节点）、`SET` 会话配置（SUCCESS 无边）、`UNION ALL` 多分支 INSERT（拉链表
+  形态，分支独立作用域、共用目标对齐、边 ID 带分支序号保证唯一、表级血缘按
+  源表去重）；修复窗口函数 `partition_by` 为列表导致 `'list' object has no
+  attribute 'find_all'` 崩溃（依赖发射兼容列表逐项展开）；修复 CTE 作用域
+  继承兄弟 CTE 导致同名列误判歧义——未限定字段仅在当前 SELECT 实际
+  FROM/JOIN 的源中解析（注意 sqlglot 的 FROM 参数键为 `from_`）；PARTITIONED
+  BY 独有的分区列补登记为字段节点（含类型/分区标记），消除校验误报。解析
+  失败时清空上一次解析结果，不再残留过期数据。真实脚本验证：35/35 SUCCESS、
+  零 issue、104 条字段血缘 / 22 条表级血缘 / 49 条依赖、引用校验零错误。
+
+
 ## [Unreleased] - 2026-11-20（开源协议 Apache 2.0）
 
 ### Added

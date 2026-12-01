@@ -180,12 +180,21 @@ class ApplicationContext:
         self._llm = None
         self._neo4j_client = None
         self._db_client = None
+        self._conversation_store = None
         self._embedding_factory = None
         self._knowledge_retriever = None
         self._sql_generator = None
         self._sql_chain = None
         self._semantic_registry = None
         self._correctness_pipeline = None
+        # 多 Agent 组件
+        self._metadata_service = None
+        self._context_manager = None
+        self._agent_service = None
+        # 活体库执行器：config 可注入（测试/嵌入式），缺省从环境变量构建
+        from core.live_db import LiveDbManager
+        injected = config.get("live_db_manager")
+        self._live_manager = injected if injected is not None else LiveDbManager()
 
     @property
     def config(self) -> Dict[str, Any]:
@@ -215,6 +224,11 @@ class ApplicationContext:
             return self._db_client
 
     @property
+    def conversation_store(self):
+        with self._reload_lock:
+            return self._conversation_store
+
+    @property
     def embedding_factory(self):
         with self._reload_lock:
             return self._embedding_factory
@@ -223,6 +237,11 @@ class ApplicationContext:
     def knowledge_retriever(self):
         with self._reload_lock:
             return self._knowledge_retriever
+
+    @property
+    def live_manager(self):
+        with self._reload_lock:
+            return self._live_manager
 
     @property
     def sql_generator(self):
@@ -243,6 +262,21 @@ class ApplicationContext:
     def correctness_pipeline(self):
         with self._reload_lock:
             return self._correctness_pipeline
+
+    @property
+    def metadata_service(self):
+        with self._reload_lock:
+            return self._metadata_service
+
+    @property
+    def context_manager(self):
+        with self._reload_lock:
+            return self._context_manager
+
+    @property
+    def agent_service(self):
+        with self._reload_lock:
+            return self._agent_service
 
     @property
     def initialization_error(self):
@@ -271,6 +305,7 @@ class ApplicationContext:
             self._init_sql_chain()
             self._init_governance()
             self._init_sql_generator()
+            self._init_agent_services()
             self._load_knowledge_base()
             self._load_few_shot_history()
 
@@ -336,6 +371,28 @@ class ApplicationContext:
         )
         if not self._db_client.connect():
             logger.warning("SQLite 连接失败，历史记录功能可能不可用")
+
+        # 会话存储（对话工作台）：与应用同库、独立表；
+        # 仅依赖 sqlite_path，不参与 LLM/Embedding 热重载组件图。
+        from core.conversation.store import ConversationStore
+        try:
+            self._conversation_store = ConversationStore(
+                path=self._config.get('sqlite_path', default_path),
+                max_conversations=self._config.get('conversation_max_records', 500),
+            )
+        except Exception as e:
+            self._conversation_store = None
+            logger.warning(f"会话存储初始化失败：{e}")
+
+        # 显式对话上下文管理器：多 Agent 任务状态持久化
+        from core.conversation.context_manager import ConversationContextManager
+        try:
+            self._context_manager = ConversationContextManager(
+                db_path=self._config.get('sqlite_path', default_path),
+            )
+        except Exception as e:
+            self._context_manager = None
+            logger.warning(f"对话上下文管理器初始化失败：{e}")
 
     def _init_embedding(self):
         """初始化 Embedding Factory"""
@@ -497,6 +554,7 @@ class ApplicationContext:
             knowledge_retriever=knowledge_retriever,
             sql_chain=sql_chain,
             db_client=self._db_client,
+            live_manager=self._live_manager,
             config=self._generator_config(config),
             neo4j_client=(
                 self._neo4j_client
@@ -515,6 +573,36 @@ class ApplicationContext:
             config=self._config,
             correctness_pipeline=self._correctness_pipeline,
         )
+
+    def _init_agent_services(self):
+        """初始化多 Agent 服务（Router / MetadataService / AgentService）。"""
+        from core.agents import AgentContext, build_default_agent_service
+        from core.metadata.service import MetadataService
+
+        # 统一元数据服务
+        self._metadata_service = MetadataService(
+            neo4j_client=self._neo4j_client,
+            db_client=self._db_client,
+            live_manager=self._live_manager,
+        )
+
+        # 多 Agent 统一入口
+        agent_context = AgentContext(
+            llm=self._llm,
+            neo4j_client=self._neo4j_client,
+            db_client=self._db_client,
+            conversation_store=self._conversation_store,
+            sql_generator=self._sql_generator,
+            knowledge_retriever=self._knowledge_retriever,
+            live_manager=self._live_manager,
+            semantic_registry=self._semantic_registry,
+            correctness_pipeline=self._correctness_pipeline,
+            metadata_service=self._metadata_service,
+            context_manager=self._context_manager,
+            config=self.config,
+        )
+        self._agent_service = build_default_agent_service(agent_context)
+        logger.info("多 Agent 服务初始化完成")
 
     @staticmethod
     def _validate_reload_updates(
@@ -629,6 +717,8 @@ class ApplicationContext:
             self._semantic_registry = semantic_registry
             self._correctness_pipeline = correctness_pipeline
             self._sql_generator = sql_generator
+            # 多 Agent 服务依赖 LLM / SQLGenerator，热重载后同步重建
+            self._init_agent_services()
             self._initialized = True
 
     def reload_llm(self, **updates: Any) -> None:
@@ -940,6 +1030,7 @@ class ApplicationContext:
         self._llm = None
         self._neo4j_client = None
         self._db_client = None
+        self._conversation_store = None
         self._embedding_factory = None
         self._knowledge_retriever = None
         self._sql_generator = None
@@ -955,12 +1046,20 @@ class ApplicationContext:
             self._neo4j_client.close()
         if self._db_client:
             self._db_client.close()
+        if self._conversation_store:
+            self._conversation_store.close()
         # 释放 Embedding 缓存
         if self._embedding_factory:
             try:
                 self._embedding_factory.clear_cache()
             except Exception as e:
                 logger.warning(f"Embedding 缓存释放失败：{e}")
+        # 释放活体库引擎
+        if self._live_manager:
+            try:
+                self._live_manager.dispose()
+            except Exception as e:
+                logger.warning(f"活体库引擎释放失败：{e}")
         logger.info("应用上下文已关闭")
 
 
@@ -1013,6 +1112,11 @@ def create_app_context_from_env() -> ApplicationContext:
         'few_shot_enabled': config.FEW_SHOT_ENABLED,
         'few_shot_top_k': config.FEW_SHOT_TOP_K,
         'few_shot_min_similarity': config.FEW_SHOT_MIN_SIMILARITY,
+        # 对话与记忆
+        'conversation_max_records': config.CONVERSATION_MAX_RECORDS,
+        'memory_short_term_turns': config.MEMORY_SHORT_TERM_TURNS,
+        'memory_longterm_interval': config.MEMORY_LONGTERM_INTERVAL,
+        'memory_summary_max_chars': config.MEMORY_SUMMARY_MAX_CHARS,
         # SQL
         'sql_dialect': config.SQL_DIALECT,
         'sql_validation_enabled': config.SQL_VALIDATION_ENABLED,

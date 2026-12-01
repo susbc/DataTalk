@@ -52,7 +52,7 @@ AppDir:
       cat > "$TARGET_APPDIR/usr/share/applications/com.susuan.text2sql-agent.desktop" <<'EOF'
       [Desktop Entry]
       Type=Application
-      Name=溯算 Text2SQL 智能体
+      Name=数语 DataTalk
       Comment=自然语言转 SQL 智能体（内置示例数据，首跑见 README_FIRST_RUN.txt）
       Exec=text2sql-agent
       Icon=text2sql-agent

@@ -6,6 +6,7 @@ from config import (
     BM25_B,
     BM25_K1,
     BM25_WEIGHT,
+    CONVERSATION_MAX_RECORDS,
     DENSE_WEIGHT,
     EMBEDDING_API_BASE,
     EMBEDDING_API_KEY,
@@ -30,6 +31,9 @@ from config import (
     LLM_MODEL,
     LLM_PROVIDER,
     MAX_PREPARED_REQUESTS,
+    MEMORY_LONGTERM_INTERVAL,
+    MEMORY_SHORT_TERM_TURNS,
+    MEMORY_SUMMARY_MAX_CHARS,
     NEO4J_CONNECTION_TIMEOUT,
     NEO4J_DATABASE,
     NEO4J_ENABLED,
@@ -111,6 +115,11 @@ def initialize_system():
         'embedding_api_key': EMBEDDING_API_KEY, 'embedding_api_base': EMBEDDING_API_BASE,
         'few_shot_enabled': FEW_SHOT_ENABLED, 'few_shot_top_k': FEW_SHOT_TOP_K,
         'few_shot_min_similarity': FEW_SHOT_MIN_SIMILARITY,
+        # 对话与记忆
+        'conversation_max_records': CONVERSATION_MAX_RECORDS,
+        'memory_short_term_turns': MEMORY_SHORT_TERM_TURNS,
+        'memory_longterm_interval': MEMORY_LONGTERM_INTERVAL,
+        'memory_summary_max_chars': MEMORY_SUMMARY_MAX_CHARS,
     })
 
     if app_ctx.ensure_initialized():

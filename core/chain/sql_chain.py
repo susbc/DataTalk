@@ -45,7 +45,8 @@ class SQLGenerationChain:
     def _build_generate_messages(self, user_query: str, schema_info: Dict,
                                   knowledge_results: Optional[List[Tuple[Dict, float]]],
                                   few_shot_examples: str,
-                                  semantic_context: str = "") -> List:
+                                  semantic_context: str = "",
+                                  conversation_context: str = "") -> List:
         """统一的消息构建逻辑"""
         formatted_schema = self._format_schema(schema_info)
         formatted_knowledge = self._format_knowledge(knowledge_results)
@@ -55,6 +56,7 @@ class SQLGenerationChain:
             knowledge_info=formatted_knowledge,
             few_shot_examples=few_shot_examples or "",
             semantic_context=semantic_context,
+            conversation_context=conversation_context,
         )
 
     def _process_llm_response(self, response_content: str,
@@ -164,7 +166,8 @@ class SQLGenerationChain:
                  knowledge_results: Optional[List[Tuple[Dict, float]]] = None,
                  session_id: Optional[str] = None,
                  few_shot_examples: Optional[str] = None,
-                 semantic_context: str = "") -> Dict[str, Any]:
+                 semantic_context: str = "",
+                 conversation_context: str = "") -> Dict[str, Any]:
         """生成 SQL（同步）"""
         self.stats['total_requests'] += 1
 
@@ -175,6 +178,7 @@ class SQLGenerationChain:
                 knowledge_results,
                 few_shot_examples or "",
                 semantic_context,
+                conversation_context,
             )
             logger.info(
                 f"调用 LLM 生成 SQL：query_id={text_fingerprint(user_query)}, "
@@ -202,7 +206,8 @@ class SQLGenerationChain:
                              knowledge_results: Optional[List[Tuple[Dict, float]]] = None,
                              session_id: Optional[str] = None,
                              few_shot_examples: Optional[str] = None,
-                             semantic_context: str = "") -> Dict[str, Any]:
+                             semantic_context: str = "",
+                             conversation_context: str = "") -> Dict[str, Any]:
         """生成 SQL（异步）"""
         self.stats['total_requests'] += 1
 
@@ -213,6 +218,7 @@ class SQLGenerationChain:
                 knowledge_results,
                 few_shot_examples or "",
                 semantic_context,
+                conversation_context,
             )
             logger.info(
                 f"异步调用 LLM 生成 SQL：query_id={text_fingerprint(user_query)}, "
@@ -339,7 +345,8 @@ class SQLGenerationChain:
         columns = schema_info.get('columns', [])
         relationships = schema_info.get('relationships', [])
         return self.prompt_templates.format_schema_info(
-            tables=tables, columns=columns, relationships=relationships
+            tables=tables, columns=columns, relationships=relationships,
+            notes=schema_info.get('notes'),
         )
 
     def _format_knowledge(self, knowledge_results: Optional[List[Tuple[Dict, float]]]) -> str:

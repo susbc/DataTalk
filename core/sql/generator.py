@@ -25,6 +25,7 @@ from ..history.proof import (
     GovernedHistorySave,
     HistoryProofIssuer,
 )
+from ..live_db import LIVE_DB_DIALECTS, LiveDbError, LiveDbManager, is_live_dialect
 from ..retrieval.bm25_tfidf import KnowledgeRetriever
 from ..utils.log_sanitizer import log_safe_exception, text_fingerprint
 from .dialect_detector import SQLDialectDetector
@@ -60,13 +61,15 @@ class SQLGenerator:
                  config: Optional[Dict] = None,
                  neo4j_client=None,
                  correctness_pipeline=None,
-                 history_proof_issuer: HistoryProofIssuer | None = None):
+                 history_proof_issuer: HistoryProofIssuer | None = None,
+                 live_manager: Optional[LiveDbManager] = None):
         self.llm = llm
         self.knowledge_retriever = knowledge_retriever
         self.sql_chain = sql_chain
         self.db_client = db_client
         self.config = config or {}
         self.neo4j_client = neo4j_client
+        self.live_manager = live_manager
         self.correctness_pipeline = correctness_pipeline
         self._history_proof_issuer = history_proof_issuer
         history_capacity = validate_history_max_records(
@@ -118,7 +121,7 @@ class SQLGenerator:
 
     def _detect_dialect_and_db(self, user_query: str,
                                  target_dialect: Optional[str],
-                                 target_database_id: Optional[int]) -> Tuple[str, Optional[int]]:
+                                 target_database_id: Optional[Any]) -> Tuple[str, Optional[Any]]:
         """检测方言和目标数据库"""
         if target_dialect:
             return target_dialect, target_database_id
@@ -134,6 +137,16 @@ class SQLGenerator:
                 "SQL_DIALECT 在启用 SEMANTIC_GOVERNANCE_ENABLED 时仅支持 mysql"
             )
         return "mysql"
+
+    def _parse_dialect(self, dialect: Any) -> str:
+        """把活体库品牌方言（oceanbase/goldendb/...）映射到解析方言。
+
+        sqlglot / SQLFluff 只认协议母方言；不映射的话未知方言会让
+        constrain/scope/validate 整条链路报「无法解析」。
+        """
+        if is_live_dialect(dialect):
+            return LIVE_DB_DIALECTS[dialect].parse_dialect
+        return dialect if isinstance(dialect, str) else "sqlite"
 
     def _switch_dialect_if_needed(self, dialect: str):
         """按需切换方言（避免重建整个 SQLChain）"""
@@ -767,7 +780,10 @@ class SQLGenerator:
         knowledge_results = self._retrieve_knowledge(final_query, detected_database_id)
         few_shot_examples = self._get_few_shot_examples(final_query) if use_few_shot else ""
         schema_info = self._get_schema_info(database_id=detected_database_id)
-        self._switch_dialect_if_needed(detected_dialect)
+        # 活体库品牌方言映射到协议母方言后再切换（prompts/解析共用 sql_chain.dialect）
+        self._switch_dialect_if_needed(self._parse_dialect(detected_dialect))
+        self._attach_lineage_notes(
+            schema_info, final_query, database_id=detected_database_id)
         return {
             'final_query': final_query,
             'detected_dialect': detected_dialect,
@@ -778,7 +794,7 @@ class SQLGenerator:
         }
 
     def _prepare_pipeline(self, user_query: str, target_dialect: Optional[str],
-                          target_database_id: Optional[int],
+                          target_database_id: Optional[Any],
                           use_few_shot: bool) -> Dict[str, Any]:
         """同步准备生成上下文。"""
         use_few_shot = use_few_shot and self.config.get('few_shot_enabled', True)
@@ -798,7 +814,7 @@ class SQLGenerator:
         )
 
     async def _prepare_pipeline_async(self, user_query: str, target_dialect: Optional[str],
-                                      target_database_id: Optional[int],
+                                      target_database_id: Optional[Any],
                                       use_few_shot: bool) -> Dict[str, Any]:
         """异步准备生成上下文，避免阻塞异步 LLM 查询改写。"""
         use_few_shot = use_few_shot and self.config.get('few_shot_enabled', True)
@@ -821,7 +837,8 @@ class SQLGenerator:
                     auto_save_history: bool = True,
                     use_few_shot: bool = True,
                     target_dialect: Optional[str] = None,
-                    target_database_id: Optional[int] = None) -> Dict[str, Any]:
+                    target_database_id: Optional[Any] = None,
+                    conversation_context: str = "") -> Dict[str, Any]:
         """生成 SQL 的主入口（同步）"""
         logger.info(
             f"开始生成 SQL：query_id={text_fingerprint(user_query)}, chars={len(user_query)}"
@@ -855,7 +872,8 @@ class SQLGenerator:
                 schema_info=ctx['schema_info'],
                 knowledge_results=ctx['knowledge_results'],
                 session_id=session_id,
-                few_shot_examples=ctx['few_shot_examples']
+                few_shot_examples=ctx['few_shot_examples'],
+                conversation_context=conversation_context,
             )
             if self.correctness_pipeline is not None:
                 generation_kwargs['semantic_context'] = semantic_context
@@ -872,7 +890,7 @@ class SQLGenerator:
             else:
                 self._validate_generation_result(
                     result,
-                    ctx['detected_dialect'],
+                    self._parse_dialect(ctx['detected_dialect']),
                     result['allowed_tables'],
                     result['allowed_schemas'],
                 )
@@ -903,7 +921,8 @@ class SQLGenerator:
                                  auto_save_history: bool = True,
                                  use_few_shot: bool = True,
                                  target_dialect: Optional[str] = None,
-                                 target_database_id: Optional[int] = None) -> Dict[str, Any]:
+                                 target_database_id: Optional[Any] = None,
+                                 conversation_context: str = "") -> Dict[str, Any]:
         """生成 SQL 的异步入口"""
         logger.info(
             f"开始异步生成 SQL：query_id={text_fingerprint(user_query)}, chars={len(user_query)}"
@@ -937,7 +956,8 @@ class SQLGenerator:
                 schema_info=ctx['schema_info'],
                 knowledge_results=ctx['knowledge_results'],
                 session_id=session_id,
-                few_shot_examples=ctx['few_shot_examples']
+                few_shot_examples=ctx['few_shot_examples'],
+                conversation_context=conversation_context,
             )
             if self.correctness_pipeline is not None:
                 generation_kwargs['semantic_context'] = semantic_context
@@ -954,7 +974,7 @@ class SQLGenerator:
             else:
                 self._validate_generation_result(
                     result,
-                    ctx['detected_dialect'],
+                    self._parse_dialect(ctx['detected_dialect']),
                     result['allowed_tables'],
                     result['allowed_schemas'],
                 )
@@ -981,26 +1001,78 @@ class SQLGenerator:
 
         return result
 
-    def _get_schema_info(self, database_id: Optional[int] = None) -> Dict:
+    def _attach_lineage_notes(self, schema_info: Dict[str, Any],
+                              user_query: str,
+                              database_id: Optional[Any] = None) -> None:
+        """按当前知识库检索血缘，把数仓知识注入 schema_info['notes']。
+
+        仅在 Neo4j 图谱可用时执行；检索/查询任何失败都静默降级，
+        绝不影响生成主链路。已带 notes（上游已注入）时不重复检索。
+        """
+        if schema_info.get("notes"):
+            return
+        client = self.neo4j_client
+        if not client or not getattr(client, 'driver', None):
+            return
+        if isinstance(database_id, str) and database_id.startswith("live:"):
+            return
+        try:
+            from ..lineage import LineageContextBuilder
+            builder = LineageContextBuilder(client)
+            table_ids = [
+                t.get('table_id') or t.get('id')
+                for t in schema_info.get('tables', [])
+            ]
+            notes = builder.build_notes(
+                user_query,
+                [str(t) for t in table_ids if t],
+                database_id=database_id,
+            )
+            if notes:
+                schema_info['notes'] = notes
+        except Exception as exc:
+            logger.warning(f"血缘上下文注入跳过：{exc}")
+
+    def _get_schema_info(self, database_id: Optional[Any] = None) -> Dict:
         """获取 Schema 信息"""
+        # 活体库目标优先：database_id 形如 "live:<dialect>"（字符串标识）
+        if isinstance(database_id, str) and database_id.startswith("live:"):
+            if self.live_manager is not None:
+                return self._get_schema_from_live(database_id[5:])
+            logger.warning("活体库 Schema 不可用：live_manager 未装配")
+            return {'tables': [], 'columns': [], 'relationships': []}
         if self.neo4j_client and getattr(self.neo4j_client, 'driver', None):
             return self._get_schema_from_neo4j(database_id)
         if self.db_client:
             return self._get_schema_from_db(database_id)
         return {'tables': [], 'columns': [], 'relationships': []}
 
-    def _get_schema_from_neo4j(self, database_id: Optional[int] = None) -> Dict:
+    def _get_schema_from_live(self, dialect: str) -> Dict:
+        """从活体数据库反射 Schema（反射失败降级为空 schema，不阻断生成）。"""
+        try:
+            if not self.live_manager.is_configured(dialect):
+                logger.warning(f"活体库 {dialect} 未配置连接，Schema 为空")
+                return {'tables': [], 'columns': [], 'relationships': []}
+            return self.live_manager.get_schema(dialect)
+        except LiveDbError as exc:
+            logger.warning(f"活体库 Schema 反射失败 dialect={dialect}: {exc}")
+            return {'tables': [], 'columns': [], 'relationships': []}
+
+    def _get_schema_from_neo4j(self, database_id: Optional[Any] = None) -> Dict:
         """从 Neo4j 获取完整 Schema（表 + 列 + 关系）"""
         try:
             if database_id is not None:
+                # 同时兼容旧版 HAS_TABLE/HAS_COLUMN 与血缘 CONTAINS 结构。
                 tables_result = self.neo4j_client.execute_query("""
-                    MATCH (d:Database {database_id: $database_id})-[:HAS_TABLE]->(t:Table)
-                    OPTIONAL MATCH (t)-[:HAS_COLUMN]->(c:Column)
-                    RETURN t.name as table_name, t.description as table_comment,
+                    MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t:Table)
+                    WHERE d.database_id = $database_id OR d.id = $database_id
+                    OPTIONAL MATCH (t)-[:HAS_COLUMN|CONTAINS]->(c:Column)
+                    RETURN t.id as table_id, t.name as table_name,
+                           coalesce(t.description, t.comment) as table_comment,
                            collect({
                                column_name: c.name,
-                               column_type: c.type,
-                               column_comment: c.description,
+                               column_type: coalesce(c.type, c.data_type),
+                               column_comment: coalesce(c.description, c.comment),
                                is_primary_key: c.is_primary_key,
                                is_nullable: c.is_nullable,
                                table_name: t.name
@@ -1011,6 +1083,7 @@ class SQLGenerator:
                 all_columns = []
                 for row in tables_result:
                     tables.append({
+                        'table_id': row.get('table_id'),
                         'table_name': row['table_name'],
                         'table_comment': row.get('table_comment', '')
                     })
@@ -1018,10 +1091,13 @@ class SQLGenerator:
                         if col.get('column_name'):
                             all_columns.append(dict(col))
 
-                # 获取关系（CONNECTS 类型，带权重信息）
+                # CONNECTS 只保留与当前库表相关的业务关系。
                 rel_result = self.neo4j_client.execute_query("""
+                    MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(scoped:Table)
+                    WHERE d.database_id = $database_id OR d.id = $database_id
+                    WITH collect(DISTINCT scoped) AS scope_tables
                     MATCH (t1:Table)-[r:CONNECTS]->(t2:Table)
-                    WHERE t1.database_id = $database_id OR t2.database_id = $database_id
+                    WHERE t1 IN scope_tables OR t2 IN scope_tables
                     RETURN t1.name as from_table, t2.name as to_table,
                            r.relationship_type as type, r.join_type as join_type,
                            r.join_sql as join_sql, r.from_column as from_column,
@@ -1104,8 +1180,13 @@ class SQLGenerator:
                     user_query: Optional[str] = None,
                     semantic_version: Optional[str] = None,
                     session_id: Optional[str] = None,
-                    content_sha256: Optional[str] = None) -> Dict[str, Any]:
-        """执行 SQL"""
+                    content_sha256: Optional[str] = None,
+                    execution_target: Optional[str] = None) -> Dict[str, Any]:
+        """执行 SQL。
+
+        execution_target：活体库目标标识 "live:<dialect>"（会话 meta 透传）；
+        缺省走本地 SQLite 执行路径，行为与历史版本一致。
+        """
         if self.correctness_pipeline is not None:
             if not user_query or not semantic_version or not content_sha256:
                 return self._governed_error_payload(
@@ -1156,8 +1237,15 @@ class SQLGenerator:
         else:
             governance_identity = None
 
-        if not self.db_client:
+        # 活体库目标（"live:<dialect>"）走外部引擎，不要求本地 SQLite 客户端
+        live_dialect: Optional[str] = None
+        if isinstance(execution_target, str) and execution_target.startswith("live:"):
+            live_dialect = execution_target.split(":", 1)[1]
+
+        if not live_dialect and not self.db_client:
             return {'status': 'error', 'error': 'SQLite 客户端未连接', 'data': None}
+        if live_dialect and self.live_manager is None:
+            return {'status': 'error', 'error': '活体库执行器未装配', 'data': None}
 
         history: Mapping[str, Any] | None = None
         if history_id is not None:
@@ -1196,15 +1284,35 @@ class SQLGenerator:
                 return {'status': 'error', 'error': safety_error, 'data': None}
 
             max_rows = int(self.config.get('sql_query_max_rows', 500))
-            constrained_sql = constrain_read_query(
-                sql,
-                max_rows=max_rows,
-                timeout_ms=int(self.config.get('sql_query_timeout_ms', 10000)),
-                dialect=self.sql_chain.dialect,
-            )
-            results, truncated = self.db_client.execute_query_limited(
-                constrained_sql, max_rows=max_rows
-            )
+            if live_dialect:
+                # 活体库：协议母方言做 LIMIT 收紧，引擎逐查询短连接执行
+                constrained_sql = constrain_read_query(
+                    sql,
+                    max_rows=max_rows,
+                    timeout_ms=0,
+                    dialect=self._parse_dialect(live_dialect),
+                )
+                try:
+                    results, truncated = self.live_manager.execute(
+                        live_dialect, constrained_sql, max_rows=max_rows
+                    )
+                except LiveDbError as exc:
+                    if history_id is not None and history is not None:
+                        self._update_bound_history(
+                            history_id, history,
+                            execution_status='fail', execution_error=str(exc),
+                        )
+                    return {'status': 'error', 'error': str(exc), 'data': None}
+            else:
+                constrained_sql = constrain_read_query(
+                    sql,
+                    max_rows=max_rows,
+                    timeout_ms=int(self.config.get('sql_query_timeout_ms', 10000)),
+                    dialect=self.sql_chain.dialect,
+                )
+                results, truncated = self.db_client.execute_query_limited(
+                    constrained_sql, max_rows=max_rows
+                )
 
             if history_id is not None and history is not None:
                 updated = self._update_bound_history(
@@ -1258,7 +1366,9 @@ class SQLGenerator:
         if not self._is_safe_query(sql):
             return '仅允许执行符合长度限制的单条只读 SELECT 查询'
         if self.config.get('sql_scope_enforcement', True):
-            if allowed_tables is None:
+            if allowed_tables is None and self.db_client is not None:
+                # 活体库目标的 allowed_tables 由生成阶段随 meta 下发；
+                # 本地客户端不存在时保持 None（只剩黑名单/系统 schema 防护）
                 schema_rows = self.db_client.get_table_schema()
                 allowed_tables = [
                     row.get('table_name') for row in schema_rows if row.get('table_name')
@@ -1322,7 +1432,7 @@ class SQLGenerator:
             stats['history_stats'] = self.db_client.get_statistics()
         return stats
 
-    def detect_dialect(self, user_query: str) -> Tuple[str, Optional[int]]:
+    def detect_dialect(self, user_query: str) -> Tuple[str, Optional[Any]]:
         """检测用户查询的目标数据库方言"""
         if self.dialect_detector:
             return self.dialect_detector.detect_from_query(user_query)

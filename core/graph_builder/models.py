@@ -7,8 +7,8 @@ from pydantic import BaseModel, Field
 
 class DatabaseIR(BaseModel):
     """数据库元数据"""
-    id: Optional[int] = Field(None, description="数据库 ID（自增）")
-    database_id: Optional[int] = Field(None, description="数据库 ID（与 id 相同，用于兼容导出导入）")
+    id: Optional[int | str] = Field(None, description="数据库 ID（自增）")
+    database_id: Optional[int | str] = Field(None, description="数据库 ID（与 id 相同，用于兼容导出导入）")
     name: str = Field(..., description="数据库名称")
     description: Optional[str] = Field(None, description="数据库描述/注释")
     db_type: str = Field(default="mysql", description="数据库类型 (mysql/oracle/postgresql/spark)")
@@ -35,7 +35,7 @@ class TableIR(BaseModel):
     name: str = Field(..., description="表名")
     name_cn: Optional[str] = Field(None, description="表中文名")
     database: str = Field(..., description="所属数据库")
-    database_id: Optional[int] = Field(None, description="所属数据库 ID")
+    database_id: Optional[int | str] = Field(None, description="所属数据库 ID")
     description: Optional[str] = Field(None, description="表描述/注释")
     columns: List[ColumnIR] = Field(default_factory=list, description="字段列表")
     is_view: bool = Field(default=False, description="是否视图")
@@ -46,11 +46,11 @@ class TableIR(BaseModel):
 class RelationshipIR(BaseModel):
     """表关系元数据"""
     from_database: str = Field(..., description="源数据库")
-    from_database_id: Optional[int] = Field(None, description="源数据库 ID")
+    from_database_id: Optional[int | str] = Field(None, description="源数据库 ID")
     from_table: str = Field(..., description="源表")
     from_column: str = Field(..., description="源字段")
     to_database: str = Field(..., description="目标数据库")
-    to_database_id: Optional[int] = Field(None, description="目标数据库 ID")
+    to_database_id: Optional[int | str] = Field(None, description="目标数据库 ID")
     to_table: str = Field(..., description="目标表")
     to_column: str = Field(..., description="目标字段")
     relationship_type: str = Field(default="foreign_key", description="关系类型")

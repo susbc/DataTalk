@@ -2,7 +2,9 @@
   <img src="assets/logo.png" alt="溯算编程 Logo" width="220">
 </p>
 
-# 溯算编程 · Text2SQL 智能体
+# 数语 · AI 数据智能助手
+
+数语 DataTalk · Conversational Data Intelligence Platform
 
 基于本地知识库的 SQL 智能生成系统
 
@@ -24,7 +26,7 @@
 
 ![查询输入界面](docs/screenshots/query-input.png)
 
-**SQL 生成页** — 选择目标数据库、输入自然语言后生成/执行/复制 SQL，并展示生成的 SQL：
+**SQL 对话工作台** — 左侧会话列表 + 主区对话流：选择目标数据库、多轮对话生成/执行 SQL，助手卡片含步骤、SQL 块、结果表格、反馈与重新生成（v1.5 起由原「SQL 生成页」重构为对话式工作台）：
 
 ![SQL 生成页](docs/screenshots/sql-generation.png)
 
@@ -55,6 +57,18 @@
 - 🔗 **Neo4j 知识图谱**: 从图数据库同步元数据
 - 💾 **SQLite 存储**: 单文件嵌入式库（默认 `data/text2sql.db`），历史数据和元数据持久化，无需数据库服务
 - 🏗️ **知识图谱构建**: 支持 DDL 文件/活体数据库构建图谱
+
+### 新增功能 (v1.5)
+
+| 功能 | 说明 | 状态 |
+|------|------|------|
+| 💬 **对话式工作台** | 重构为左侧栏 + 主区对话流：用户气泡右对齐、助手卡片含步骤/SQL 块/结果表格/👍👎/重新生成，朱红主操作色 + 暖白纸面视觉 | ✅ |
+| 🗂️ **会话管理** | 新建会话、搜索、按今天/最近 7 天/更早分组、重命名、删除（级联清理消息）；会话持久化，重启不丢 | ✅ |
+| 🧠 **多轮对话** | 「接着查 / 改成按月」类追问结合对话上下文生成；空会话欢迎页示例问题一键直达 | ✅ |
+| 📝 **短期记忆** | 最近 N 轮对话注入提示词 `<conversation_context>`（untrusted 数据处理：转义 + 限长） | ✅ |
+| 📚 **长期记忆** | 每 N 条助手消息触发 LLM 滚动摘要 + 事实抽取（JSON 解析，失败静默不影响对话） | ✅ |
+| 🧭 **导航路由** | 侧栏功能导航改为五页路由：SQL 对话 / 知识库管理 / 知识图谱构建 / 执行历史 / 系统信息；执行历史支持一键「在对话中打开」回填新会话 | ✅ |
+| 🗄️ **会话存储** | SQLite 同库独立表（`conversations` / `chat_messages`），每会话消息上限自动裁剪最旧 | ✅ |
 
 ### 新增功能 (v1.4)
 
@@ -119,8 +133,8 @@
 ┌──────────────────────────────────────────────────────────────────┐
 │ UI 层        app.py（薄入口）+ app/                                │
 │              styles / state / bootstrap / sidebar / model_config │
-│              ui_icons + pages/（SQL 生成 / 执行历史 /              │
-│              知识图谱构建 / 系统信息 四个 Tab）                     │
+│              ui_icons + pages/（SQL 对话 / 知识库管理 /            │
+│              知识图谱构建 / 执行历史 / 系统信息 导航路由五页）        │
 ├──────────────────────────────────────────────────────────────────┤
 │ 应用层       core/app_context.ApplicationContext                  │
 │              组件装配与生命周期、config 只读快照、                  │
@@ -132,6 +146,7 @@
 │              retrieval（混合检索/Few-Shot）   semantic（语义治理）  │
 │              graph_builder（图谱构建）        history（历史/证明）  │
 │              knowledge（Neo4j 图谱）          evaluation（Golden）  │
+│              conversation（会话存储）         memory（长短期记忆）  │
 │              utils（脱敏/上传/治理面板辅助）                        │
 ├──────────────────────────────────────────────────────────────────┤
 │ 基础设施     config.py（环境变量加载 + 启动校验）                   │
@@ -142,10 +157,11 @@
 ```
 
 - UI 层只负责渲染与会话状态：`app.py` 依次完成页面配置、图标/CSS 注入、会话状态初始化、
-  侧栏渲染与四个 Tab 分发；系统初始化由 `app/bootstrap.initialize_system()` 委托
+  侧栏渲染与导航路由五页分发；系统初始化由 `app/bootstrap.initialize_system()` 委托
   `ApplicationContext` 完成，实例存入 `st.session_state.app_context`。
 - 应用层是唯一组件入口：LLM、Neo4j、SQLite、Embedding、检索器、SQL 链、语义注册表、
-  正确性内核、SQL 生成器均由 `ApplicationContext` 延迟初始化并持有；热重载先构建完整候选
+  正确性内核、SQL 生成器均由 `ApplicationContext` 延迟初始化并持有；会话存储
+  （`conversation_store`）仅依赖 SQLite 路径直接初始化，不进热重载组件图；热重载先构建完整候选
   组件图、校验一致性后再原子发布，失败时旧组件保持不变。
 - 领域层不反向依赖 UI；`core/` 各子包之间通过构造注入协作（如 `SQLGenerator` 接收
   检索器、SQL 链、SQLite/Neo4j 客户端与正确性内核）。
@@ -154,23 +170,24 @@
 
 ```
 text2sql_agent/
-├── app.py                      # Streamlit 薄入口：页面配置 → 样式/状态 → 侧栏 → 4 Tab 分发 → footer
+├── app.py                      # Streamlit 薄入口：页面配置 → 样式/状态 → 侧栏 → 导航路由 5 页分发 → footer
 ├── app/                        # UI 层模块
-│   ├── styles.py               # 全局自定义 CSS 注入
-│   ├── state.py                # session state 初始化（session_id / app_context / history 等）
+│   ├── styles.py               # 工作台全局自定义 CSS 注入（朱红主色 + 用户气泡渲染）
+│   ├── state.py                # session state 初始化（app_context / current_conversation_id 等）
 │   ├── bootstrap.py            # initialize_system()：由 config.py 构建 ApplicationContext 并写入会话
-│   ├── sidebar.py              # 品牌 logo、系统状态、重新初始化、知识库管理（导出/导入/清除）
+│   ├── sidebar.py              # 品牌 logo、新建会话、会话列表（搜索/分组/重命名/删除）、系统状态、功能导航
 │   ├── model_config.py         # 模型配置面板：LLM/Embedding UI 热切换与控件重新播种
 │   ├── ui_icons.py             # Fluent Color 内联 SVG 图标库（MIT，运行时零外部请求）
 │   └── pages/
-│       ├── sql_generation.py   # Tab 1 SQL 生成：数据库选择、生成/执行/复制、CoT 与校验展示
-│       ├── history.py          # Tab 2 执行历史：复用/复制/删除、JOIN 提取&增强
-│       ├── kg_builder.py       # Tab 3 知识图谱构建：DDL/JSON/活体数据库构建与图谱统计
-│       ├── system_info.py      # Tab 4 系统信息：配置一览、模型/治理面板、统计与最近日志
+│       ├── chat.py             # SQL 对话工作台：页头/对话流/生成执行/反馈/重新生成/欢迎页
+│       ├── knowledge_management.py  # 知识库管理：统计/导出/模板/导入/清除
+│       ├── history.py          # 执行历史：在对话中打开/复制/删除、JOIN 提取&增强
+│       ├── kg_builder.py       # 知识图谱构建：DDL/JSON/活体数据库构建与图谱统计
+│       ├── system_info.py      # 系统信息：配置一览、模型/治理面板、统计与最近日志
 │       └── governance_settings.py  # 语义治理与执行预检面板（16 项可编辑配置 + 2 项只读）
 ├── config.py                   # 环境变量加载与模块级启动校验；重导出提供商目录
 ├── core/                       # 领域层
-│   ├── app_context.py          # 应用层 ApplicationContext：组件生命周期与事务式热重载
+│   ├── app_context.py          # 应用层 ApplicationContext：组件生命周期、事务式热重载、conversation_store
 │   ├── provider_catalog.py     # LLM/Embedding 提供商目录（推荐模型、密钥/URL 需求）
 │   ├── config_validation.py    # 启动与热重载共用的严格配置校验（错误消息只含键名）
 │   ├── llm_factory.py          # LLM 工厂：7 提供商，DashScope/DeepSeek/智谱复用 OpenAI 兼容接口
@@ -180,6 +197,12 @@ text2sql_agent/
 │   │   └── sql_chain.py        # SQL 生成链：LLM 重试、XML 提取、修复/解释/查询改写链
 │   ├── retrieval/
 │   │   └── bm25_tfidf.py       # BM25+FAISS 两路混合检索、Few-Shot 索引、索引磁盘持久化
+│   ├── conversation/
+│   │   └── store.py            # 会话存储：conversations/chat_messages 表，搜索/重命名/级联删除/消息裁剪
+│   ├── memory/
+│   │   ├── short_term.py       # 短期记忆：按用户消息切轮取最近 N 轮窗口
+│   │   ├── long_term.py        # 长期记忆：每 N 条助手消息 LLM 滚动摘要+事实抽取（失败静默）
+│   │   └── context.py          # 组装【长期记忆】+【近期对话】注入提示词的 conversation_context
 │   ├── sql/
 │   │   ├── generator.py        # SQLGenerator：生成/执行/历史主流程与治理历史绑定
 │   │   ├── correctness.py      # 正确性内核 CorrectnessPipeline：快照钉住、fail-closed、一次纠错
@@ -239,6 +262,7 @@ text2sql_agent/
 │   ├── test_migration_reconciliation.py  # 迁移种子行数/方言对账
 │   ├── test_sqlite_execution_security.py # SQLite 执行安全边界（应用表禁查）
 │   ├── test_few_shot_dialect_filter.py   # Few-Shot 按生成方言过滤
+│   ├── test_conversation_memory.py   # 会话存储 + 长短期记忆单元测试（15 用例）
 │   ├── test_model_config_panel.py  # 模型配置面板 Streamlit AppTest 集成（密封上下文，不连真实 DB）
 │   ├── test_governance_panel.py    # 治理面板 Streamlit AppTest 集成
 │   ├── test_governance_settings.py # 治理面板辅助层单元测试
@@ -267,7 +291,8 @@ text2sql_agent/
 ### 自然语言查询数据流
 
 以下流程按 `core/sql/generator.py` 与 `core/app_context.py` 的实际代码核对
-（UI 的 SQL 生成页走同步入口 `generate_sql`，异步入口 `generate_sql_async` 阶段相同）。
+（UI 的 SQL 对话工作台页走同步入口 `generate_sql`，异步入口 `generate_sql_async` 阶段相同；
+多轮对话时由 `core/memory/context.py` 组装的 `conversation_context` 随消息一并注入）。
 
 **生成阶段**
 
@@ -734,6 +759,14 @@ SQL_EXPLAIN_ENABLED=false
 | FEW_SHOT_ENABLED | 启用 Few-Shot | true |
 | FEW_SHOT_TOP_K | 检索示例数量 | 3 |
 | FEW_SHOT_MIN_SIMILARITY | 最小相似度 | 0.5 |
+
+#### 会话与记忆配置
+| 变量名 | 说明 | 默认值 |
+|--------|------|--------|
+| CONVERSATION_MAX_RECORDS | 每会话消息上限，超出自动裁剪最旧 | 500 |
+| MEMORY_SHORT_TERM_TURNS | 短期记忆注入的对话轮数窗口 | 10 |
+| MEMORY_LONGTERM_INTERVAL | 每 N 条助手消息触发长期记忆巩固 | 4 |
+| MEMORY_SUMMARY_MAX_CHARS | 长期记忆摘要长度上限（字符） | 600 |
 
 #### 检索配置
 | 变量名 | 说明 | 默认值 |

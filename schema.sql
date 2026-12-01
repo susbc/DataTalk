@@ -1,5 +1,5 @@
 -- ==========================================
--- Text2SQL 智能体应用表建表语句（SQLite）
+-- 数语 DataTalk 应用表建表语句（SQLite）
 -- ==========================================
 -- 应用存储为单文件嵌入式 SQLite 库（默认 data/text2sql.db，SQLITE_PATH 可配）。
 -- 本文件是 6 张应用表的参考 DDL，逐字镜像 data/seed_history.sql 的 canonical DDL

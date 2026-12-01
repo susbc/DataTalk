@@ -10,6 +10,15 @@ neo4j==5.15.0
 # SQLite Database（嵌入式单文件库，经 SQLAlchemy 访问；无需数据库服务）
 sqlalchemy==2.0.48
 
+# 活体数据库驱动（core/live_db；懒加载，未配置连接时不触发导入）
+# mysql / oceanbase / goldendb 共用 PyMySQL；opengauss 走 psycopg2（见下方）；
+# hive 用 PyHive 纯 thrift 传输（不装 sasl，Kerberos 环境另行装配）
+PyMySQL==1.2.4
+oracledb==26.2.0
+PyHive==0.7.0
+thrift==0.25.0
+psycopg2==2.9.11
+
 # LangChain
 # Task 8（I5 验证时发现）：原 pin langchain==0.1.0 + langchain-community==0.0.10
 # 声明 langsmith<0.1.0，与 langchain-core==0.1.53 声明的 langsmith>=0.1.0

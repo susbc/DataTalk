@@ -235,12 +235,12 @@ app = BUNDLE(
     bundle_identifier="com.susuan.text2sql-agent",
     info_plist={
         "CFBundleName": "text2sql-agent",
-        "CFBundleDisplayName": "溯算 Text2SQL 智能体",
+        "CFBundleDisplayName": "数语 DataTalk",
         "CFBundleShortVersionString": APP_VERSION,
         "CFBundleVersion": APP_VERSION,
         "NSHighResolutionCapable": True,
         "NSRequiresAquaSystemAppearance": False,
         "LSApplicationCategoryType": "public.app-category.developer-tools",
-        "NSHumanReadableCopyright": "溯算编程 · Text2SQL 智能体",
+        "NSHumanReadableCopyright": "数语 DataTalk © 2026 溯算编程",
     },
 )

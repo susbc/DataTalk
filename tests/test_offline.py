@@ -1,5 +1,5 @@
 """
-Text2SQL 智能体 - 离线测试脚本
+数语 DataTalk - 离线测试脚本
 测试不依赖外部包的模块功能
 """
 import os
@@ -19,7 +19,7 @@ from config import (
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 print("=" * 50)
-print("Text2SQL 智能体 - 模块测试")
+print("数语 DataTalk - 模块测试")
 print("=" * 50)
 
 # ==================== 测试配置模块 ====================

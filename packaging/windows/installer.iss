@@ -27,7 +27,7 @@
   #define VERSION "1.0.0"
 #endif
 
-#define MyAppName "溯算编程 Text2SQL 智能体"
+#define MyAppName "数语 DataTalk"
 #define MyAppExeName "text2sql-agent.exe"
 #define MyAppPublisher "溯算编程"
 

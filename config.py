@@ -103,7 +103,16 @@ FEW_SHOT_ENABLED = parse_env_bool("FEW_SHOT_ENABLED", True)
 FEW_SHOT_TOP_K = parse_env_int("FEW_SHOT_TOP_K", 3)  # 检索示例数量
 FEW_SHOT_MIN_SIMILARITY = parse_env_float("FEW_SHOT_MIN_SIMILARITY", 0.5)  # 最小相似度阈值
 
+# ==================== 对话与记忆配置 ====================
+# 对话工作台：会话保存上限、短期记忆窗口（轮）、长期记忆巩固间隔（助手消息数）
+CONVERSATION_MAX_RECORDS = parse_env_int("CONVERSATION_MAX_RECORDS", 500)
+MEMORY_SHORT_TERM_TURNS = parse_env_int("MEMORY_SHORT_TERM_TURNS", 10)
+MEMORY_LONGTERM_INTERVAL = parse_env_int("MEMORY_LONGTERM_INTERVAL", 4)
+MEMORY_SUMMARY_MAX_CHARS = parse_env_int("MEMORY_SUMMARY_MAX_CHARS", 600)
+
 # ==================== SQL 配置 ====================
+# 业务执行目标的默认展示名（侧栏/对话页/系统信息共用，避免各处硬编码漂移）
+BUSINESS_DB_NAME = os.getenv("BUSINESS_DB_NAME", "SQLite 业务库")
 # SQLFluff 配置
 SQL_DIALECT = os.getenv("SQL_DIALECT", "sqlite")
 SQL_MAX_LENGTH = parse_env_int("SQL_MAX_LENGTH", 2000)

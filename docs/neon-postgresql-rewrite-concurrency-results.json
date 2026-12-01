@@ -1,0 +1,358 @@
+{
+  "generated_at": "2026-11-30T08:02:13.118485+00:00",
+  "schema": "datatalk_validation",
+  "baseline_sql": "SELECT count(order_id) AS order_count FROM ( SELECT order_id FROM datatalk_validation.orders WHERE customer_id = 42 AND order_date >= DATE '2026-01-01' ) AS scoped_orders",
+  "optimized_sql": "SELECT count(order_id) AS order_count FROM datatalk_validation.orders WHERE customer_id = 42 AND order_date >= DATE '2026-01-01'",
+  "actual_counts": {
+    "baseline": 10,
+    "optimized": 10
+  },
+  "nonzero_result": true,
+  "result_match": true,
+  "semantic_check": {
+    "equivalent": true,
+    "risk_level": "low",
+    "differences": {},
+    "note": "语义特征一致，仅结构或写法优化",
+    "original_signature": {
+      "tables": [
+        "orders"
+      ],
+      "columns": [
+        "customer_id",
+        "order_date",
+        "order_id"
+      ],
+      "joins": [],
+      "filters": [
+        "customer_id=42andorder_date>=cast('2026-01-01'asdate)"
+      ],
+      "group_by": [],
+      "aggregations": [
+        "count(order_id)"
+      ],
+      "having": [],
+      "order_by": [],
+      "limit": null,
+      "distinct": false
+    },
+    "optimized_signature": {
+      "tables": [
+        "orders"
+      ],
+      "columns": [
+        "customer_id",
+        "order_date",
+        "order_id"
+      ],
+      "joins": [],
+      "filters": [
+        "customer_id=42andorder_date>=cast('2026-01-01'asdate)"
+      ],
+      "group_by": [],
+      "aggregations": [
+        "count(order_id)"
+      ],
+      "having": [],
+      "order_by": [],
+      "limit": null,
+      "distinct": false
+    }
+  },
+  "validation": {
+    "valid": true,
+    "errors": [],
+    "warnings": [
+      "L1:P1 [LT13] Files must not begin with newlines or whitespace.",
+      "L2:P1 [LT02] Line should not be indented.",
+      "L3:P1 [LT02] Line should not be indented.",
+      "L4:P1 [LT02] Line should not be indented.",
+      "L5:P1 [LT01] Unnecessary trailing whitespace at end of file."
+    ]
+  },
+  "cache_capability": {
+    "server_version": "17.12 (82f091e)",
+    "pg_buffercache_installed": false,
+    "installed_version": null,
+    "functions": [],
+    "eviction_available": false
+  },
+  "cold_cache_verified": false,
+  "cold_cache_note": "目标库未提供已安装且可调用的 pg_buffercache_evict；结果仅为新连接首次执行，不是已验证冷缓存。",
+  "first_and_warm": {
+    "baseline": {
+      "actual_count": 10,
+      "fresh_connection": true,
+      "eviction_attempted": false,
+      "eviction_succeeded": false,
+      "evictions": [],
+      "cold_cache_scope": "not_verified_fresh_connection_only",
+      "first_execution_ms": 0.076,
+      "first_plan": {
+        "root_node": "Aggregate",
+        "planning_time_ms": 0.092,
+        "execution_time_ms": 0.076,
+        "index_names": [
+          "orders_customer_date_idx"
+        ],
+        "relations": [
+          "orders"
+        ],
+        "nodes": [
+          {
+            "node_type": "Aggregate",
+            "relation": null,
+            "index": null,
+            "planned_rows": 1,
+            "actual_rows": 1,
+            "actual_time_ms": null
+          },
+          {
+            "node_type": "Index Only Scan",
+            "relation": "orders",
+            "index": "orders_customer_date_idx",
+            "planned_rows": 10,
+            "actual_rows": 10,
+            "actual_time_ms": null
+          }
+        ]
+      },
+      "warm_execution_ms": [
+        0.08,
+        0.088,
+        0.082,
+        0.088,
+        0.106,
+        0.086,
+        0.079,
+        0.457,
+        0.086
+      ],
+      "warm_median_ms": 0.086,
+      "warm_p95_ms": 0.457,
+      "final_plan": {
+        "root_node": "Aggregate",
+        "planning_time_ms": 0.094,
+        "execution_time_ms": 0.086,
+        "index_names": [
+          "orders_customer_date_idx"
+        ],
+        "relations": [
+          "orders"
+        ],
+        "nodes": [
+          {
+            "node_type": "Aggregate",
+            "relation": null,
+            "index": null,
+            "planned_rows": 1,
+            "actual_rows": 1,
+            "actual_time_ms": null
+          },
+          {
+            "node_type": "Index Only Scan",
+            "relation": "orders",
+            "index": "orders_customer_date_idx",
+            "planned_rows": 10,
+            "actual_rows": 10,
+            "actual_time_ms": null
+          }
+        ]
+      }
+    },
+    "optimized": {
+      "actual_count": 10,
+      "fresh_connection": true,
+      "eviction_attempted": false,
+      "eviction_succeeded": false,
+      "evictions": [],
+      "cold_cache_scope": "not_verified_fresh_connection_only",
+      "first_execution_ms": 0.085,
+      "first_plan": {
+        "root_node": "Aggregate",
+        "planning_time_ms": 0.092,
+        "execution_time_ms": 0.085,
+        "index_names": [
+          "orders_customer_date_idx"
+        ],
+        "relations": [
+          "orders"
+        ],
+        "nodes": [
+          {
+            "node_type": "Aggregate",
+            "relation": null,
+            "index": null,
+            "planned_rows": 1,
+            "actual_rows": 1,
+            "actual_time_ms": null
+          },
+          {
+            "node_type": "Index Only Scan",
+            "relation": "orders",
+            "index": "orders_customer_date_idx",
+            "planned_rows": 10,
+            "actual_rows": 10,
+            "actual_time_ms": null
+          }
+        ]
+      },
+      "warm_execution_ms": [
+        0.134,
+        0.085,
+        0.084,
+        0.082,
+        0.082,
+        0.084,
+        0.083,
+        0.083,
+        0.088
+      ],
+      "warm_median_ms": 0.084,
+      "warm_p95_ms": 0.134,
+      "final_plan": {
+        "root_node": "Aggregate",
+        "planning_time_ms": 0.089,
+        "execution_time_ms": 0.088,
+        "index_names": [
+          "orders_customer_date_idx"
+        ],
+        "relations": [
+          "orders"
+        ],
+        "nodes": [
+          {
+            "node_type": "Aggregate",
+            "relation": null,
+            "index": null,
+            "planned_rows": 1,
+            "actual_rows": 1,
+            "actual_time_ms": null
+          },
+          {
+            "node_type": "Index Only Scan",
+            "relation": "orders",
+            "index": "orders_customer_date_idx",
+            "planned_rows": 10,
+            "actual_rows": 10,
+            "actual_time_ms": null
+          }
+        ]
+      }
+    }
+  },
+  "concurrency": {
+    "2": {
+      "baseline": {
+        "concurrency": 2,
+        "repeats_per_connection": 6,
+        "expected_queries": 12,
+        "completed_queries": 12,
+        "distinct_results": [
+          10
+        ],
+        "all_results_nonzero": true,
+        "client_latency_median_ms": 300.32485467381775,
+        "client_latency_p95_ms": 320.2705825679004,
+        "client_latency_max_ms": 320.2705825679004,
+        "wall_time_ms_including_connections": 4735.694749746472,
+        "throughput_queries_per_second_including_connections": 2.533947104728916,
+        "errors": [],
+        "passed": true
+      },
+      "optimized": {
+        "concurrency": 2,
+        "repeats_per_connection": 6,
+        "expected_queries": 12,
+        "completed_queries": 12,
+        "distinct_results": [
+          10
+        ],
+        "all_results_nonzero": true,
+        "client_latency_median_ms": 292.8796047344804,
+        "client_latency_p95_ms": 319.23591578379273,
+        "client_latency_max_ms": 319.23591578379273,
+        "wall_time_ms_including_connections": 4859.131624922156,
+        "throughput_queries_per_second_including_connections": 2.4695770615582453,
+        "errors": [],
+        "passed": true
+      }
+    },
+    "4": {
+      "baseline": {
+        "concurrency": 4,
+        "repeats_per_connection": 6,
+        "expected_queries": 24,
+        "completed_queries": 24,
+        "distinct_results": [
+          10
+        ],
+        "all_results_nonzero": true,
+        "client_latency_median_ms": 320.73772931471467,
+        "client_latency_p95_ms": 850.5822089500725,
+        "client_latency_max_ms": 1411.7037090472877,
+        "wall_time_ms_including_connections": 11441.515041980892,
+        "throughput_queries_per_second_including_connections": 2.097624301671576,
+        "errors": [],
+        "passed": true
+      },
+      "optimized": {
+        "concurrency": 4,
+        "repeats_per_connection": 6,
+        "expected_queries": 24,
+        "completed_queries": 24,
+        "distinct_results": [
+          10
+        ],
+        "all_results_nonzero": true,
+        "client_latency_median_ms": 326.1152703780681,
+        "client_latency_p95_ms": 919.3700831383467,
+        "client_latency_max_ms": 928.0094169080257,
+        "wall_time_ms_including_connections": 8984.231791924685,
+        "throughput_queries_per_second_including_connections": 2.6713469282451023,
+        "errors": [],
+        "passed": true
+      }
+    },
+    "8": {
+      "baseline": {
+        "concurrency": 8,
+        "repeats_per_connection": 6,
+        "expected_queries": 48,
+        "completed_queries": 48,
+        "distinct_results": [
+          10
+        ],
+        "all_results_nonzero": true,
+        "client_latency_median_ms": 333.905957872048,
+        "client_latency_p95_ms": 893.9118338748813,
+        "client_latency_max_ms": 940.6612920574844,
+        "wall_time_ms_including_connections": 15686.55858375132,
+        "throughput_queries_per_second_including_connections": 3.059944585278256,
+        "errors": [],
+        "passed": true
+      },
+      "optimized": {
+        "concurrency": 8,
+        "repeats_per_connection": 6,
+        "expected_queries": 48,
+        "completed_queries": 48,
+        "distinct_results": [
+          10
+        ],
+        "all_results_nonzero": true,
+        "client_latency_median_ms": 317.94537510722876,
+        "client_latency_p95_ms": 975.647124927491,
+        "client_latency_max_ms": 1423.050417099148,
+        "wall_time_ms_including_connections": 10732.542666140944,
+        "throughput_queries_per_second_including_connections": 4.472379145664199,
+        "errors": [],
+        "passed": true
+      }
+    }
+  },
+  "concurrency_passed": true,
+  "credential_persisted": false,
+  "objects_dropped": false,
+  "passed": true
+}

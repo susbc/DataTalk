@@ -1,0 +1,1211 @@
+{
+  "setup": {
+    "schema": "datatalk_validation",
+    "expected_counts": {
+      "customers": 10000,
+      "products": 1000,
+      "orders": 100000,
+      "order_items": 200000
+    },
+    "actual_counts": {
+      "customers": 10000,
+      "products": 1000,
+      "orders": 100000,
+      "order_items": 200000
+    },
+    "inserted_counts": {
+      "customers": 10000,
+      "products": 1000,
+      "orders": 100000,
+      "order_items": 200000
+    },
+    "passed": true
+  },
+  "distribution": {
+    "orders_by_status": [
+      {
+        "status": "CANCELLED",
+        "rows": 10000,
+        "percent": 10.0
+      },
+      {
+        "status": "PAID",
+        "rows": 70000,
+        "percent": 70.0
+      },
+      {
+        "status": "PENDING",
+        "rows": 5000,
+        "percent": 5.0
+      },
+      {
+        "status": "SHIPPED",
+        "rows": 15000,
+        "percent": 15.0
+      }
+    ],
+    "customers_by_city": [
+      {
+        "city": "Shanghai",
+        "rows": 4000,
+        "percent": 40.0
+      },
+      {
+        "city": "Beijing",
+        "rows": 2000,
+        "percent": 20.0
+      },
+      {
+        "city": "Shenzhen",
+        "rows": 1200,
+        "percent": 12.0
+      },
+      {
+        "city": "Guangzhou",
+        "rows": 1000,
+        "percent": 10.0
+      },
+      {
+        "city": "Hangzhou",
+        "rows": 600,
+        "percent": 6.0
+      },
+      {
+        "city": "Chengdu",
+        "rows": 400,
+        "percent": 4.0
+      },
+      {
+        "city": "Nanjing",
+        "rows": 300,
+        "percent": 3.0
+      },
+      {
+        "city": "Wuhan",
+        "rows": 200,
+        "percent": 2.0
+      },
+      {
+        "city": "Xian",
+        "rows": 200,
+        "percent": 2.0
+      },
+      {
+        "city": "Suzhou",
+        "rows": 100,
+        "percent": 1.0
+      }
+    ],
+    "planner_statistics": [
+      {
+        "table": "customers",
+        "column": "city",
+        "n_distinct": 10.0,
+        "null_frac": 0.0
+      },
+      {
+        "table": "customers",
+        "column": "segment",
+        "n_distinct": 3.0,
+        "null_frac": 0.0
+      },
+      {
+        "table": "orders",
+        "column": "customer_id",
+        "n_distinct": 9998.0,
+        "null_frac": 0.0
+      },
+      {
+        "table": "orders",
+        "column": "order_date",
+        "n_distinct": 365.0,
+        "null_frac": 0.0
+      },
+      {
+        "table": "orders",
+        "column": "status",
+        "n_distinct": 4.0,
+        "null_frac": 0.0
+      }
+    ]
+  },
+  "indexes_created_or_verified": [
+    "orders_customer_date_idx",
+    "orders_status_date_idx",
+    "order_items_order_id_idx",
+    "order_items_product_id_idx"
+  ],
+  "business_queries": {
+    "customer_recent_orders": {
+      "before": {
+        "actual_rows": [
+          {
+            "order_id": 20042,
+            "customer_id": 42,
+            "order_date": "2026-11-28",
+            "status": "PAID",
+            "amount": 5.2
+          },
+          {
+            "order_id": 70042,
+            "customer_id": 42,
+            "order_date": "2026-11-23",
+            "status": "PAID",
+            "amount": 5.2
+          }
+        ],
+        "execution_ms": [
+          5.3,
+          5.838,
+          5.507,
+          5.653,
+          5.464
+        ],
+        "median_execution_ms": 5.507,
+        "final_plan": {
+          "root_node": "Limit",
+          "planning_time_ms": 0.076,
+          "execution_time_ms": 5.464,
+          "index_names": [],
+          "relations": [
+            "orders"
+          ],
+          "nodes": [
+            {
+              "node_type": "Limit",
+              "relation": null,
+              "index": null,
+              "planned_rows": 3,
+              "actual_rows": 2,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Sort",
+              "relation": null,
+              "index": null,
+              "planned_rows": 3,
+              "actual_rows": 2,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "orders",
+              "index": null,
+              "planned_rows": 3,
+              "actual_rows": 2,
+              "actual_time_ms": null
+            }
+          ]
+        }
+      },
+      "after": {
+        "actual_rows": [
+          {
+            "order_id": 20042,
+            "customer_id": 42,
+            "order_date": "2026-11-28",
+            "status": "PAID",
+            "amount": 5.2
+          },
+          {
+            "order_id": 70042,
+            "customer_id": 42,
+            "order_date": "2026-11-23",
+            "status": "PAID",
+            "amount": 5.2
+          }
+        ],
+        "execution_ms": [
+          0.066,
+          0.08,
+          0.07,
+          0.073,
+          0.077
+        ],
+        "median_execution_ms": 0.073,
+        "final_plan": {
+          "root_node": "Limit",
+          "planning_time_ms": 0.095,
+          "execution_time_ms": 0.077,
+          "index_names": [
+            "orders_customer_date_idx"
+          ],
+          "relations": [
+            "orders"
+          ],
+          "nodes": [
+            {
+              "node_type": "Limit",
+              "relation": null,
+              "index": null,
+              "planned_rows": 3,
+              "actual_rows": 2,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Sort",
+              "relation": null,
+              "index": null,
+              "planned_rows": 3,
+              "actual_rows": 2,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Bitmap Heap Scan",
+              "relation": "orders",
+              "index": null,
+              "planned_rows": 3,
+              "actual_rows": 2,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Bitmap Index Scan",
+              "relation": null,
+              "index": "orders_customer_date_idx",
+              "planned_rows": 3,
+              "actual_rows": 2,
+              "actual_time_ms": null
+            }
+          ]
+        }
+      },
+      "result_match": true,
+      "median_improvement_percent": 98.67441438169602,
+      "passed": true
+    },
+    "status_date_aggregate": {
+      "before": {
+        "actual_rows": [
+          {
+            "status": "PAID",
+            "order_count": 2294,
+            "revenue": 572954.3
+          }
+        ],
+        "execution_ms": [
+          5.456,
+          5.412,
+          5.421,
+          5.582,
+          5.502
+        ],
+        "median_execution_ms": 5.456,
+        "final_plan": {
+          "root_node": "Aggregate",
+          "planning_time_ms": 0.078,
+          "execution_time_ms": 5.502,
+          "index_names": [],
+          "relations": [
+            "orders"
+          ],
+          "nodes": [
+            {
+              "node_type": "Aggregate",
+              "relation": null,
+              "index": null,
+              "planned_rows": 1,
+              "actual_rows": 1,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "orders",
+              "index": null,
+              "planned_rows": 2447,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            }
+          ]
+        }
+      },
+      "after": {
+        "actual_rows": [
+          {
+            "status": "PAID",
+            "order_count": 2294,
+            "revenue": 572954.3
+          }
+        ],
+        "execution_ms": [
+          0.703,
+          0.741,
+          0.705,
+          0.728,
+          0.679
+        ],
+        "median_execution_ms": 0.705,
+        "final_plan": {
+          "root_node": "Aggregate",
+          "planning_time_ms": 0.088,
+          "execution_time_ms": 0.679,
+          "index_names": [
+            "orders_status_date_idx"
+          ],
+          "relations": [
+            "orders"
+          ],
+          "nodes": [
+            {
+              "node_type": "Aggregate",
+              "relation": null,
+              "index": null,
+              "planned_rows": 1,
+              "actual_rows": 1,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Bitmap Heap Scan",
+              "relation": "orders",
+              "index": null,
+              "planned_rows": 2460,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Bitmap Index Scan",
+              "relation": null,
+              "index": "orders_status_date_idx",
+              "planned_rows": 2460,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            }
+          ]
+        }
+      },
+      "result_match": true,
+      "median_improvement_percent": 87.07844574780059,
+      "passed": true
+    },
+    "customer_join_revenue": {
+      "before": {
+        "actual_rows": [
+          {
+            "city": "Shanghai",
+            "segment": "Regular",
+            "order_count": 1394,
+            "revenue": 349115.3
+          },
+          {
+            "city": "Beijing",
+            "segment": "Regular",
+            "order_count": 944,
+            "revenue": 237092.6
+          },
+          {
+            "city": "Shenzhen",
+            "segment": "Regular",
+            "order_count": 456,
+            "revenue": 114497.2
+          },
+          {
+            "city": "Shanghai",
+            "segment": "VIP",
+            "order_count": 460,
+            "revenue": 112488.2
+          }
+        ],
+        "execution_ms": [
+          8.852,
+          8.928,
+          8.535,
+          9.178,
+          8.93
+        ],
+        "median_execution_ms": 8.928,
+        "final_plan": {
+          "root_node": "Limit",
+          "planning_time_ms": 0.195,
+          "execution_time_ms": 8.93,
+          "index_names": [],
+          "relations": [
+            "customers",
+            "orders"
+          ],
+          "nodes": [
+            {
+              "node_type": "Limit",
+              "relation": null,
+              "index": null,
+              "planned_rows": 20,
+              "actual_rows": 4,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Sort",
+              "relation": null,
+              "index": null,
+              "planned_rows": 30,
+              "actual_rows": 4,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Aggregate",
+              "relation": null,
+              "index": null,
+              "planned_rows": 30,
+              "actual_rows": 4,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash Join",
+              "relation": null,
+              "index": null,
+              "planned_rows": 3430,
+              "actual_rows": 3254,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "orders",
+              "index": null,
+              "planned_rows": 3430,
+              "actual_rows": 3254,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10000,
+              "actual_rows": 10000,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "customers",
+              "index": null,
+              "planned_rows": 10000,
+              "actual_rows": 10000,
+              "actual_time_ms": null
+            }
+          ]
+        }
+      },
+      "after": {
+        "actual_rows": [
+          {
+            "city": "Shanghai",
+            "segment": "Regular",
+            "order_count": 1394,
+            "revenue": 349115.3
+          },
+          {
+            "city": "Beijing",
+            "segment": "Regular",
+            "order_count": 944,
+            "revenue": 237092.6
+          },
+          {
+            "city": "Shenzhen",
+            "segment": "Regular",
+            "order_count": 456,
+            "revenue": 114497.2
+          },
+          {
+            "city": "Shanghai",
+            "segment": "VIP",
+            "order_count": 460,
+            "revenue": 112488.2
+          }
+        ],
+        "execution_ms": [
+          3.618,
+          3.893,
+          3.728,
+          3.823,
+          3.743
+        ],
+        "median_execution_ms": 3.743,
+        "final_plan": {
+          "root_node": "Limit",
+          "planning_time_ms": 0.281,
+          "execution_time_ms": 3.743,
+          "index_names": [
+            "orders_status_date_idx"
+          ],
+          "relations": [
+            "customers",
+            "orders"
+          ],
+          "nodes": [
+            {
+              "node_type": "Limit",
+              "relation": null,
+              "index": null,
+              "planned_rows": 20,
+              "actual_rows": 4,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Sort",
+              "relation": null,
+              "index": null,
+              "planned_rows": 30,
+              "actual_rows": 4,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Aggregate",
+              "relation": null,
+              "index": null,
+              "planned_rows": 30,
+              "actual_rows": 4,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash Join",
+              "relation": null,
+              "index": null,
+              "planned_rows": 3373,
+              "actual_rows": 3254,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Bitmap Heap Scan",
+              "relation": "orders",
+              "index": null,
+              "planned_rows": 3373,
+              "actual_rows": 3254,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Bitmap Index Scan",
+              "relation": null,
+              "index": "orders_status_date_idx",
+              "planned_rows": 3373,
+              "actual_rows": 3254,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10000,
+              "actual_rows": 10000,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "customers",
+              "index": null,
+              "planned_rows": 10000,
+              "actual_rows": 10000,
+              "actual_time_ms": null
+            }
+          ]
+        }
+      },
+      "result_match": true,
+      "median_improvement_percent": 58.075716845878134,
+      "passed": true
+    },
+    "order_items_products_join": {
+      "before": {
+        "actual_rows": [
+          {
+            "category": "Category-0",
+            "units": 2870,
+            "revenue": 140975.0
+          },
+          {
+            "category": "Category-9",
+            "units": 2296,
+            "revenue": 111590.4
+          },
+          {
+            "category": "Category-5",
+            "units": 1910,
+            "revenue": 91990.0
+          },
+          {
+            "category": "Category-8",
+            "units": 1722,
+            "revenue": 83520.6
+          },
+          {
+            "category": "Category-4",
+            "units": 1528,
+            "revenue": 73439.2
+          },
+          {
+            "category": "Category-3",
+            "units": 1146,
+            "revenue": 54964.8
+          },
+          {
+            "category": "Category-7",
+            "units": 764,
+            "revenue": 36948.8
+          },
+          {
+            "category": "Category-2",
+            "units": 764,
+            "revenue": 36566.8
+          },
+          {
+            "category": "Category-1",
+            "units": 574,
+            "revenue": 27452.4
+          },
+          {
+            "category": "Category-6",
+            "units": 382,
+            "revenue": 18436.2
+          }
+        ],
+        "execution_ms": [
+          40.261,
+          43.196,
+          39.742,
+          42.809,
+          42.474
+        ],
+        "median_execution_ms": 42.474,
+        "final_plan": {
+          "root_node": "Sort",
+          "planning_time_ms": 0.342,
+          "execution_time_ms": 42.474,
+          "index_names": [],
+          "relations": [
+            "order_items",
+            "orders",
+            "products"
+          ],
+          "nodes": [
+            {
+              "node_type": "Sort",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 10,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Aggregate",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 10,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Gather Merge",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 20,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Sort",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 10,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Aggregate",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 10,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash Join",
+              "relation": null,
+              "index": null,
+              "planned_rows": 2879,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash Join",
+              "relation": null,
+              "index": null,
+              "planned_rows": 2879,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "order_items",
+              "index": null,
+              "planned_rows": 117647,
+              "actual_rows": 100000,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash",
+              "relation": null,
+              "index": null,
+              "planned_rows": 2447,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "orders",
+              "index": null,
+              "planned_rows": 2447,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash",
+              "relation": null,
+              "index": null,
+              "planned_rows": 1000,
+              "actual_rows": 1000,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "products",
+              "index": null,
+              "planned_rows": 1000,
+              "actual_rows": 1000,
+              "actual_time_ms": null
+            }
+          ]
+        }
+      },
+      "after": {
+        "actual_rows": [
+          {
+            "category": "Category-0",
+            "units": 2870,
+            "revenue": 140975.0
+          },
+          {
+            "category": "Category-9",
+            "units": 2296,
+            "revenue": 111590.4
+          },
+          {
+            "category": "Category-5",
+            "units": 1910,
+            "revenue": 91990.0
+          },
+          {
+            "category": "Category-8",
+            "units": 1722,
+            "revenue": 83520.6
+          },
+          {
+            "category": "Category-4",
+            "units": 1528,
+            "revenue": 73439.2
+          },
+          {
+            "category": "Category-3",
+            "units": 1146,
+            "revenue": 54964.8
+          },
+          {
+            "category": "Category-7",
+            "units": 764,
+            "revenue": 36948.8
+          },
+          {
+            "category": "Category-2",
+            "units": 764,
+            "revenue": 36566.8
+          },
+          {
+            "category": "Category-1",
+            "units": 574,
+            "revenue": 27452.4
+          },
+          {
+            "category": "Category-6",
+            "units": 382,
+            "revenue": 18436.2
+          }
+        ],
+        "execution_ms": [
+          35.309,
+          30.147,
+          29.516,
+          29.301,
+          28.49
+        ],
+        "median_execution_ms": 29.516,
+        "final_plan": {
+          "root_node": "Sort",
+          "planning_time_ms": 0.492,
+          "execution_time_ms": 28.49,
+          "index_names": [
+            "orders_status_date_idx"
+          ],
+          "relations": [
+            "order_items",
+            "orders",
+            "products"
+          ],
+          "nodes": [
+            {
+              "node_type": "Sort",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 10,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Aggregate",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 10,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Gather Merge",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 20,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Sort",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 10,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Aggregate",
+              "relation": null,
+              "index": null,
+              "planned_rows": 10,
+              "actual_rows": 10,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash Join",
+              "relation": null,
+              "index": null,
+              "planned_rows": 2894,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash Join",
+              "relation": null,
+              "index": null,
+              "planned_rows": 2894,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "order_items",
+              "index": null,
+              "planned_rows": 117647,
+              "actual_rows": 100000,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash",
+              "relation": null,
+              "index": null,
+              "planned_rows": 2460,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Bitmap Heap Scan",
+              "relation": "orders",
+              "index": null,
+              "planned_rows": 2460,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Bitmap Index Scan",
+              "relation": null,
+              "index": "orders_status_date_idx",
+              "planned_rows": 2460,
+              "actual_rows": 2294,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Hash",
+              "relation": null,
+              "index": null,
+              "planned_rows": 1000,
+              "actual_rows": 1000,
+              "actual_time_ms": null
+            },
+            {
+              "node_type": "Seq Scan",
+              "relation": "products",
+              "index": null,
+              "planned_rows": 1000,
+              "actual_rows": 1000,
+              "actual_time_ms": null
+            }
+          ]
+        }
+      },
+      "result_match": true,
+      "median_improvement_percent": 30.50807552855865,
+      "passed": true
+    }
+  },
+  "conversion": {
+    "source_sql": "SELECT c.city, IFNULL(c.segment, 'UNKNOWN') AS segment, count(o.order_id) AS order_count, sum(o.amount) AS revenue FROM datatalk_validation.orders AS o JOIN datatalk_validation.customers AS c ON c.customer_id = o.customer_id WHERE o.status = 'PAID' AND o.order_date >= DATE '2026-12-01' GROUP BY c.city, c.segment ORDER BY revenue DESC LIMIT 10",
+    "converted_sql": "SELECT\n  c.city,\n  COALESCE(c.segment, 'UNKNOWN') AS segment,\n  COUNT(o.order_id) AS order_count,\n  SUM(o.amount) AS revenue\nFROM datatalk_validation.orders AS o\nJOIN datatalk_validation.customers AS c\n  ON c.customer_id = o.customer_id\nWHERE\n  o.status = 'PAID' AND o.order_date >= CAST('2026-12-01' AS DATE)\nGROUP BY\n  c.city,\n  c.segment\nORDER BY\n  revenue DESC NULLS LAST\nLIMIT 10",
+    "static_passed": true,
+    "actual_rows": [
+      {
+        "city": "Shanghai",
+        "segment": "Regular",
+        "order_count": 2547,
+        "revenue": 635537.0
+      },
+      {
+        "city": "Beijing",
+        "segment": "Regular",
+        "order_count": 1700,
+        "revenue": 425741.0
+      },
+      {
+        "city": "Shenzhen",
+        "segment": "Regular",
+        "order_count": 848,
+        "revenue": 212252.0
+      },
+      {
+        "city": "Shanghai",
+        "segment": "VIP",
+        "order_count": 847,
+        "revenue": 209202.5
+      }
+    ],
+    "plan": {
+      "root_node": "Limit",
+      "planning_time_ms": 0.276,
+      "execution_time_ms": 4.978,
+      "index_names": [
+        "orders_status_date_idx"
+      ],
+      "relations": [
+        "customers",
+        "orders"
+      ],
+      "nodes": [
+        {
+          "node_type": "Limit",
+          "relation": null,
+          "index": null,
+          "planned_rows": 10,
+          "actual_rows": 4,
+          "actual_time_ms": null
+        },
+        {
+          "node_type": "Sort",
+          "relation": null,
+          "index": null,
+          "planned_rows": 30,
+          "actual_rows": 4,
+          "actual_time_ms": null
+        },
+        {
+          "node_type": "Aggregate",
+          "relation": null,
+          "index": null,
+          "planned_rows": 30,
+          "actual_rows": 4,
+          "actual_time_ms": null
+        },
+        {
+          "node_type": "Hash Join",
+          "relation": null,
+          "index": null,
+          "planned_rows": 6087,
+          "actual_rows": 5942,
+          "actual_time_ms": null
+        },
+        {
+          "node_type": "Bitmap Heap Scan",
+          "relation": "orders",
+          "index": null,
+          "planned_rows": 6087,
+          "actual_rows": 5942,
+          "actual_time_ms": null
+        },
+        {
+          "node_type": "Bitmap Index Scan",
+          "relation": null,
+          "index": "orders_status_date_idx",
+          "planned_rows": 6087,
+          "actual_rows": 5942,
+          "actual_time_ms": null
+        },
+        {
+          "node_type": "Hash",
+          "relation": null,
+          "index": null,
+          "planned_rows": 10000,
+          "actual_rows": 10000,
+          "actual_time_ms": null
+        },
+        {
+          "node_type": "Seq Scan",
+          "relation": "customers",
+          "index": null,
+          "planned_rows": 10000,
+          "actual_rows": 10000,
+          "actual_time_ms": null
+        }
+      ]
+    },
+    "passed": true
+  },
+  "rewrite": {
+    "baseline_sql": "SELECT count(order_id) AS order_count FROM ( SELECT order_id FROM datatalk_validation.orders WHERE customer_id = 42 AND order_date >= DATE '2026-12-01' ) AS scoped_orders",
+    "optimized_sql": "SELECT count(order_id) AS order_count FROM datatalk_validation.orders WHERE customer_id = 42 AND order_date >= DATE '2026-12-01'",
+    "baseline_result": [
+      {
+        "order_count": 0
+      }
+    ],
+    "optimized_result": [
+      {
+        "order_count": 0
+      }
+    ],
+    "result_match": true,
+    "semantic_check": {
+      "equivalent": true,
+      "risk_level": "low",
+      "differences": {},
+      "note": "语义特征一致，仅结构或写法优化",
+      "original_signature": {
+        "tables": [
+          "orders"
+        ],
+        "columns": [
+          "customer_id",
+          "order_date",
+          "order_id"
+        ],
+        "joins": [],
+        "filters": [
+          "customer_id=42andorder_date>=cast('2026-12-01'asdate)"
+        ],
+        "group_by": [],
+        "aggregations": [
+          "count(order_id)"
+        ],
+        "having": [],
+        "order_by": [],
+        "limit": null,
+        "distinct": false
+      },
+      "optimized_signature": {
+        "tables": [
+          "orders"
+        ],
+        "columns": [
+          "customer_id",
+          "order_date",
+          "order_id"
+        ],
+        "joins": [],
+        "filters": [
+          "customer_id=42andorder_date>=cast('2026-12-01'asdate)"
+        ],
+        "group_by": [],
+        "aggregations": [
+          "count(order_id)"
+        ],
+        "having": [],
+        "order_by": [],
+        "limit": null,
+        "distinct": false
+      }
+    },
+    "validation": {
+      "valid": true,
+      "errors": [],
+      "warnings": [
+        "L1:P1 [LT13] Files must not begin with newlines or whitespace.",
+        "L2:P1 [LT02] Line should not be indented.",
+        "L3:P1 [LT02] Line should not be indented.",
+        "L4:P1 [LT02] Line should not be indented.",
+        "L5:P1 [LT01] Unnecessary trailing whitespace at end of file."
+      ]
+    },
+    "baseline_median_ms": 0.054,
+    "optimized_median_ms": 0.056,
+    "median_improvement_percent": -3.703703703703707,
+    "baseline_plan": {
+      "root_node": "Aggregate",
+      "planning_time_ms": 0.093,
+      "execution_time_ms": 0.054,
+      "index_names": [
+        "orders_customer_date_idx"
+      ],
+      "relations": [
+        "orders"
+      ],
+      "nodes": [
+        {
+          "node_type": "Aggregate",
+          "relation": null,
+          "index": null,
+          "planned_rows": 1,
+          "actual_rows": 1,
+          "actual_time_ms": null
+        },
+        {
+          "node_type": "Index Only Scan",
+          "relation": "orders",
+          "index": "orders_customer_date_idx",
+          "planned_rows": 1,
+          "actual_rows": 0,
+          "actual_time_ms": null
+        }
+      ]
+    },
+    "optimized_plan": {
+      "root_node": "Aggregate",
+      "planning_time_ms": 0.059,
+      "execution_time_ms": 0.045,
+      "index_names": [
+        "orders_customer_date_idx"
+      ],
+      "relations": [
+        "orders"
+      ],
+      "nodes": [
+        {
+          "node_type": "Aggregate",
+          "relation": null,
+          "index": null,
+          "planned_rows": 1,
+          "actual_rows": 1,
+          "actual_time_ms": null
+        },
+        {
+          "node_type": "Index Only Scan",
+          "relation": "orders",
+          "index": "orders_customer_date_idx",
+          "planned_rows": 1,
+          "actual_rows": 0,
+          "actual_time_ms": null
+        }
+      ]
+    },
+    "passed": true
+  },
+  "credential_persisted": false,
+  "objects_dropped": false,
+  "passed": true
+}

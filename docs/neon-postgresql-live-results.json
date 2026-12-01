@@ -1,0 +1,354 @@
+{
+  "connection": {
+    "database": "neondb",
+    "server_version": "17.12 (82f091e)",
+    "read_only": true,
+    "ssl_in_use": true,
+    "ssl_protocol": "TLSv1.3",
+    "channel_binding": "require",
+    "pooler_backend_ssl": false,
+    "business_table_count": 0,
+    "credential_persisted": false,
+    "data_modified": false
+  },
+  "conversions": [
+    {
+      "name": "mysql_ifnull_to_postgresql",
+      "source_dialect": "mysql",
+      "target_dialect": "postgresql",
+      "source_sql": "SELECT IFNULL(NULL, 0) AS fallback_value",
+      "converted_sql": "SELECT\n  COALESCE(NULL, 0) AS fallback_value",
+      "conversion_status": "converted",
+      "static_passed": true,
+      "compatibility_issues": [],
+      "semantic_signature_consistent": true,
+      "plan": {
+        "node_type": "Result",
+        "planned_rows": 1,
+        "actual_rows": null,
+        "planning_time_ms": null,
+        "execution_time_ms": null,
+        "shared_hit_blocks": null,
+        "shared_read_blocks": null
+      },
+      "actual_rows": [
+        {
+          "fallback_value": 0
+        }
+      ],
+      "expected_rows": [
+        {
+          "fallback_value": 0
+        }
+      ],
+      "result_match": true,
+      "passed": true
+    },
+    {
+      "name": "hive_date_format_to_postgresql",
+      "source_dialect": "hive",
+      "target_dialect": "postgresql",
+      "source_sql": "SELECT DATE_FORMAT('2026-11-30 12:34:56', 'yyyy-MM-dd') AS day",
+      "converted_sql": "SELECT\n  TO_CHAR(CAST('2026-11-30 12:34:56' AS TIMESTAMP), 'YYYY-MM-DD') AS day",
+      "conversion_status": "converted",
+      "static_passed": true,
+      "compatibility_issues": [],
+      "semantic_signature_consistent": true,
+      "plan": {
+        "node_type": "Result",
+        "planned_rows": 1,
+        "actual_rows": null,
+        "planning_time_ms": null,
+        "execution_time_ms": null,
+        "shared_hit_blocks": null,
+        "shared_read_blocks": null
+      },
+      "actual_rows": [
+        {
+          "day": "2026-11-30"
+        }
+      ],
+      "expected_rows": [
+        {
+          "day": "2026-11-30"
+        }
+      ],
+      "result_match": true,
+      "passed": true
+    },
+    {
+      "name": "hive_explode_to_postgresql",
+      "source_dialect": "hive",
+      "target_dialect": "postgresql",
+      "source_sql": "SELECT EXPLODE(ARRAY(1, 2, 3)) AS item",
+      "converted_sql": "SELECT\n  UNNEST(ARRAY[1, 2, 3]) AS item",
+      "conversion_status": "converted",
+      "static_passed": true,
+      "compatibility_issues": [],
+      "semantic_signature_consistent": true,
+      "plan": {
+        "node_type": "ProjectSet",
+        "planned_rows": 3,
+        "actual_rows": null,
+        "planning_time_ms": null,
+        "execution_time_ms": null,
+        "shared_hit_blocks": null,
+        "shared_read_blocks": null
+      },
+      "actual_rows": [
+        {
+          "item": 1
+        },
+        {
+          "item": 2
+        },
+        {
+          "item": 3
+        }
+      ],
+      "expected_rows": [
+        {
+          "item": 1
+        },
+        {
+          "item": 2
+        },
+        {
+          "item": 3
+        }
+      ],
+      "result_match": true,
+      "passed": true
+    },
+    {
+      "name": "mysql_date_add_to_postgresql",
+      "source_dialect": "mysql",
+      "target_dialect": "postgresql",
+      "source_sql": "SELECT DATE_ADD('2026-11-30', INTERVAL 1 DAY) AS next_day",
+      "converted_sql": "SELECT\n  CAST('2026-11-30' AS DATE) + INTERVAL '1 DAY' AS next_day",
+      "conversion_status": "converted",
+      "static_passed": true,
+      "compatibility_issues": [],
+      "semantic_signature_consistent": true,
+      "plan": {
+        "node_type": "Result",
+        "planned_rows": 1,
+        "actual_rows": null,
+        "planning_time_ms": null,
+        "execution_time_ms": null,
+        "shared_hit_blocks": null,
+        "shared_read_blocks": null
+      },
+      "actual_rows": [
+        {
+          "next_day": "2026-12-01T00:00:00"
+        }
+      ],
+      "expected_rows": [
+        {
+          "next_day": "2026-12-01T00:00:00"
+        }
+      ],
+      "result_match": true,
+      "passed": true
+    }
+  ],
+  "benchmarks": [
+    {
+      "name": "derived_table_removal",
+      "description": "移除仅包裹 generate_series 的多余派生表；语义签名应保持一致",
+      "row_count": 200000,
+      "repeats": 5,
+      "baseline_sql": "SELECT COUNT(id) AS row_count FROM ( SELECT id FROM generate_series(1, 200000) AS g(id) ) AS source_data",
+      "optimized_sql": "SELECT COUNT(id) AS row_count FROM generate_series(1, 200000) AS g(id)",
+      "baseline_rows": [
+        {
+          "row_count": 200000
+        }
+      ],
+      "optimized_rows": [
+        {
+          "row_count": 200000
+        }
+      ],
+      "result_match": true,
+      "semantic_check": {
+        "equivalent": true,
+        "risk_level": "low",
+        "differences": {},
+        "note": "语义特征一致，仅结构或写法优化",
+        "original_signature": {
+          "tables": [],
+          "columns": [
+            "id"
+          ],
+          "joins": [],
+          "filters": [],
+          "group_by": [],
+          "aggregations": [
+            "count(id)"
+          ],
+          "having": [],
+          "order_by": [],
+          "limit": null,
+          "distinct": false
+        },
+        "optimized_signature": {
+          "tables": [],
+          "columns": [
+            "id"
+          ],
+          "joins": [],
+          "filters": [],
+          "group_by": [],
+          "aggregations": [
+            "count(id)"
+          ],
+          "having": [],
+          "order_by": [],
+          "limit": null,
+          "distinct": false
+        }
+      },
+      "semantic_check_as_expected": true,
+      "optimized_validation_valid": true,
+      "baseline_execution_ms": [
+        29.552,
+        40.85,
+        30.846,
+        29.171,
+        31.633
+      ],
+      "optimized_execution_ms": [
+        30.724,
+        29.129,
+        31.52,
+        28.957,
+        29.581
+      ],
+      "baseline_median_ms": 30.846,
+      "optimized_median_ms": 29.581,
+      "median_improvement_percent": 4.1010179601893295,
+      "baseline_final_plan": {
+        "node_type": "Aggregate",
+        "planned_rows": 1,
+        "actual_rows": 1,
+        "planning_time_ms": 0.055,
+        "execution_time_ms": 31.633,
+        "shared_hit_blocks": null,
+        "shared_read_blocks": null
+      },
+      "optimized_final_plan": {
+        "node_type": "Aggregate",
+        "planned_rows": 1,
+        "actual_rows": 1,
+        "planning_time_ms": 0.043,
+        "execution_time_ms": 29.581,
+        "shared_hit_blocks": null,
+        "shared_read_blocks": null
+      },
+      "passed": true
+    },
+    {
+      "name": "distinct_removal_on_known_unique_series",
+      "description": "generate_series 的 id 已知唯一，人工确认后移除 DISTINCT；Agent 应识别该通用改写的高风险",
+      "row_count": 200000,
+      "repeats": 5,
+      "baseline_sql": "SELECT COUNT(*) AS row_count FROM ( SELECT DISTINCT id FROM generate_series(1, 200000) AS g(id) ) AS source_data",
+      "optimized_sql": "SELECT COUNT(*) AS row_count FROM ( SELECT id FROM generate_series(1, 200000) AS g(id) ) AS source_data",
+      "baseline_rows": [
+        {
+          "row_count": 200000
+        }
+      ],
+      "optimized_rows": [
+        {
+          "row_count": 200000
+        }
+      ],
+      "result_match": true,
+      "semantic_check": {
+        "equivalent": false,
+        "risk_level": "high",
+        "differences": {
+          "distinct": {
+            "before": true,
+            "after": false
+          }
+        },
+        "note": "检测到语义特征差异，优化后的 SQL 可能改变查询结果。请人工确认这些修改是否符合业务预期。",
+        "original_signature": {
+          "tables": [],
+          "columns": [
+            "id"
+          ],
+          "joins": [],
+          "filters": [],
+          "group_by": [],
+          "aggregations": [
+            "count(*)"
+          ],
+          "having": [],
+          "order_by": [],
+          "limit": null,
+          "distinct": true
+        },
+        "optimized_signature": {
+          "tables": [],
+          "columns": [
+            "id"
+          ],
+          "joins": [],
+          "filters": [],
+          "group_by": [],
+          "aggregations": [
+            "count(*)"
+          ],
+          "having": [],
+          "order_by": [],
+          "limit": null,
+          "distinct": false
+        }
+      },
+      "semantic_check_as_expected": true,
+      "optimized_validation_valid": true,
+      "baseline_execution_ms": [
+        120.836,
+        121.386,
+        123.764,
+        137.176,
+        129.112
+      ],
+      "optimized_execution_ms": [
+        25.891,
+        25.654,
+        26.373,
+        25.687,
+        26.165
+      ],
+      "baseline_median_ms": 123.764,
+      "optimized_median_ms": 25.891,
+      "median_improvement_percent": 79.08034646585436,
+      "baseline_final_plan": {
+        "node_type": "Aggregate",
+        "planned_rows": 1,
+        "actual_rows": 1,
+        "planning_time_ms": 0.087,
+        "execution_time_ms": 129.112,
+        "shared_hit_blocks": null,
+        "shared_read_blocks": null
+      },
+      "optimized_final_plan": {
+        "node_type": "Aggregate",
+        "planned_rows": 1,
+        "actual_rows": 1,
+        "planning_time_ms": 0.049,
+        "execution_time_ms": 26.165,
+        "shared_hit_blocks": null,
+        "shared_read_blocks": null
+      },
+      "passed": true
+    }
+  ],
+  "passed": true
+}

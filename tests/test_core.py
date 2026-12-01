@@ -1,5 +1,5 @@
 """
-Text2SQL 智能体测试模块
+数语 DataTalk 测试模块
 """
 import numpy as np
 import pytest

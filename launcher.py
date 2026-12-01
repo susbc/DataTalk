@@ -84,6 +84,17 @@ SQL_DIALECT=sqlite
 # 图谱增强（可选，需外部 Neo4j 服务；默认关闭）
 NEO4J_ENABLED=false
 
+# 活体数据库（可选，对话页可切换执行目标；不配置则选项可用但执行报错提示）
+# 每种库二选一：整串 URL（LIVE_DB_<KEY>_URL）或散件（HOST/PORT/USER/PASSWORD/DATABASE）
+# KEY ∈ MYSQL / HIVE / ORACLE / OCEANBASE / OPENGAUSS / GOLDENDB
+# 例：LIVE_DB_MYSQL_URL=mysql+pymysql://user:pass@127.0.0.1:3306/mydb
+#LIVE_DB_MYSQL_HOST=
+#LIVE_DB_HIVE_HOST=
+#LIVE_DB_ORACLE_HOST=
+#LIVE_DB_OCEANBASE_HOST=
+#LIVE_DB_OPENGAUSS_HOST=
+#LIVE_DB_GOLDENDB_HOST=
+
 # LLM 配置（默认占位值，首跑向导会引导修改）
 # 本地 ollama 需先 `ollama pull gemma4:E4B`；云端提供商需填 LLM_API_KEY
 LLM_PROVIDER=ollama

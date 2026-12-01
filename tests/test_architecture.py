@@ -15,7 +15,7 @@ def test_ui_modules_expose_entry_points():
         "app.bootstrap": "initialize_system",
         "app.sidebar": "render_sidebar",
         "app.model_config": "render_model_config_panel",
-        "app.pages.sql_generation": "show_sql_generation",
+        "app.pages.chat": "show_chat",
         "app.pages.history": "show_history",
         "app.pages.system_info": "show_system_info",
     }
@@ -31,4 +31,4 @@ def test_custom_css_injected():
     # 密封启动：复用 test_model_config_panel 的 FakeContext 模式，不依赖真实 DB
     from tests.test_model_config_panel import FakeContext, _base_config, _launch
     at = _launch(FakeContext(_base_config()))
-    assert any(".main-title" in m.value and m.allow_html for m in at.markdown)
+    assert any(".dt-user-bubble" in m.value and m.allow_html for m in at.markdown)

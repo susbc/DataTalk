@@ -44,8 +44,10 @@ data/index_cache/
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/database_connections.json
 semantic_models/.compiled/
 eval/results/
 eval/reports/
 llm_test_report.json
 tests/llm_test_report.json
+.datatalk_prefs.json

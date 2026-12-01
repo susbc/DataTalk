@@ -1,0 +1,184 @@
+"""SQL Generation Agent：包装现有 SQLGenerator，支持增量修改。"""
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from loguru import logger
+
+from .base import AgentInput, BaseAgent
+from .response import AgentResponse, AgentStatus, Artifact
+
+
+class SQLGenerationAgent(BaseAgent):
+    """SQL 生成 Agent。
+
+    完整复用现有 `SQLGenerator.generate_sql()` 及 RAG + LLM 流水线，不修改内部实现。
+    新增能力：
+    - 作为专业 Agent 接入 Orchestrator。
+    - 支持基于上一轮 SQL 的增量修改（通过显式上下文构造改写后的需求）。
+    - 返回统一 AgentResponse。
+    """
+
+    name = "sql_generation_agent"
+    supported_intents = ("sql_generate",)
+
+    def execute(self, agent_input: AgentInput) -> AgentResponse:
+        generator = getattr(self.context, "sql_generator", None)
+        if generator is None:
+            return self._error(agent_input, "SQLGenerator 未装配")
+
+        params = agent_input.parameters or {}
+        context_task = agent_input.context.get("current_task") or {}
+
+        # 解析目标数据库与方言：优先 Router 参数，其次继承上下文
+        database_id = (
+            params.get("database_connection")
+            or params.get("database_id")
+            or context_task.get("database_connection_id")
+        )
+        dialect = (
+            params.get("source_dialect")
+            or params.get("dialect")
+            or context_task.get("dialect")
+        )
+
+        user_query = self._build_generation_query(agent_input, context_task)
+
+        try:
+            result = generator.generate_sql(
+                user_query=user_query,
+                session_id=agent_input.context.get("session_id"),
+                target_dialect=dialect,
+                target_database_id=database_id,
+                auto_save_history=True,
+                use_few_shot=True,
+                conversation_context=agent_input.context.get("conversation_context", ""),
+            )
+        except Exception as exc:
+            logger.exception("SQL Generation Agent 调用 SQLGenerator 失败")
+            return self._error(
+                agent_input,
+                f"SQL 生成失败：{type(exc).__name__}",
+                content="SQL 生成暂时不可用，请稍后重试。",
+            )
+
+        sql = result.get("sql")
+        status = result.get("status")
+        error = result.get("error")
+
+        if not sql:
+            return AgentResponse(
+                conversation_id=agent_input.conversation_id,
+                message_id=agent_input.message_id,
+                intent=agent_input.intent,
+                agent=self.name,
+                status=AgentStatus.FAILED if status == "error" else AgentStatus.WAITING_FOR_INPUT,
+                content=error or "未能生成 SQL，请补充更明确的查询需求。",
+                data={"generation_status": status},
+                error=error,
+                diagnostics={"raw_status": status},
+            )
+
+        content = self._build_content(result, user_query)
+        tables = self._extract_tables_from_result(result)
+        validation = result.get("validation") or {}
+
+        return AgentResponse(
+            conversation_id=agent_input.conversation_id,
+            message_id=agent_input.message_id,
+            intent=agent_input.intent,
+            agent=self.name,
+            status=AgentStatus.COMPLETED,
+            content=content,
+            data={
+                "sql": sql,
+                "dialect": dialect or generator.sql_chain.dialect,
+                "database_id": database_id,
+                "validation": validation,
+                "history_id": result.get("history_id"),
+                "thinking": result.get("thinking"),
+            },
+            artifacts=[
+                Artifact(
+                    type=Artifact.SQL,
+                    data={
+                        "sql": sql,
+                        "dialect": dialect or generator.sql_chain.dialect,
+                        "database_id": database_id,
+                        "validation": validation,
+                        "history_id": result.get("history_id"),
+                        "allowed_tables": result.get("allowed_tables"),
+                        "allowed_schemas": result.get("allowed_schemas"),
+                        "semantic_version": result.get("semantic_version"),
+                        "content_sha256": result.get("content_sha256"),
+                        "user_query": result.get("user_query") or user_query,
+                    },
+                )
+            ],
+            suggestions=self._build_suggestions(result),
+            context_update={
+                "task": {
+                    "intent": agent_input.intent,
+                    "agent": self.name,
+                    "requirement": user_query,
+                    "sql": sql,
+                    "dialect": dialect or generator.sql_chain.dialect,
+                    "database_connection_id": database_id,
+                    "tables": tables,
+                }
+            },
+            diagnostics={
+                "generation_status": status,
+                "validation_valid": validation.get("valid"),
+                "executable": result.get("executable"),
+            },
+        )
+
+    # ==================== 内部方法 ====================
+
+    @staticmethod
+    def _build_generation_query(agent_input: AgentInput, context_task: Dict[str, Any]) -> str:
+        """构造传给 SQLGenerator 的最终需求。
+
+        对增量修改场景，将上一轮 SQL 与当前修改要求一起传入，让现有流水线
+        结合 Schema 与 Few-Shot 生成新 SQL；不重写 SQLGenerator 内部逻辑。
+        """
+        user_query = agent_input.user_query
+        params = agent_input.parameters or {}
+        inherited_sql = params.get("sql") or context_task.get("sql")
+        is_incremental = bool(
+            params.get("query_requirement")
+            and inherited_sql
+            and agent_input.context_reference.get("inherited_sql")
+        )
+
+        if is_incremental:
+            requirement = params.get("query_requirement") or user_query
+            return (
+                f"请基于以下已有 SQL 进行增量修改，保持未被要求修改的条件不变。\n"
+                f"已有 SQL：\n{inherited_sql}\n\n"
+                f"修改要求：{requirement}\n\n"
+                f"用户原始表达：{user_query}"
+            )
+
+        return params.get("query_requirement") or user_query
+
+    @staticmethod
+    def _build_content(result: Dict[str, Any], user_query: str) -> str:
+        thinking = (result.get("thinking") or "").strip()
+        if thinking:
+            return thinking[:600]
+        return "已根据你的需求生成 SQL，可执行查看结果。"
+
+    @staticmethod
+    def _extract_tables_from_result(result: Dict[str, Any]) -> list[str]:
+        allowed = result.get("allowed_tables") or []
+        return list(allowed)[:20]
+
+    @staticmethod
+    def _build_suggestions(result: Dict[str, Any]) -> list[str]:
+        suggestions = []
+        if result.get("sql"):
+            suggestions.append("执行 SQL 查看结果")
+            suggestions.append("继续修改查询条件")
+        return suggestions

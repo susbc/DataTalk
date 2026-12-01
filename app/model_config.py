@@ -4,6 +4,7 @@ import sys
 import streamlit as st
 from loguru import logger
 
+from app.i18n import _t
 from app.ui_icons import icon_header
 from config import (
     EMBEDDING_API_KEY,
@@ -22,7 +23,7 @@ from core.config_persistence import write_env_config
 from core.utils.log_sanitizer import log_safe_exception
 
 
-_CONFIG_LOG_HINT = "详情请查看 logs/app.log 中的错误编号"
+_CONFIG_LOG_HINT = _t("详情请查看 logs/app.log 中的错误编号")
 
 
 def _persist_config(updates: dict) -> None:
@@ -52,7 +53,7 @@ def _apply_llm_config(provider: str, model: str, api_key: str, base_url: str) ->
     """
     ctx = st.session_state.get("app_context")
     if not ctx:
-        return False, "系统未初始化，无法切换 LLM"
+        return False, _t("系统未初始化，无法切换 LLM")
     label = LLM_PROVIDERS.get(provider, {}).get("label", provider)
     try:
         ctx.reload_llm(
@@ -63,10 +64,10 @@ def _apply_llm_config(provider: str, model: str, api_key: str, base_url: str) ->
         )
     except ApplicationConfigurationError as e:
         log_safe_exception("llm_config_reload", e)
-        return False, f"LLM 配置未生效：{e}"
+        return False, _t("LLM 配置未生效：{err}").format(err=e)
     except Exception as e:
         log_safe_exception("llm_config_reload", e)
-        return False, f"LLM 加载失败，{_CONFIG_LOG_HINT}"
+        return False, _t("LLM 加载失败，{hint}").format(hint=_CONFIG_LOG_HINT)
     logger.info(f"LLM 配置已更新：{provider}/{model}")
     # 仅在热重载成功后持久化；冻结态写 DATA_DIR/.env 跨重启存活，开发态会话级（R7）
     _persist_config({
@@ -82,7 +83,7 @@ def _apply_embedding_config(provider: str, model: str, api_key: str) -> tuple[bo
     """应用 Embedding 配置变更，热重载 Embedding 和检索器。返回值语义同 LLM。"""
     ctx = st.session_state.get("app_context")
     if not ctx:
-        return False, "系统未初始化，无法切换 Embedding"
+        return False, _t("系统未初始化，无法切换 Embedding")
     label = EMBEDDING_PROVIDERS.get(provider, {}).get("label", provider)
     # 维度回落到 FAISS_EMBEDDING_DIM，与既有索引保持一致
     dim = EMBEDDING_PROVIDERS.get(provider, {}).get("dimensions", FAISS_EMBEDDING_DIM)
@@ -95,10 +96,10 @@ def _apply_embedding_config(provider: str, model: str, api_key: str) -> tuple[bo
         )
     except ApplicationConfigurationError as e:
         log_safe_exception("embedding_config_reload", e)
-        return False, f"Embedding 配置未生效：{e}"
+        return False, _t("Embedding 配置未生效：{err}").format(err=e)
     except Exception as e:
         log_safe_exception("embedding_config_reload", e)
-        return False, f"Embedding 加载失败，{_CONFIG_LOG_HINT}"
+        return False, _t("Embedding 加载失败，{hint}").format(hint=_CONFIG_LOG_HINT)
     logger.info(f"Embedding 配置已更新：{provider}/{model}")
     # 仅在热重载成功后持久化；冻结态写 DATA_DIR/.env 跨重启存活，开发态会话级（R7）
     _persist_config({
@@ -162,8 +163,9 @@ def _reseed_model_widgets(prefix: str) -> None:
 
 def render_model_config_panel():
     """渲染模型配置 UI 面板（LLM + Embedding）"""
-    st.markdown(icon_header("模型配置", "sliders-horizontal", level=3), unsafe_allow_html=True)
-    st.caption("切换大语言模型或向量模型后点击保存，系统将自动重载相关组件。")
+    st.markdown(icon_header(_t("模型配置"), "sliders-horizontal", level=3),
+                unsafe_allow_html=True)
+    st.caption(_t("切换大语言模型或向量模型后点击保存，系统将自动重载相关组件。"))
 
     # 清理必须早于任何控件实例化
     _reseed_model_widgets("llm")
@@ -182,7 +184,7 @@ def render_model_config_panel():
     current_emb_api_key = active['embedding_api_key']
 
     # ── LLM 配置 ──
-    with st.expander("── 大语言模型 (LLM) ──", expanded=False):
+    with st.expander(_t("── 大语言模型 (LLM) ──"), expanded=False):
         provider_labels = {k: v["label"] for k, v in LLM_PROVIDERS.items()}
         provider_keys = list(LLM_PROVIDERS.keys())
         provider_display = [provider_labels[k] for k in provider_keys]
@@ -190,7 +192,7 @@ def render_model_config_panel():
         current_idx = provider_keys.index(current_llm_provider) if current_llm_provider in provider_keys else 0
 
         selected_label = st.selectbox(
-            "提供商",
+            _t("提供商"),
             options=provider_display,
             index=current_idx,
             key="cfg_llm_provider",
@@ -205,38 +207,39 @@ def render_model_config_panel():
             default_model = provider_info["default_model"]
 
         st.text_input(
-            "模型名称",
+            _t("模型名称"),
             value=default_model,
             key="cfg_llm_model",
-            help="输入模型名称，如 gpt-4o、qwen-max、qwen2.5 等",
+            help=_t("输入模型名称，如 gpt-4o、qwen-max、qwen2.5 等"),
         )
 
         if provider_info["needs_api_key"]:
             st.text_input(
-                "API Key",
+                _t("API Key"),
                 value="",
                 type="password",
                 key="cfg_llm_api_key",
-                help="出于安全考虑不回显已生效的密钥；留空表示沿用当前密钥，填写则替换",
+                help=_t("出于安全考虑不回显已生效的密钥；留空表示沿用当前密钥，填写则替换"),
             )
         else:
-            st.caption("此提供商无需 API Key")
+            st.caption(_t("此提供商无需 API Key"))
             st.session_state["cfg_llm_api_key"] = ""
 
         if provider_info["needs_base_url"]:
             st.text_input(
-                "Base URL",
+                _t("Base URL"),
                 value=current_llm_base_url or provider_info["default_base_url"],
                 key="cfg_llm_base_url",
-                help=f"默认：{provider_info['default_base_url'] or '（无）'}",
+                help=_t("默认：{url}").format(
+                    url=provider_info['default_base_url'] or _t("（无）")),
             )
         else:
-            st.caption("使用官方默认 API 地址")
+            st.caption(_t("使用官方默认 API 地址"))
             st.session_state["cfg_llm_base_url"] = ""
 
         col_save_llm, col_reset_llm = st.columns([1, 1])
         with col_save_llm:
-            if st.button(" 保存并重新加载 LLM", use_container_width=True, type="primary", key="btn_save_llm"):
+            if st.button(_t(" 保存并重新加载 LLM"), use_container_width=True, type="primary", key="btn_save_llm"):
                 new_provider = selected_provider
                 new_model = st.session_state.get("cfg_llm_model", provider_info["default_model"])
                 entered_key = st.session_state.get("cfg_llm_api_key", "")
@@ -247,7 +250,7 @@ def render_model_config_panel():
                     new_api_key = ""
                 new_base_url = st.session_state.get("cfg_llm_base_url", "")
 
-                with st.spinner("正在重新加载 LLM..."):
+                with st.spinner(_t("正在重新加载 LLM...")):
                     ok, detail = _apply_llm_config(
                         new_provider, new_model, new_api_key, new_base_url
                     )
@@ -255,26 +258,26 @@ def render_model_config_panel():
                 if ok:
                     # ctx.config 已成为唯一真相源；只需让控件在下一轮重新播种
                     st.session_state["_llm_reseed"] = True
-                    st.success(f"LLM 已切换为：{detail}")
+                    st.success(_t("LLM 已切换为：{detail}").format(detail=detail))
                 else:
                     st.error(detail)
 
         with col_reset_llm:
-            if st.button("恢复默认 LLM 配置", use_container_width=True, key="btn_reset_llm"):
-                with st.spinner("正在恢复 .env 默认 LLM 配置..."):
+            if st.button(_t("恢复默认 LLM 配置"), use_container_width=True, key="btn_reset_llm"):
+                with st.spinner(_t("正在恢复 .env 默认 LLM 配置...")):
                     ok, detail = _apply_llm_config(
                         LLM_PROVIDER, LLM_MODEL, LLM_API_KEY, LLM_BASE_URL
                     )
                 if ok:
                     st.session_state["_llm_reseed"] = True
-                    st.success(f"已恢复 .env 默认 LLM：{detail}")
+                    st.success(_t("已恢复 .env 默认 LLM：{detail}").format(detail=detail))
                 else:
-                    st.error(f"恢复默认失败，当前生效配置保持不变。{detail}")
+                    st.error(_t("恢复默认失败，当前生效配置保持不变。{detail}").format(detail=detail))
 
     st.markdown("")
 
     # ── Embedding 配置 ──
-    with st.expander("── 向量模型 (Embedding) ─", expanded=False):
+    with st.expander(_t("── 向量模型 (Embedding) ─"), expanded=False):
         emb_provider_labels = {k: v["label"] for k, v in EMBEDDING_PROVIDERS.items()}
         emb_provider_keys = list(EMBEDDING_PROVIDERS.keys())
         emb_provider_display = [emb_provider_labels[k] for k in emb_provider_keys]
@@ -282,7 +285,7 @@ def render_model_config_panel():
         current_emb_idx = emb_provider_keys.index(current_emb_provider) if current_emb_provider in emb_provider_keys else 0
 
         selected_emb_label = st.selectbox(
-            "提供商",
+            _t("提供商"),
             options=emb_provider_display,
             index=current_emb_idx,
             key="cfg_emb_provider",
@@ -296,27 +299,27 @@ def render_model_config_panel():
             emb_default_model = emb_provider_info["default_model"]
 
         st.text_input(
-            "模型名称",
+            _t("模型名称"),
             value=emb_default_model,
             key="cfg_emb_model",
-            help="输入 Embedding 模型名称，如 text-embedding-v3、nomic-embed-text 等",
+            help=_t("输入 Embedding 模型名称，如 text-embedding-v3、nomic-embed-text 等"),
         )
 
         if emb_provider_info["needs_api_key"]:
             st.text_input(
-                "API Key",
+                _t("API Key"),
                 value="",
                 type="password",
                 key="cfg_emb_api_key",
-                help="出于安全考虑不回显已生效的密钥；留空表示沿用当前密钥，填写则替换",
+                help=_t("出于安全考虑不回显已生效的密钥；留空表示沿用当前密钥，填写则替换"),
             )
         else:
-            st.caption("此提供商无需 API Key（本地模型）")
+            st.caption(_t("此提供商无需 API Key（本地模型）"))
             st.session_state["cfg_emb_api_key"] = ""
 
         col_save_emb, col_reset_emb = st.columns([1, 1])
         with col_save_emb:
-            if st.button("保存并重新加载 Embedding", use_container_width=True, type="primary", key="btn_save_emb"):
+            if st.button(_t("保存并重新加载 Embedding"), use_container_width=True, type="primary", key="btn_save_emb"):
                 new_emb_provider = selected_emb_provider
                 new_emb_model = st.session_state.get("cfg_emb_model", emb_provider_info["default_model"])
                 entered_emb_key = st.session_state.get("cfg_emb_api_key", "")
@@ -326,25 +329,25 @@ def render_model_config_panel():
                 else:
                     new_emb_api_key = ""
 
-                with st.spinner("正在重新加载 Embedding 和知识库索引..."):
+                with st.spinner(_t("正在重新加载 Embedding 和知识库索引...")):
                     ok, detail = _apply_embedding_config(
                         new_emb_provider, new_emb_model, new_emb_api_key
                     )
 
                 if ok:
                     st.session_state["_emb_reseed"] = True
-                    st.success(f"Embedding 已切换为：{detail}")
+                    st.success(_t("Embedding 已切换为：{detail}").format(detail=detail))
                 else:
                     st.error(detail)
 
         with col_reset_emb:
-            if st.button("↩恢复默认 Embedding 配置", use_container_width=True, key="btn_reset_emb"):
-                with st.spinner("正在恢复 .env 默认 Embedding 配置..."):
+            if st.button(_t("↩恢复默认 Embedding 配置"), use_container_width=True, key="btn_reset_emb"):
+                with st.spinner(_t("正在恢复 .env 默认 Embedding 配置...")):
                     ok, detail = _apply_embedding_config(
                         EMBEDDING_PROVIDER, EMBEDDING_MODEL, EMBEDDING_API_KEY
                     )
                 if ok:
                     st.session_state["_emb_reseed"] = True
-                    st.success(f"已恢复 .env 默认 Embedding：{detail}")
+                    st.success(_t("已恢复 .env 默认 Embedding：{detail}").format(detail=detail))
                 else:
-                    st.error(f"恢复默认失败，当前生效配置保持不变。{detail}")
+                    st.error(_t("恢复默认失败，当前生效配置保持不变。{detail}").format(detail=detail))
