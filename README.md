@@ -434,8 +434,8 @@ Neo4j Driver Pool
 
 ## 📦 下载安装（桌面安装包）
 
-v1 提供 macOS / Windows / Linux 三平台安装包：双击启动本地服务并自动打开浏览器，
-无需安装 Python。形态为 PyInstaller onedir + 每 OS 安装包，构建指南见
+DataTalk 提供 macOS、Windows 和 Linux 桌面安装包。启动应用会开启本地服务并自动打开浏览器，
+无需安装 Python。安装包以 PyInstaller 冻结目录为基础，构建指南见
 [docs/packaging.md](docs/packaging.md)。
 
 > **v1 定位**：自带示例数据的自包含演示版——内置 8 张业务表、30 条示例记录
@@ -446,19 +446,23 @@ v1 提供 macOS / Windows / Linux 三平台安装包：双击启动本地服务�
 
 ### 获取安装包
 
-安装包由 GitHub Actions 三 OS 矩阵构建（`.github/workflows/build.yml`，
-tag `v*` 推送或手动触发；版本号单一事实源＝仓库根 `VERSION` 文件）：
+请在 [GitHub Releases](https://github.com/susbc/text2sql_agent/releases/latest) 的 Assets 中
+选择本机对应的安装包。下表是 **v1.2.0** 起的发布矩阵，具体可下载文件以发布页为准。
 
 | 平台 | 产物 | 说明 |
 |------|------|------|
-| macOS（Apple Silicon arm64） | `text2sql-agent-<版本>-macos-arm64.dmg` | 拖入 Applications 安装 |
-| Windows x64 | `text2sql-agent-<版本>-windows-x64-setup.exe` | Inno Setup 向导安装 |
-| Linux x86_64 | `text2sql-agent-<版本>-linux-x86_64.AppImage` | Ubuntu 22.04 构建，要求 glibc ≥ 2.35 |
+| Windows x64 | `text2sql-agent-<版本>-windows-x64-setup.exe` | 双击打开安装向导 |
+| macOS Apple Silicon | `text2sql-agent-<版本>-macos-arm64.pkg` 或 `.dmg` | `.pkg` 安装向导，`.dmg` 拖入 Applications |
+| macOS Intel | `text2sql-agent-<版本>-macos-x64.pkg` 或 `.dmg` | `.pkg` 安装向导，`.dmg` 拖入 Applications |
+| Linux x86_64／AMD64 | `text2sql-agent-<版本>-linux-amd64.deb` 或 `text2sql-agent-<版本>-linux-x86_64.AppImage` | `.deb` 安装，AppImage 便携运行 |
+| Linux AArch64／ARM64 | `text2sql-agent-<版本>-linux-arm64.deb` 或 `text2sql-agent-<版本>-linux-aarch64.AppImage` | `.deb` 安装，AppImage 便携运行 |
 
-当前 CI 产物上传至 GitHub Actions Artifacts（保留 14 天，含安装包与 onedir
-目录）；附到 GitHub Releases 的发布流程为后续工作（现有 workflow 尚无 release
-发布步骤）。每个安装包内附 `README_FIRST_RUN.txt` 首跑说明。Intel Mac /
-Windows arm64 / 更旧 Linux 留后续。
+新版 Linux 安装包以 glibc 2.28 为最低验证目标，发布前需在对应架构的 glibc 2.28 环境通过冒烟。
+银河麒麟、统信 UOS 等系统请选择对应架构与格式，可用 `uname -m` 和 `getconf GNU_LIBC_VERSION`
+查看本机信息。CI 的通过范围以发布说明为准。银河麒麟、统信 UOS 的实机验收及厂商认证仍待完成。
+
+发布附带 `SHA256SUMS`。GitHub Packages 中的 `ghcr.io/susbc/text2sql_agent-installers:<标签>`
+是供自动化分发使用的 OCI 制品，桌面用户从 GitHub Releases 直接下载。
 
 ### 前提（LLM / Embedding，二选一）
 
@@ -486,15 +490,14 @@ Windows arm64 / 更旧 Linux 留后续。
 
 ### 安装与首跑向导
 
-- **macOS**：打开 .dmg，把 `text2sql-agent.app` 拖入 Applications。v1 未签名，
-  首次打开会提示「无法验证开发者」，绕过方法（任选其一）：
-  右键（或 Control+点按）应用 →「打开」→ 弹窗中再点「打开」；
-  或「系统设置 → 隐私与安全性」→ 找到拦截提示 →「仍要打开」。
-- **Windows**：双击 setup.exe 按向导安装（默认 `C:\Program Files\text2sql-agent`）。
-  v1 未签名，SmartScreen 提示「Windows 已保护你的电脑」时，
-  点「更多信息」→「仍要运行」。用桌面/开始菜单快捷方式启动。
-- **Linux**：`chmod +x text2sql-agent-<版本>-linux-x86_64.AppImage` 后直跑；
-  需要 FUSE（缺 libfuse2 可安装之，或改用 `--appimage-extract-and-run`）。
+- **macOS** 双击 `.pkg` 并按向导安装。使用 `.dmg` 时，把 `text2sql-agent.app` 拖入 Applications。
+  当前安装包没有 Developer ID 签名或 Apple 公证，系统可能拦截首次打开。确认来源与校验值后，
+  可以按系统提示在「系统设置 → 隐私与安全性」中放行。受管设备请遵循管理员策略。
+- **Windows** 双击 `setup.exe` 按向导安装（默认 `C:\Program Files\text2sql-agent`），
+  然后从桌面或开始菜单启动。当前安装包没有 Authenticode 签名，系统可能显示 SmartScreen 提示。
+- **Linux** 在支持 `.deb` 的桌面环境中用系统安装器打开对应文件，安装完成后从应用菜单启动。
+  也可用 `sudo apt install ./安装包文件名.deb` 安装。AppImage 需先赋予执行权限，
+  无 FUSE 时在文件路径后加 `--appimage-extract-and-run` 运行。
 
 启动后自动打开浏览器（http://127.0.0.1:8501；端口被占用时自动递增，以实际打开
 的地址为准，实际端口见 `logs/app.log`）。首跑自动创建数据目录、写入 `.env`
@@ -518,9 +521,13 @@ LLM 与 Embedding（Ollama 或云端 Key），保存后自动写入数据目录 
 菜单，关闭浏览器标签后结束应用进程即可（macOS 右键 Dock 图标→退出；Windows
 任务管理器结束 text2sql-agent.exe；Linux Ctrl+C 或 kill）。
 
-### 已知限制（v1）
+### 更新提醒
 
-- 未签名/未公证（OS 警告按上文方法绕过）；不自动更新。
+应用启动后在后台检查 GitHub Releases，默认每 6 小时复查。发现有适合本机系统和架构的新版安装包时，
+页面下次刷新或交互后会在侧栏显示下载入口。下载安装由用户主动发起。
+
+### 已知限制
+
 - 包体约 549MB（macOS .app 实测；dmg 压缩后约 188MB）。
 - LLM 前提如上——非完全 turnkey（不捆绑 Ollama/模型/Neo4j）。
 - Anthropic 提供商暂缺（`langchain_anthropic` 未捆绑，构建环境装上即自动收集）。

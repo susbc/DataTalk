@@ -36,28 +36,32 @@ v1 为自包含演示版：内置示例业务数据（8 张业务表、30 条示
 --------------------------------------------------------------------
 二、安装与首次启动（按操作系统）
 --------------------------------------------------------------------
+请在 GitHub Releases 的 Assets 中选择本机对应的安装包：
+  https://github.com/susbc/text2sql_agent/releases/latest
+发布页提供 SHA256SUMS，便于核对下载文件。GitHub Packages 中的 OCI 制品供自动化分发。
+
 【macOS】
-  1. 打开 .dmg，把 text2sql-agent.app 拖入 Applications 文件夹。
-  2. v1 未签名：首次打开会提示「无法验证开发者」。绕过方法（任选其一）：
-     - 右键（或 Control+点按）应用 →「打开」→ 弹窗中再点「打开」；
-     - 或「系统设置 → 隐私与安全性」→ 找到拦截提示 →「仍要打开」。
+  1. Apple Silicon 选 macos-arm64，Intel 选 macos-x64。双击 .pkg 按向导安装，
+     或打开 .dmg 后把 text2sql-agent.app 拖入 Applications 文件夹。
+  2. 当前安装包没有 Developer ID 签名或 Apple 公证。首次打开如被拦截，确认来源
+     与校验值后按「系统设置 → 隐私与安全性」的提示操作。受管设备遵循管理员策略。
   3. 启动后自动打开浏览器（http://127.0.0.1:8501）。
 
 【Windows】
   1. 双击 text2sql-agent-<版本>-windows-x64-setup.exe，按向导安装
      （默认安装到 C:\Program Files\text2sql-agent）。
-  2. v1 未签名：SmartScreen 提示「Windows 已保护你的电脑」时，
-     点「更多信息」→「仍要运行」。
+  2. 当前安装包没有 Authenticode 签名，系统可能显示 SmartScreen 提示。
   3. 用桌面/开始菜单快捷方式启动，自动打开浏览器。
 
 【Linux】
-  1. 赋予执行权限并运行：
-       chmod +x text2sql-agent-<版本>-linux-x86_64.AppImage
-       ./text2sql-agent-<版本>-linux-x86_64.AppImage
-  2. 要求 glibc ≥ 2.35（Ubuntu 22.04 构建，兼容较新发行版）。
-     需要 FUSE；若缺 libfuse2，可安装之，或改用：
-       ./text2sql-agent-<版本>-linux-x86_64.AppImage --appimage-extract-and-run
-  3. 启动后自动打开浏览器。
+  1. x86_64 选择 linux-amd64.deb 或 linux-x86_64.AppImage。
+     aarch64 选择 linux-arm64.deb 或 linux-aarch64.AppImage。
+  2. 支持 .deb 的系统可双击打开系统安装器，也可运行 sudo apt install ./安装包文件名.deb。
+     安装后从应用菜单启动。AppImage 运行前需赋予执行权限，无 FUSE 时在文件路径后加
+     --appimage-extract-and-run。
+  3. v1.2.0 起以 glibc 2.28 为最低验证目标。用 uname -m 和 getconf GNU_LIBC_VERSION
+     检查机器架构与库版本。银河麒麟、统信 UOS 的实际支持范围取决于系统版本及管理策略。
+     具体版本的实机验收及厂商认证仍待完成。
 
 --------------------------------------------------------------------
 三、首跑向导（配置自动持久化）
@@ -69,6 +73,8 @@ v1 为自包含演示版：内置示例业务数据（8 张业务表、30 条示
     LLM 与 Embedding（Ollama 或云端 Key），保存后自动写入数据目录 .env，
     重启不丢失。
   - 也可直接编辑数据目录中的 .env，修改后重启应用生效。
+  - 应用在后台检查 GitHub Releases，默认每 6 小时复查。有适合本机系统和架构的
+    新版安装包时，下次页面刷新或交互会在侧栏提示下载，由用户自行安装。
 
 --------------------------------------------------------------------
 四、数据目录位置（所有用户数据都在这里，安装包本体只读）

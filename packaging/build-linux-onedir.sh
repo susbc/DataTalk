@@ -29,6 +29,6 @@ docker run --rm \
         dnf -qy install libpq-devel
         /opt/datatalk-python/bin/python3.12 -m venv /tmp/datatalk-build-env
         build_python=/tmp/datatalk-build-env/bin/python
-        "$build_python" -m pip install -r requirements.txt -r requirements-build.txt -c packaging/constraints.txt
+        CC=gcc "$build_python" -m pip install -r requirements.txt -r requirements-build.txt -c packaging/constraints.txt
         "$build_python" -m PyInstaller text2sql.spec --noconfirm
     '

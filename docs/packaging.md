@@ -9,7 +9,7 @@
 产出 `dist/text2sql-agent/` onedir 目录。
 
 用户-facing 的下载安装说明见 README「下载安装」章节与
-`packaging/README_FIRST_RUN.txt`（随三个安装包分发）；本文面向构建者。
+`packaging/README_FIRST_RUN.txt`；本文面向构建者。
 
 ## 1. 本地构建步骤
 
@@ -48,7 +48,7 @@ dist/text2sql-agent.app/Contents/MacOS/text2sql-agent
 
 ### 1.2 各 OS 安装包（先完成 1.1 的 PyInstaller 构建）
 
-**macOS .dmg**（仅 macOS；已本地验证）：
+**macOS `.pkg` 和 `.dmg`**（在各自的 Apple Silicon、Intel 架构上构建）
 
 ```bash
 brew install create-dmg          # ≥ 1.3.0（--add-file 四参形式）
@@ -56,10 +56,10 @@ bash packaging/macos/dmg.sh      # 版本默认读根 VERSION 文件
 # 指定版本：bash packaging/macos/dmg.sh 1.2.3 或 VERSION=1.2.3 bash ...
 ```
 
-输出 `dist/text2sql-agent-<版本>-macos-arm64.dmg`（UDZO 压缩，实测约 188MB；
-Applications 拖拽布局 + 卷内 `README_FIRST_RUN.txt`）。Finder 美化 AppleScript
-偶发超时（-1712，无 GUI/CI 尤甚）→ 脚本自动 `--skip-jenkins` 重试，卷内容与
-拖拽安装不变。文件名假定 arm64（`lipo` 核对，不符仅告警）。
+输出 `dist/text2sql-agent-<版本>-macos-{arm64,x64}.pkg` 和同名 `.dmg`。
+文件名取决于 `lipo` 读到的 `.app` 架构。`productbuild` 生成安装到 Applications 的 `.pkg`。
+`.dmg` 提供拖拽布局和 `README_FIRST_RUN.txt`。Finder 布局脚本超时时会用 `--skip-jenkins` 重试。
+安装 Python 依赖前，macOS 构建机还需安装 `libpq`，并让 `pg_config` 位于 `PATH` 中。
 
 **Windows setup.exe**（仅 Windows，Inno Setup 6.x）：
 
@@ -75,22 +75,27 @@ BOM（Inno Setup 6 中文脚本要求）；`ArchitecturesAllowed=x64compatible`
 （6.3+ 弃用裸 x64）；默认装到 `{autopf}\text2sql-agent`，含桌面/开始菜单快捷
 方式与卸载器；onedir 全量（exe + `_internal\`）+ `README_FIRST_RUN.txt` 入包。
 
-**Linux .AppImage**（Linux x86_64）：
+**Linux `.deb` 和 AppImage**（在各自的 x86_64、AArch64 架构上构建）
 
 ```bash
-sudo apt-get install -y curl file squashfs-tools libfuse2
+sudo apt-get install -y curl file squashfs-tools libfuse2 binutils desktop-file-utils
+linux_build_python=$(mktemp -d)
+bash packaging/build-linux-onedir.sh "$linux_build_python"
 bash packaging/linux/build-appimage.sh
+bash packaging/linux/build-deb.sh
 ```
 
-输出 `dist/text2sql-agent-<版本>-linux-x86_64.AppImage`。构建脚本下载固定版本的
-`appimagetool` 和 Type 2 runtime，并核对 SHA-256。PyInstaller 的 onedir 整树
-复制到 `AppDir/usr/bin`，保留 exe 与 `_internal/` 的相对位置和原生库内容。
-`AppRun` 直接启动该 exe 并透传参数。宿主没有 FUSE 时，用 `--appimage-extract-and-run` 启动。
+正式构建在 glibc 2.28 的 manylinux 容器中完成 PyInstaller 冻结，需要 Docker。
+输出 `dist/text2sql-agent-<版本>-linux-{amd64,arm64}.deb` 和
+`dist/text2sql-agent-<版本>-linux-{x86_64,aarch64}.AppImage`。
+`.deb` 安装到 `/opt/text2sql-agent`，注册桌面入口，并从冻结 ELF 读取最低 `libc6` 依赖。
+AppImage 将 onedir 原样放入 `AppDir/usr/bin`，由 `AppRun` 启动并透传参数。
+`appimagetool` 和 Type 2 runtime 固定版本并校验 SHA-256。无 FUSE 时可用 `--appimage-extract-and-run`。
 
 ### 1.3 版本号（单一事实源）
 
-仓库根 `VERSION` 文件是版本来源。`text2sql.spec`（plist）、`dmg.sh` 和
-`build-appimage.sh` 直接读取文件。CI 导出 `VERSION` 环境变量供 iss 的 `GetEnv("VERSION")` 使用。
+仓库根 `VERSION` 文件是版本来源。`text2sql.spec` 和各平台安装包脚本以它为默认值，
+CI 同步导出 `VERSION` 供 Inno Setup 使用。发布标签与 `VERSION` 必须一致。
 
 ## 2. 数据目录（bundle 只读）
 
@@ -214,32 +219,22 @@ appauthor=False)`（`appauthor=False` 防 Windows 双层 author 目录，三 OS 
 
 ## 4. CI 矩阵（.github/workflows/build.yml）
 
-- **触发**：tag `v*` 推送 / 手动 `workflow_dispatch`。`permissions:
-  contents: read`；三 OS 统一 bash（Windows 用 Git Bash）；`fail-fast: false`
-  （单 OS 失败不拖累其余两 OS）；timeout 60min。手动触发时设 `linux_only=true`
-  可单独构建和验证 Linux 安装包。
-- **矩阵**（spec §9-Q4 现代平台）：`macos-latest`（Apple Silicon arm64）/
-  `windows-latest`（x64）/ `ubuntu-22.04`（glibc 2.35 下限，兼容较新发行版）。
-  Intel Mac/更旧 Linux/Win arm64 留后续。
-- **流程**：checkout → setup-python 3.12（pip 缓存按两个 requirements +
-  constraints 哈希）→ 导出 `VERSION`（根 VERSION 文件）→ `pip install
-  -r requirements.txt -r requirements-build.txt -c packaging/constraints.txt`
-  （R9：复现 PoC 验证过的传递依赖集）→ `pyinstaller text2sql.spec --noconfirm` →
-  OS 安装包（brew create-dmg + dmg.sh / choco innosetup + ISCC /
-  build-appimage.sh）→ 冒烟 → upload-artifact。
-- **冒烟边界（无 LLM）**：CI 无 Ollama/云 Key，NL 生成冒烟属人工（macOS PoC
-  已覆盖，§5）。CI 冒烟＝冻结产物 launch + `/_stcore/health`=ok + 首页
-  HTTP 200 静态渲染 + 冻结态 SQLite 直查探针（经 launcher 的 multiprocessing
-  `-c` 拦截在冻结环境内执行 Python，对 bundled 种子库做只读 COUNT，断言
-  历史/业务种子非空）。`BROWSER=true` 抑制开浏览器。端口优先读 launcher
-  日志（占用递增不误认他服务），非 Linux 在无日志时可扫描 8501..8510。
-  Linux 直跑 AppImage，必要时以 `--appimage-extract-and-run` 回退。SQLite 探针
-  沿用成功的启动方式，两次启动分别保留日志。
-  冒烟脚本已在 macOS PoC 产物上本地验证（health=ok / home=200 /
-  FROZEN_SQLITE_OK）。失败时上传 smoke-*.log。
-- **产物**：`text2sql-agent-<VERSION>-<os后缀>` artifact＝安装包 +
-  `dist/text2sql-agent/` onedir（macOS 的 .app 与 dmg 内容重复，不单独上传），
-  保留 14 天。标签触发时，发布任务将通过冒烟的安装包附到 GitHub Release。
+- **触发**支持推送 `v*` 标签或手动运行。手动参数 `linux_only=true` 只验证 Linux。
+  从 `release` 分支设置 `publish=true` 时，完整矩阵通过后才标记并发布版本。
+  参数 `mirror_tag` 将已发布版本的附件归档到 GitHub Packages。
+- **矩阵**包括 `windows-latest`（x64）、`macos-15`（Apple Silicon）、
+  `macos-15-intel`（Intel）、`ubuntu-22.04`（x86_64）和 `ubuntu-22.04-arm`（AArch64）。
+  Linux 冻结与最低 ABI 冒烟均以 glibc 2.28 为目标。银河麒麟、统信 UOS 的实机验收及厂商认证仍待完成。
+- **冒烟范围**是安装并启动应用、`/_stcore/health` 返回 `ok`、首页 HTTP 200、
+  冻结态 `-c` 执行 SQLite 种子数据查询。Windows 安装 `.exe`，macOS 安装 `.pkg` 并校验 `.dmg`，
+  Linux 验证 `.deb` 安装和 AppImage 启动。AppImage 在无 FUSE 环境回退到 `--appimage-extract-and-run`，
+  SQLite 探针沿用成功的启动模式。CI 不接入 Ollama 或云端模型，NL 提问与 SQL 生成另行验证。
+- **分发**先保留 Actions Artifacts 14 天。完整矩阵通过后，发布任务向 GitHub Releases 添加安装包和
+  `SHA256SUMS`，并将相同文件推送到 GitHub Packages 的 `ghcr.io/susbc/text2sql_agent-installers:<标签>`，
+  以 OCI manifest 核对文件摘要。用户下载入口以 GitHub Releases 为准。
+- **更新提醒**在应用启动时后台检查 GitHub Releases，默认每 6 小时复查。
+  只有已上传的稳定新版存在本机系统及架构匹配的安装包时，侧栏才在下一次页面重绘时显示下载入口。
+  可在 `.env` 中使用 `UPDATE_CHECK_INTERVAL_HOURS` 调整间隔或用 `UPDATE_CHECK_ENABLED=false` 关闭。
 - **v1.1.0 验证记录**：[发布说明](https://github.com/susbc/text2sql_agent/releases/tag/v1.1.0)
   记录各平台结果。Linux AppImage 修复后的构建及冒烟见
   [Ubuntu 22.04 运行记录](https://github.com/susbc/text2sql_agent/actions/runs/47046501923)。
@@ -293,8 +288,8 @@ plist=1.0.0；PYZ 含 core.config_persistence，datas model_config.py 含冻结�
 
 ## 6. 已知限制 / 后续
 
-- **v1 不签名/不公证、不自动更新**（spec §4 非目标）；OS 警告绕过指引见
-  README「下载安装」与 README_FIRST_RUN.txt。
+- **安装包签名**。当前未接入 macOS Developer ID 签名及 Apple 公证，也未接入 Windows Authenticode 签名。
+  安装时可能触发系统提示或组织策略限制。更新提醒提供下载入口，安装由用户主动发起。
 - **LLM 前提（非 turnkey）**：不捆绑 Ollama/模型/Neo4j；首跑需拉两模型或配
   云端 Key + DashScope embedding。无可用 Embedding → TF-IDF 降级（语义检索
   减弱，应用仍可用）。
@@ -317,8 +312,7 @@ plist=1.0.0；PYZ 含 core.config_persistence，datas model_config.py 含冻结�
   **本地重建产物（共享 venv）含 langchain 0.1.0/community 0.0.10，CI 产物含
   0.1.20/0.0.38**；差异面经 scratch venv 全新安装 + ChatOllama 活体冒烟核实。
   新增传递依赖 `langchain-text-splitters==0.0.2`（应用不用 text_splitter）。
-- **Windows/Linux 产物冒烟待首次 CI 运行**（§4 验证状态）；faiss 原生库每 OS
-  由 `collect_all`/`collect_dynamic_libs` 自适应（Win 为 .dll/.pyd）。
+- faiss 原生库每 OS 由 `collect_all`/`collect_dynamic_libs` 自适应（Win 为 .dll/.pyd）。
 - 知识图谱「连接并构建」装载需 Neo4j；SQLite 元数据模式下知识自活体库
   introspection 自动加载（PoC 即此路径），不影响生成/执行。语义治理
   mysql-only 休眠，v1 SQLite 演示模式下 config 闸门阻止启用。
@@ -326,4 +320,3 @@ plist=1.0.0；PYZ 含 core.config_persistence，datas model_config.py 含冻结�
   收集），onedir 压缩分发可接受（spec §8）；dmg 压缩后约 188MB。
 - v1 demo 定位：自带示例数据（8 业务表 30 行）开箱即查；不引导改 SQLITE_PATH
   指向任意库（避免种子注入污染）；接自有数据经 KG + 外部 Neo4j 属高级/后续。
-- GitHub Releases 发布流程、代码签名/公证、自动更新均留后续。

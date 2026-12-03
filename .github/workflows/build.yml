@@ -86,8 +86,12 @@ jobs:
       - name: Install PostgreSQL build headers and packaging tools (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install libpq create-dmg
+          brew install libpq openssl@3 create-dmg
           printf '%s/bin\n' "$(brew --prefix libpq)" >> "$GITHUB_PATH"
+          # setup-python supplies universal2 CPython. Homebrew libpq and OpenSSL
+          # match the native runner only, as does the installer we publish.
+          printf 'ARCHFLAGS=-arch %s\nLDFLAGS=-L%s/lib\n' \
+            "$(uname -m)" "$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         if: runner.os != 'Linux'
