@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=数语 DataTalk
+Comment=自然语言转 SQL 智能体
+Exec=text2sql-agent
+Icon=text2sql-agent
+Terminal=false
+Categories=Utility;

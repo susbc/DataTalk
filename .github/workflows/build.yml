@@ -6,17 +6,15 @@
 #         ubuntu-22.04（glibc 2.35 下限，兼容较新发行版）。
 # 流程：setup-python 3.12 → pip install requirements(+build) →
 #       pyinstaller text2sql.spec → OS 安装包（dmg.sh / ISCC installer.iss /
-#       appimage-builder）→ 冒烟 → upload-artifact（安装包 + dist onedir）。
+#       build-appimage.sh）→ 冒烟 → upload-artifact（安装包 + dist onedir）。
 #
 # 版本单一事实源＝仓库根 VERSION 文件：本 workflow 读出并导出 VERSION 环境
-# 变量（iss GetEnv("VERSION") / AppImageBuilder {{ VERSION }} 模板）；
-# dmg.sh 与 text2sql.spec（plist）直接读文件。四处同源一致。
+# 变量（iss GetEnv("VERSION")）；安装包脚本和 text2sql.spec 直接读文件。
 #
 # 冒烟边界（R6/T5）：CI 无 Ollama/云 Key，NL 生成冒烟属人工（docs/packaging.md）。
 # CI 冒烟＝冻结产物 launch + /_stcore/health=ok + 首页 HTTP 200 静态渲染 +
 # 无 LLM 的冻结态 SQLite 直查探针（经 launcher multiprocessing -c 拦截）。
-# Linux 冒烟直跑 AppImage（FUSE），同时验证 runtime.preserve 未破坏 ELF、
-# desktop Exec 裸名经 AppRun PATH 可解析；FUSE 不可用时回退 extract-and-run。
+# Linux 冒烟直跑 AppImage。FUSE 不可用时，启动和 SQLite 探针都用 extract-and-run。
 # ====================================================================
 name: build
 
@@ -24,6 +22,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Build and smoke-test only the Linux installer
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,16 +43,12 @@ jobs:
     strategy:
       fail-fast: false  # 单 OS 失败不拖累其余两 OS 产物
       matrix:
-        include:
-          - os: macos-latest
-            artifact_suffix: macos-arm64
-            installer_glob: dist/*.dmg
-          - os: windows-latest
-            artifact_suffix: windows-x64
-            installer_glob: dist/*-windows-x64-setup.exe
-          - os: ubuntu-22.04
-            artifact_suffix: linux-x86_64
-            installer_glob: dist/*.AppImage
+        include: >-
+          ${{ fromJSON(inputs.linux_only
+              && '[{"os":"ubuntu-22.04","artifact_suffix":"linux-x86_64","installer_glob":"dist/*.AppImage"}]'
+              || '[{"os":"macos-latest","artifact_suffix":"macos-arm64","installer_glob":"dist/*.dmg"},
+                   {"os":"windows-latest","artifact_suffix":"windows-x64","installer_glob":"dist/*-windows-x64-setup.exe"},
+                   {"os":"ubuntu-22.04","artifact_suffix":"linux-x86_64","installer_glob":"dist/*.AppImage"}]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -101,31 +100,17 @@ jobs:
 
       - name: Install AppImage tooling (Linux)
         if: matrix.os == 'ubuntu-22.04'
-        # squashfs-tools=mksquashfs；patchelf/desktop-file-utils=appimage-builder 依赖；
-        # libfuse2=AppImage type2 runtime 直跑（冒烟）；file=ELF 识别
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools patchelf desktop-file-utils libfuse2 file
-          # 锁 1.x（~=1.1.0）：配方为 1.x 语法且 CLI 经 1.1.0 核对，防未来 2.x 破坏 Linux 腿
-          python -m pip install "appimage-builder~=1.1.0"
+          sudo apt-get install -y squashfs-tools libfuse2
 
       - name: Build AppImage (Linux)
         if: matrix.os == 'ubuntu-22.04'
-        # 配方 {{ VERSION }} 模板在解析时求值，依赖上面导出的 VERSION 环境变量；
-        # 输出落 CWD，按配方约定 mv 进 dist/（调用方式经 appimage-builder 1.1.0 核对）
-        run: |
-          mkdir -p dist/AppDir
-          appimage-builder \
-            --recipe packaging/linux/AppImageBuilder.yml \
-            --appdir dist/AppDir \
-            --build-dir dist/appimage-build
-          mv text2sql-agent-*-linux-x86_64.AppImage dist/
-          chmod +x dist/*.AppImage
+        run: bash packaging/linux/build-appimage.sh
 
       # --- 冒烟（无需 LLM）：launch + health + 首页渲染 + 冻结态 SQLite 直查 ---
       # 本脚本已在 macOS PoC 产物上本地验证（health=ok / home=200 /
-      # FROZEN_SQLITE_OK）。端口优先读 launcher 日志（占用递增不误认他服务），
-      # 无日志时回退扫描 8501..8510（CI 全新 runner，8501 空闲）。
+      # FROZEN_SQLITE_OK）。端口取自 launcher 日志，非 Linux 可回退扫描 8501..8510。
       - name: Smoke (launch + health + render + SQLite probe)
         env:
           BROWSER: "true"  # 抑制 launcher 自动开浏览器（headless CI）
@@ -154,13 +139,12 @@ jobs:
           if not os.path.exists(exe):
               sys.exit(f"SMOKE FAIL: artifact not found: {exe}")
 
-          log = open("smoke-server.log", "wb")
-
-          def launch(extra_args=()):
-              kwargs = {"stdout": log, "stderr": subprocess.STDOUT}
-              if os.name == "posix":
-                  kwargs["start_new_session"] = True  # 独立进程组，便于整树终止
-              return subprocess.Popen([exe, *extra_args], **kwargs)
+          def launch(command, log_path):
+              with open(log_path, "wb") as log:
+                  return subprocess.Popen(
+                      command, stdout=log, stderr=subprocess.STDOUT,
+                      start_new_session=os.name == "posix",
+                  )
 
           def stop(proc):
               if proc.poll() is None:
@@ -181,18 +165,16 @@ jobs:
                           pass
                   proc.wait(timeout=10)
 
-          def tail_log(n=40):
-              log.flush()
+          def tail_log(log_path, n=40):
               try:
-                  with open("smoke-server.log", "rb") as f:
+                  with open(log_path, "rb") as f:
                       return "\n".join(f.read().decode("utf-8", "replace").splitlines()[-n:])
               except OSError:
                   return "<no log>"
 
-          def logged_port():
-              log.flush()
+          def logged_port(log_path):
               try:
-                  with open("smoke-server.log", "rb") as f:
+                  with open(log_path, "rb") as f:
                       m = re.search(rb"http://127\.0\.0\.1:(\d+)", f.read())
                   return int(m.group(1)) if m else None
               except OSError:
@@ -205,58 +187,59 @@ jobs:
               except Exception:
                   return False
 
-          def wait_port(proc, deadline):
+          def wait_port(proc, log_path, deadline):
               while time.monotonic() < deadline:
                   if proc.poll() is not None:
                       return None
-                  port = logged_port()
+                  port = logged_port(log_path)
                   if port:
                       return port
                   time.sleep(1)
               return None
 
-          proc = launch()
-          port = wait_port(proc, time.monotonic() + TIMEOUT)
-          if port is None and sys.platform.startswith("linux") and proc.poll() is not None:
-              # FUSE 不可用（缺 libfuse2/无 /dev/fuse）→ 解包直跑回退（仍跑同一 ELF）
-              print("AppImage FUSE launch failed; retry --appimage-extract-and-run", flush=True)
-              proc = launch(["--appimage-extract-and-run"])
-              port = wait_port(proc, time.monotonic() + TIMEOUT)
-          if port is None:
-              # 无日志回退：扫描 8501..8510（CI 全新 runner，8501 空闲）
-              deadline = time.monotonic() + 60
-              while port is None and time.monotonic() < deadline and proc.poll() is None:
-                  for p in range(8501, 8511):
-                      if health(p):
-                          port = p
-                          break
-                  if port is None:
-                      time.sleep(2)
-          if port is None:
-              print("SMOKE FAIL: no port detected\n" + tail_log(), flush=True)
-              stop(proc)
-              sys.exit(1)
-
-          deadline = time.monotonic() + TIMEOUT
-          while time.monotonic() < deadline and not health(port):
-              if proc.poll() is not None:
-                  print("SMOKE FAIL: artifact exited early\n" + tail_log(), flush=True)
-                  sys.exit(1)
-              time.sleep(2)
-          if not health(port):
-              print(f"SMOKE FAIL: health not ok on port {port}\n" + tail_log(), flush=True)
-              stop(proc)
-              sys.exit(1)
-
-          with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=15) as r:
-              body = r.read().decode("utf-8", "replace")
-              if r.status != 200 or "streamlit" not in body.lower():
-                  print(f"SMOKE FAIL: home status={r.status}", flush=True)
+          command = [exe]
+          log_path = "smoke-server.log"
+          mode = "direct"
+          is_linux = sys.platform.startswith("linux")
+          proc = launch(command, log_path)
+          try:
+              port = wait_port(proc, log_path, time.monotonic() + TIMEOUT)
+              if port is None and is_linux and proc.poll() is not None:
+                  print(f"AppImage direct launch exited {proc.returncode}\n{tail_log(log_path)}", flush=True)
                   stop(proc)
-                  sys.exit(1)
-          print(f"SMOKE OK: health=ok home=200 port={port}", flush=True)
-          stop(proc)
-          log.close()
+                  command = [exe, "--appimage-extract-and-run"]
+                  log_path = "smoke-server-extracted.log"
+                  mode = "extract-and-run"
+                  proc = launch(command, log_path)
+                  port = wait_port(proc, log_path, time.monotonic() + TIMEOUT)
+              if port is None and not is_linux:
+                  # 没有控制台日志时，在全新 runner 上扫描默认端口范围。
+                  deadline = time.monotonic() + 60
+                  while port is None and time.monotonic() < deadline and proc.poll() is None:
+                      for p in range(8501, 8511):
+                          if health(p):
+                              port = p
+                              break
+                      if port is None:
+                          time.sleep(2)
+              if port is None:
+                  sys.exit(f"SMOKE FAIL: no port detected ({mode}, exit={proc.poll()})\n{tail_log(log_path)}")
+
+              deadline = time.monotonic() + TIMEOUT
+              while time.monotonic() < deadline and not health(port):
+                  if proc.poll() is not None:
+                      sys.exit(f"SMOKE FAIL: artifact exited {proc.returncode}\n{tail_log(log_path)}")
+                  time.sleep(2)
+              if not health(port):
+                  sys.exit(f"SMOKE FAIL: health not ok on port {port}\n{tail_log(log_path)}")
+
+              with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=15) as r:
+                  body = r.read().decode("utf-8", "replace")
+                  if r.status != 200 or "streamlit" not in body.lower():
+                      sys.exit(f"SMOKE FAIL: home status={r.status}")
+              print(f"SMOKE OK: health=ok home=200 port={port} mode={mode}", flush=True)
+          finally:
+              stop(proc)
 
           # --- 冻结态 SQLite 直查探针（无 LLM）：launcher 的 multiprocessing -c
           # 拦截在冻结环境内执行 Python，对 bundled 种子库做只读 COUNT 查询 ---
@@ -273,10 +256,10 @@ jobs:
               "assert b > 0, 'business seed empty'\n"
               "print('FROZEN_SQLITE_OK history_rows=%s business_rows=%s' % (n, b))\n"
           )
-          r = subprocess.run([exe, "-c", probe], capture_output=True, timeout=300)
+          r = subprocess.run([*command, "-c", probe], capture_output=True, timeout=300)
           sys.stdout.write(r.stdout.decode("utf-8", "replace"))
           sys.stderr.write(r.stderr.decode("utf-8", "replace"))
-          if r.returncode != 0:
+          if r.returncode != 0 or b"FROZEN_SQLITE_OK" not in r.stdout:
               print(f"SMOKE FAIL: frozen sqlite probe exit={r.returncode}", flush=True)
               sys.exit(1)
           print("SMOKE OK: frozen sqlite probe passed", flush=True)

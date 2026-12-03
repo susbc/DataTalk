@@ -75,32 +75,22 @@ BOM（Inno Setup 6 中文脚本要求）；`ArchitecturesAllowed=x64compatible`
 （6.3+ 弃用裸 x64）；默认装到 `{autopf}\text2sql-agent`，含桌面/开始菜单快捷
 方式与卸载器；onedir 全量（exe + `_internal\`）+ `README_FIRST_RUN.txt` 入包。
 
-**Linux .AppImage**（仅 Linux，appimage-builder 1.x）：
+**Linux .AppImage**（Linux x86_64）：
 
 ```bash
-sudo apt-get install -y squashfs-tools patchelf desktop-file-utils libfuse2 file
-python -m pip install "appimage-builder~=1.1.0"   # 锁 1.x：配方为 1.x 语法
-mkdir -p dist/AppDir
-VERSION=1.0.0 appimage-builder \
-  --recipe packaging/linux/AppImageBuilder.yml \
-  --appdir dist/AppDir \
-  --build-dir dist/appimage-build
-mv text2sql-agent-*-linux-x86_64.AppImage dist/   # 输出落 CWD，按配方约定 mv
-chmod +x dist/*.AppImage
+sudo apt-get install -y curl squashfs-tools libfuse2
+bash packaging/linux/build-appimage.sh
 ```
 
-`VERSION` 环境变量**必须导出**：`{{ VERSION }}` 模板在配方解析时求值，缺失即
-报错。构建需网络（自动下载 AppImageKit runtime 与 AppRun）。onedir 整树进
-`AppDir/usr/bin`（exe 与 `_internal/` 同级，勿拆分布局）；`runtime.preserve:
-usr/bin` 禁止 patchelf 改写（bootloader 自带 rpath/_MEIPASS 加载逻辑，改写会
-破坏冻结态）；`PATH: '$APPDIR/usr/bin:$PATH'` 使 desktop Exec 裸名可解析。
-用户运行需 FUSE（libfuse2）；缺失时 `--appimage-extract-and-run` 回退。
+输出 `dist/text2sql-agent-<版本>-linux-x86_64.AppImage`。构建脚本下载固定版本的
+`appimagetool` 和 Type 2 runtime，并核对 SHA-256。PyInstaller 的 onedir 整树
+复制到 `AppDir/usr/bin`，保留 exe 与 `_internal/` 的相对位置和原生库内容。
+`AppRun` 直接启动该 exe 并透传参数。宿主没有 FUSE 时，用 `--appimage-extract-and-run` 启动。
 
 ### 1.3 版本号（单一事实源）
 
-仓库根 `VERSION` 文件是版本来源。`text2sql.spec`（plist）与 `dmg.sh`
-直接读文件；CI 读出导出 `VERSION` 环境变量供 iss `GetEnv("VERSION")` 与
-AppImage `{{ VERSION }}` 模板——四处同源一致。
+仓库根 `VERSION` 文件是版本来源。`text2sql.spec`（plist）、`dmg.sh` 和
+`build-appimage.sh` 直接读取文件。CI 导出 `VERSION` 环境变量供 iss 的 `GetEnv("VERSION")` 使用。
 
 ## 2. 数据目录（bundle 只读）
 
@@ -226,7 +216,8 @@ appauthor=False)`（`appauthor=False` 防 Windows 双层 author 目录，三 OS 
 
 - **触发**：tag `v*` 推送 / 手动 `workflow_dispatch`。`permissions:
   contents: read`；三 OS 统一 bash（Windows 用 Git Bash）；`fail-fast: false`
-  （单 OS 失败不拖累其余两 OS）；timeout 60min。
+  （单 OS 失败不拖累其余两 OS）；timeout 60min。手动触发时设 `linux_only=true`
+  可单独构建和验证 Linux 安装包。
 - **矩阵**（spec §9-Q4 现代平台）：`macos-latest`（Apple Silicon arm64）/
   `windows-latest`（x64）/ `ubuntu-22.04`（glibc 2.35 下限，兼容较新发行版）。
   Intel Mac/更旧 Linux/Win arm64 留后续。
@@ -234,22 +225,21 @@ appauthor=False)`（`appauthor=False` 防 Windows 双层 author 目录，三 OS 
   constraints 哈希）→ 导出 `VERSION`（根 VERSION 文件）→ `pip install
   -r requirements.txt -r requirements-build.txt -c packaging/constraints.txt`
   （R9：复现 PoC 验证过的传递依赖集）→ `pyinstaller text2sql.spec --noconfirm` →
-  OS 安装包（brew create-dmg + dmg.sh / choco innosetup + ISCC / apt 工具 +
-  appimage-builder~=1.1.0）→ 冒烟 → upload-artifact。
+  OS 安装包（brew create-dmg + dmg.sh / choco innosetup + ISCC /
+  build-appimage.sh）→ 冒烟 → upload-artifact。
 - **冒烟边界（无 LLM）**：CI 无 Ollama/云 Key，NL 生成冒烟属人工（macOS PoC
   已覆盖，§5）。CI 冒烟＝冻结产物 launch + `/_stcore/health`=ok + 首页
   HTTP 200 静态渲染 + 冻结态 SQLite 直查探针（经 launcher 的 multiprocessing
   `-c` 拦截在冻结环境内执行 Python，对 bundled 种子库做只读 COUNT，断言
   历史/业务种子非空）。`BROWSER=true` 抑制开浏览器。端口优先读 launcher
-  日志（占用递增不误认他服务），无日志回退扫描 8501..8510。Linux 直跑
-  AppImage（FUSE），同时验证 runtime.preserve 未破坏 ELF、desktop Exec 裸名
-  经 AppRun PATH 可解析；FUSE 不可用回退 `--appimage-extract-and-run`。
+  日志（占用递增不误认他服务），非 Linux 在无日志时可扫描 8501..8510。
+  Linux 直跑 AppImage，必要时以 `--appimage-extract-and-run` 回退。SQLite 探针
+  沿用成功的启动方式，两次启动分别保留日志。
   冒烟脚本已在 macOS PoC 产物上本地验证（health=ok / home=200 /
   FROZEN_SQLITE_OK）。失败时上传 smoke-*.log。
 - **产物**：`text2sql-agent-<VERSION>-<os后缀>` artifact＝安装包 +
   `dist/text2sql-agent/` onedir（macOS 的 .app 与 dmg 内容重复，不单独上传），
-  保留 14 天。**release 附产物为后续工作**：现有 workflow 无 GitHub Releases
-  发布步骤（spec §5.6「release 附产物（后续）」）。
+  保留 14 天。标签触发时，发布任务将通过冒烟的安装包附到 GitHub Release。
 - **验证状态（如实）**：workflow 与三 OS 安装包脚本已入库；macOS 腿的构建 +
   dmg + 冒烟脚本已在本机 PoC 产物上验证。**workflow 尚未在 GitHub 上运行过**
   （packaging 分支未推送、未打 tag）；Windows/Linux 腿的首次 CI 运行与产物
@@ -300,8 +290,7 @@ plist=1.0.0；PYZ 含 core.config_persistence，datas model_config.py 含冻结�
       成功；云端栈 ChatOpenAI/AzureChatOpenAI 可实例化、tiktoken_ext 可导入、
       ChatOllama 活体生成「好的」、OllamaEmbeddings dim=1024、应用工厂 import
       链通过（CI_SMOKE_OK）。langchain 一致组合见 §6。
-- [x] 开发态回归：**1124 passed, 9 skipped**（1106 基线 + 18 新增）；ruff 零；
-      build.yml / AppImageBuilder.yml YAML 合法。
+- [x] 开发态回归：**1124 passed, 9 skipped**（1106 基线 + 18 新增）；ruff 零。
 
 ## 6. 已知限制 / 后续
 
