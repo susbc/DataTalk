@@ -201,7 +201,8 @@ def test_initialize_system_opt_out_starts_no_thread(tmp_path, monkeypatch):
         raising=False,
     )
     at = AppTest.from_file(_bootstrap_script(tmp_path), default_timeout=60)
+    existing_workers = {t for t in threading.enumerate() if t.name == "update-checker"}
     at.run()
     assert not at.exception
     assert update_checker._started is False
-    assert not any(t.name == "update-checker" for t in threading.enumerate())
+    assert {t for t in threading.enumerate() if t.name == "update-checker"} <= existing_workers
