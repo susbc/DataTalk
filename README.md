@@ -457,9 +457,9 @@ DataTalk 提供 macOS、Windows 和 Linux 桌面安装包。启动应用会开�
 | Linux x86_64／AMD64 | `text2sql-agent-<版本>-linux-amd64.deb` 或 `text2sql-agent-<版本>-linux-x86_64.AppImage` | `.deb` 安装，AppImage 便携运行 |
 | Linux AArch64／ARM64 | `text2sql-agent-<版本>-linux-arm64.deb` 或 `text2sql-agent-<版本>-linux-aarch64.AppImage` | `.deb` 安装，AppImage 便携运行 |
 
-新版 Linux 安装包以 glibc 2.28 为最低验证目标，发布前需在对应架构的 glibc 2.28 环境通过冒烟。
-银河麒麟、统信 UOS 等系统请选择对应架构与格式，可用 `uname -m` 和 `getconf GNU_LIBC_VERSION`
-查看本机信息。CI 的通过范围以发布说明为准。银河麒麟、统信 UOS 的实机验收及厂商认证仍待完成。
+Linux amd64 和 ARM64 安装包都在 glibc 2.28 环境通过冒烟。ARM64 AppImage 也通过银河麒麟高级服务器
+V10 SP3 和统信 UOS Server V20 1070a 官方容器的运行验证。精简系统需要提供 `libz.so.1`。
+可用 `uname -m` 和 `getconf GNU_LIBC_VERSION` 核对本机信息。桌面版图形安装仍需在目标版本验证。
 
 发布附带 `SHA256SUMS`。GitHub Packages 中的 `ghcr.io/susbc/text2sql_agent-installers:<标签>`
 是供自动化分发使用的 OCI 制品，桌面用户从 GitHub Releases 直接下载。

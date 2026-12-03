@@ -91,6 +91,7 @@ bash packaging/linux/build-deb.sh
 `.deb` 安装到 `/opt/text2sql-agent`，注册桌面入口，并从冻结 ELF 读取最低 `libc6` 依赖。
 AppImage 将 onedir 原样放入 `AppDir/usr/bin`，由 `AppRun` 启动并透传参数。
 `appimagetool` 和 Type 2 runtime 固定版本并校验 SHA-256。无 FUSE 时可用 `--appimage-extract-and-run`。
+启动器需要宿主提供 `libz.so.1`，精简系统通常通过系统的 `zlib` 或 `zlib1g` 软件包提供。
 
 ### 1.3 版本号（单一事实源）
 
@@ -224,7 +225,9 @@ appauthor=False)`（`appauthor=False` 防 Windows 双层 author 目录，三 OS 
   参数 `mirror_tag` 将已发布版本的附件归档到 GitHub Packages。
 - **矩阵**包括 `windows-latest`（x64）、`macos-15`（Apple Silicon）、
   `macos-15-intel`（Intel）、`ubuntu-22.04`（x86_64）和 `ubuntu-22.04-arm`（AArch64）。
-  Linux 冻结与最低 ABI 冒烟均以 glibc 2.28 为目标。银河麒麟、统信 UOS 的实机验收及厂商认证仍待完成。
+  Linux 冻结和冒烟使用 glibc 2.28。v1.2.0 的 ARM64 AppImage 另在银河麒麟高级服务器
+  V10 SP3 和统信 UOS Server V20 1070a 的官方容器中通过启动、首页及 SQLite 探针。
+  桌面版图形安装仍需在目标版本验证。
 - **冒烟范围**是安装并启动应用、`/_stcore/health` 返回 `ok`、首页 HTTP 200、
   冻结态 `-c` 执行 SQLite 种子数据查询。Windows 安装 `.exe`，macOS 安装 `.pkg` 并校验 `.dmg`，
   Linux 验证 `.deb` 安装和 AppImage 启动。AppImage 在无 FUSE 环境回退到 `--appimage-extract-and-run`，
