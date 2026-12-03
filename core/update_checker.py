@@ -7,9 +7,13 @@
   UPDATE_CHECK_ENABLED=False 时不起线程。
 """
 import json
+import os
+import platform
+import shutil
 import threading
 import time
 import urllib.request
+from urllib.parse import unquote, urlsplit
 
 from loguru import logger
 
@@ -83,30 +87,91 @@ def fetch_latest_release(repo: str, timeout: float = 5) -> dict | None:
         if not isinstance(html_url, str) or not html_url.strip():
             logger.debug(f"GitHub Releases html_url 非法: {html_url!r}")
             return None
+        if payload.get("draft") or payload.get("prerelease"):
+            return None
+        assets = payload.get("assets")
         return {
             "tag_name": tag_name,
             "html_url": html_url,
             "name": payload["name"],
             "published_at": payload["published_at"],
+            "assets": assets if isinstance(assets, list) else [],
         }
     except Exception as exc:
         logger.debug(f"获取 GitHub 最新 Release 失败（降级为 None）: {exc}")
         return None
 
 
+def _installer_names(version: str) -> tuple[str, ...]:
+    """按本机架构返回发行附件名，优先保持安装包格式。"""
+    system = platform.system()
+    machine = platform.machine().lower()
+    prefix = f"text2sql-agent-{version}"
+    if machine in {"x86_64", "amd64", "x64"}:
+        desktop_arch, linux_arch, deb_arch = "x64", "x86_64", "amd64"
+    elif machine in {"arm64", "aarch64"}:
+        desktop_arch, linux_arch, deb_arch = "arm64", "aarch64", "arm64"
+    else:
+        return ()
+
+    if system == "Windows":
+        return (f"{prefix}-windows-{desktop_arch}-setup.exe",)
+    if system == "Darwin":
+        return (f"{prefix}-macos-{desktop_arch}.pkg", f"{prefix}-macos-{desktop_arch}.dmg")
+    if system == "Linux":
+        appimage = f"{prefix}-linux-{linux_arch}.AppImage"
+        deb = f"{prefix}-linux-{deb_arch}.deb"
+        if not shutil.which("dpkg"):
+            return (appimage,)
+        if os.environ.get("APPIMAGE"):
+            return (appimage, deb)
+        return (deb, appimage)
+    return ()
+
+
+def _installer_url(assets: list, names: tuple[str, ...], repo: str, tag: str) -> str | None:
+    """选择已上传的安装包，只接受对应仓库、标签和附件的 GitHub 下载链接。"""
+    urls = {}
+    expected_prefix = f"/{repo}"
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name, size, url = asset.get("name"), asset.get("size"), asset.get("browser_download_url")
+        if name not in names or asset.get("state") != "uploaded" or type(size) is not int or size <= 0:
+            continue
+        if not isinstance(url, str):
+            continue
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            continue
+        path = unquote(parsed.path)
+        suffix = f"/releases/download/{tag}/{name}"
+        if (parsed.scheme == "https" and parsed.netloc.lower() == "github.com"
+                and not parsed.query and not parsed.fragment
+                and path[:len(expected_prefix)].lower() == expected_prefix.lower()
+                and path[len(expected_prefix):] == suffix):
+            urls[name] = parsed.geturl()
+    return next((urls[name] for name in names if name in urls), None)
+
+
 def check_for_update(current: str, repo: str) -> dict | None:
-    """有新版 → {latest_version, url, name}；无新版/检查失败 → None。"""
+    """仅在本机有可下载的新版安装包时返回更新信息。"""
     release = fetch_latest_release(repo)
     if release is None:
         return None
-    latest_version = release["tag_name"].strip()
+    tag = release["tag_name"].strip()
+    latest_version = tag
     if latest_version[:1] in ("v", "V"):
         latest_version = latest_version[1:]
     if not is_newer(latest_version, current):
         return None
+    url = _installer_url(release["assets"], _installer_names(latest_version), repo, tag)
+    if url is None:
+        return None
     return {
         "latest_version": latest_version,
-        "url": release["html_url"],
+        "url": url,
         "name": release["name"],
     }
 

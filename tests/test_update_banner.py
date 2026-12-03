@@ -5,7 +5,7 @@
 - 点「关闭」按版本隐藏（session_state.update_dismissed=latest），rerun 仍隐藏；
 - dismiss 后出现更新版本 → 横幅重新触发；
 - 缓存 None / UPDATE_CHECK_ENABLED=False → 无横幅；
-- initialize_system 调用 start_update_checker（启动钩子）；禁用时不起线程。
+- 首次渲染侧栏和 initialize_system 调用启动钩子；禁用时不起线程。
 
 全程离线：autouse fixture 重置检查器缓存/启动标记并禁止网络调用，
 启动钩子以 mock 替代，测试期间绝不启动真实后台线程。
@@ -53,6 +53,7 @@ def _offline_update_checker(monkeypatch):
     monkeypatch.setattr(
         "app.bootstrap.start_update_checker", mock.MagicMock(), raising=False
     )
+    monkeypatch.setattr("app.sidebar.start_update_checker", mock.MagicMock())
 
 
 def _launch() -> AppTest:
@@ -154,6 +155,16 @@ def test_disabled_check_yields_no_banner(monkeypatch):
 
 
 # ==================== 启动钩子 ====================
+
+
+def test_first_sidebar_render_starts_checker_before_initialization(monkeypatch):
+    spy = mock.MagicMock()
+    monkeypatch.setattr("app.sidebar.start_update_checker", spy)
+    at = AppTest.from_file(str(APP_PY), default_timeout=60)
+    at.run()
+    assert not at.exception
+    assert not at.session_state["initialized"]
+    spy.assert_called_once()
 
 
 def _bootstrap_script(tmp_path: Path) -> str:

@@ -20,7 +20,7 @@ from app.bootstrap import initialize_system
 from app.i18n import SUPPORTED_LANGS, _t, current_lang, set_lang
 from app.user_prefs import save_prefs
 from config import APP_VERSION, NEO4J_ENABLED
-from core.update_checker import get_cached_update
+from core.update_checker import get_cached_update, start_update_checker
 
 project_root = Path(__file__).resolve().parent.parent
 # 侧栏默认展示无文字的轨道标志；点击放大后展示带「溯算编程」文字的徽标
@@ -370,6 +370,7 @@ def _render_logo() -> None:
 
 def render_sidebar() -> str:
     """渲染侧边栏（三段式：顶部冻结 / 中部滚动 / 底部冻结），返回选中的导航项。"""
+    start_update_checker()
     with st.sidebar:
         # ── 顶部冻结区 ──
         with st.container():

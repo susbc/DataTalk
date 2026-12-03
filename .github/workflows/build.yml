@@ -2,11 +2,8 @@
 # text2sql-agent 三 OS 构建矩阵（打包 spec §5.6 / §9-Q4，Task 6）
 # ====================================================================
 # 触发：tag v* / 手动 workflow_dispatch。v1 不签名/不公证。
-# matrix：macos-latest（Apple Silicon arm64）/ windows-latest（x64）/
-#         ubuntu-22.04（glibc 2.35 下限，兼容较新发行版）。
-# 流程：setup-python 3.12 → pip install requirements(+build) →
-#       pyinstaller text2sql.spec → OS 安装包（dmg.sh / ISCC installer.iss /
-#       build-appimage.sh）→ 冒烟 → upload-artifact（安装包 + dist onedir）。
+# macOS Apple Silicon / Intel、Windows x64、Linux x86_64 / aarch64。
+# Linux 在 glibc 2.28 构建环境冻结，并在 glibc 2.28 容器验证原生包与 AppImage。
 #
 # 版本单一事实源＝仓库根 VERSION 文件：本 workflow 读出并导出 VERSION 环境
 # 变量（iss GetEnv("VERSION")）；安装包脚本和 text2sql.spec 直接读文件。
@@ -27,6 +24,14 @@ on:
         description: Build and smoke-test only the Linux installer
         type: boolean
         default: false
+      publish:
+        description: Publish a stable release from release after all packages pass smoke tests
+        type: boolean
+        default: false
+      mirror_tag:
+        description: Mirror an existing release into GitHub Packages without rebuilding
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -37,6 +42,7 @@ defaults:
 
 jobs:
   build:
+    if: ${{ !inputs.mirror_tag }}
     name: build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -45,15 +51,19 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(inputs.linux_only
-              && '[{"os":"ubuntu-22.04","artifact_suffix":"linux-x86_64","installer_glob":"dist/*.AppImage"}]'
-              || '[{"os":"macos-latest","artifact_suffix":"macos-arm64","installer_glob":"dist/*.dmg"},
-                   {"os":"windows-latest","artifact_suffix":"windows-x64","installer_glob":"dist/*-windows-x64-setup.exe"},
-                   {"os":"ubuntu-22.04","artifact_suffix":"linux-x86_64","installer_glob":"dist/*.AppImage"}]') }}
+              && '[{"os":"ubuntu-22.04","artifact_suffix":"linux-x86_64"},
+                   {"os":"ubuntu-22.04-arm","artifact_suffix":"linux-aarch64"}]'
+              || '[{"os":"macos-15","artifact_suffix":"macos-arm64"},
+                   {"os":"macos-15-intel","artifact_suffix":"macos-x64"},
+                   {"os":"windows-latest","artifact_suffix":"windows-x64"},
+                   {"os":"ubuntu-22.04","artifact_suffix":"linux-x86_64"},
+                   {"os":"ubuntu-22.04-arm","artifact_suffix":"linux-aarch64"}]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Python 3.12
+        if: runner.os != 'Linux'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -64,9 +74,23 @@ jobs:
             packaging/constraints.txt
 
       - name: Export VERSION（单一事实源＝根 VERSION 文件）
-        run: echo "VERSION=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_ENV"
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo 'The release tag must match VERSION.' >&2
+            exit 1
+          fi
+          printf 'VERSION=%s\nDATATALK_EXPECTED_VERSION=%s\n' "$version" "$version" >> "$GITHUB_ENV"
+
+      - name: Install PostgreSQL build headers and packaging tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libpq create-dmg
+          printf '%s/bin\n' "$(brew --prefix libpq)" >> "$GITHUB_PATH"
 
       - name: Install dependencies
+        if: runner.os != 'Linux'
         # -c packaging/constraints.txt（R9）：复现 PoC venv 验证过的传递依赖集；
         # 直接依赖 pins 在 requirements*.txt，constraints 只约束实际安装的包
         run: |
@@ -74,39 +98,66 @@ jobs:
           python -m pip install -r requirements.txt -r requirements-build.txt -c packaging/constraints.txt
 
       - name: PyInstaller build
+        if: runner.os != 'Linux'
         run: pyinstaller text2sql.spec --noconfirm
 
-      # --- OS 专属安装包 ---
-      - name: Install create-dmg (macOS)
-        if: matrix.os == 'macos-latest'
-        run: brew install create-dmg
+      - name: PyInstaller build (Linux glibc 2.28)
+        if: runner.os == 'Linux'
+        run: bash packaging/build-linux-onedir.sh "$RUNNER_TEMP/datatalk-python"
 
-      - name: Build dmg (macOS)
-        if: matrix.os == 'macos-latest'
-        # dmg.sh 自读根 VERSION 文件；CI 无 GUI，Finder 美化失败自动 --skip-jenkins
-        run: bash packaging/macos/dmg.sh
+      # --- OS 专属安装包 ---
+      - name: Build and install pkg (macOS)
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.artifact_suffix }}
+        run: |
+          bash packaging/macos/dmg.sh
+          stem="dist/text2sql-agent-$VERSION-$TARGET"
+          hdiutil verify "$stem.dmg"
+          sudo installer -pkg "$stem.pkg" -target /
+          echo 'SMOKE_EXE=/Applications/text2sql-agent.app/Contents/MacOS/text2sql-agent' >> "$GITHUB_ENV"
 
       - name: Install Inno Setup (Windows)
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
         run: choco install innosetup -y --no-progress
 
       - name: Build setup.exe (Windows)
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
         # ISCC 经 GetEnv("VERSION") 取上面导出的版本；choco 未加 PATH 时用默认安装路径
         run: |
           ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           if command -v iscc >/dev/null 2>&1; then ISCC=iscc; fi
           "$ISCC" packaging/windows/installer.iss
 
+      - name: Install setup.exe (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path "dist/text2sql-agent-$env:VERSION-windows-x64-setup.exe").Path
+          $destination = Join-Path $env:RUNNER_TEMP 'DataTalk'
+          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$destination`"")
+          $result = Start-Process $setup -ArgumentList $arguments -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Inno Setup returned $($result.ExitCode)" }
+          "SMOKE_EXE=$(Join-Path $destination 'text2sql-agent.exe')" >> $env:GITHUB_ENV
+
       - name: Install AppImage tooling (Linux)
-        if: matrix.os == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools libfuse2
+          sudo apt-get install -y squashfs-tools libfuse2 file binutils desktop-file-utils
 
-      - name: Build AppImage (Linux)
-        if: matrix.os == 'ubuntu-22.04'
-        run: bash packaging/linux/build-appimage.sh
+      - name: Build AppImage and deb (Linux)
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.artifact_suffix }}
+        run: |
+          desktop-file-validate packaging/linux/text2sql-agent.desktop
+          bash packaging/linux/build-appimage.sh
+          bash packaging/linux/build-deb.sh
+          appimage="$PWD/dist/text2sql-agent-$VERSION-$TARGET.AppImage"
+          deb="$PWD/dist/text2sql-agent-$VERSION-linux-$(dpkg --print-architecture).deb"
+          echo "SMOKE_EXE=$appimage" >> "$GITHUB_ENV"
+          echo "SMOKE_DEB=$deb" >> "$GITHUB_ENV"
 
       # --- 冒烟（无需 LLM）：launch + health + 首页渲染 + 冻结态 SQLite 直查 ---
       # 本脚本已在 macOS PoC 产物上本地验证（health=ok / home=200 /
@@ -115,155 +166,29 @@ jobs:
         env:
           BROWSER: "true"  # 抑制 launcher 自动开浏览器（headless CI）
         run: |
-          python - <<'PY'
-          import glob
-          import os
-          import re
-          import signal
-          import subprocess
-          import sys
-          import time
-          import urllib.request
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            "$RUNNER_TEMP/datatalk-python/python/bin/python3.12" packaging/smoke.py "$SMOKE_EXE"
+          else
+            python packaging/smoke.py "$SMOKE_EXE"
+          fi
 
-          TIMEOUT = 240  # 冻结首启需导入 faiss/sklearn/streamlit 等重依赖
-
-          if sys.platform == "darwin":
-              exe = os.path.join("dist", "text2sql-agent.app", "Contents", "MacOS", "text2sql-agent")
-          elif sys.platform == "win32":
-              exe = os.path.join("dist", "text2sql-agent", "text2sql-agent.exe")
-          else:
-              candidates = sorted(glob.glob(os.path.join("dist", "*.AppImage")))
-              if not candidates:
-                  sys.exit("SMOKE FAIL: dist/*.AppImage not found")
-              exe = candidates[0]
-          if not os.path.exists(exe):
-              sys.exit(f"SMOKE FAIL: artifact not found: {exe}")
-
-          def launch(command, log_path):
-              with open(log_path, "wb") as log:
-                  return subprocess.Popen(
-                      command, stdout=log, stderr=subprocess.STDOUT,
-                      start_new_session=os.name == "posix",
-                  )
-
-          def stop(proc):
-              if proc.poll() is None:
-                  if os.name == "nt":
-                      subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], check=False)
-                  else:
-                      try:
-                          os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                      except ProcessLookupError:
-                          pass
-              try:
-                  proc.wait(timeout=20)
-              except subprocess.TimeoutExpired:
-                  if os.name == "posix":
-                      try:
-                          os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                      except ProcessLookupError:
-                          pass
-                  proc.wait(timeout=10)
-
-          def tail_log(log_path, n=40):
-              try:
-                  with open(log_path, "rb") as f:
-                      return "\n".join(f.read().decode("utf-8", "replace").splitlines()[-n:])
-              except OSError:
-                  return "<no log>"
-
-          def logged_port(log_path):
-              try:
-                  with open(log_path, "rb") as f:
-                      m = re.search(rb"http://127\.0\.0\.1:(\d+)", f.read())
-                  return int(m.group(1)) if m else None
-              except OSError:
-                  return None
-
-          def health(port):
-              try:
-                  with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stcore/health", timeout=3) as r:
-                      return r.status == 200 and r.read().decode().strip() == "ok"
-              except Exception:
-                  return False
-
-          def wait_port(proc, log_path, deadline):
-              while time.monotonic() < deadline:
-                  if proc.poll() is not None:
-                      return None
-                  port = logged_port(log_path)
-                  if port:
-                      return port
-                  time.sleep(1)
-              return None
-
-          command = [exe]
-          log_path = "smoke-server.log"
-          mode = "direct"
-          is_linux = sys.platform.startswith("linux")
-          proc = launch(command, log_path)
-          try:
-              port = wait_port(proc, log_path, time.monotonic() + TIMEOUT)
-              if port is None and is_linux and proc.poll() is not None:
-                  print(f"AppImage direct launch exited {proc.returncode}\n{tail_log(log_path)}", flush=True)
-                  stop(proc)
-                  command = [exe, "--appimage-extract-and-run"]
-                  log_path = "smoke-server-extracted.log"
-                  mode = "extract-and-run"
-                  proc = launch(command, log_path)
-                  port = wait_port(proc, log_path, time.monotonic() + TIMEOUT)
-              if port is None and not is_linux:
-                  # 没有控制台日志时，在全新 runner 上扫描默认端口范围。
-                  deadline = time.monotonic() + 60
-                  while port is None and time.monotonic() < deadline and proc.poll() is None:
-                      for p in range(8501, 8511):
-                          if health(p):
-                              port = p
-                              break
-                      if port is None:
-                          time.sleep(2)
-              if port is None:
-                  sys.exit(f"SMOKE FAIL: no port detected ({mode}, exit={proc.poll()})\n{tail_log(log_path)}")
-
-              deadline = time.monotonic() + TIMEOUT
-              while time.monotonic() < deadline and not health(port):
-                  if proc.poll() is not None:
-                      sys.exit(f"SMOKE FAIL: artifact exited {proc.returncode}\n{tail_log(log_path)}")
-                  time.sleep(2)
-              if not health(port):
-                  sys.exit(f"SMOKE FAIL: health not ok on port {port}\n{tail_log(log_path)}")
-
-              with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=15) as r:
-                  body = r.read().decode("utf-8", "replace")
-                  if r.status != 200 or "streamlit" not in body.lower():
-                      sys.exit(f"SMOKE FAIL: home status={r.status}")
-              print(f"SMOKE OK: health=ok home=200 port={port} mode={mode}", flush=True)
-          finally:
-              stop(proc)
-
-          # --- 冻结态 SQLite 直查探针（无 LLM）：launcher 的 multiprocessing -c
-          # 拦截在冻结环境内执行 Python，对 bundled 种子库做只读 COUNT 查询 ---
-          probe = (
-              "import config\n"
-              "from core.history.sqlite_client import SQLiteClient\n"
-              "c = SQLiteClient(config.SQLITE_PATH)\n"
-              "assert c.connect(), 'sqlite connect failed'\n"
-              "n = c.execute_query('SELECT COUNT(*) AS n FROM sql_generation_history', "
-              "raise_on_error=True)[0]['n']\n"
-              "assert n > 0, 'history seed empty'\n"
-              "b = c.execute_query('SELECT COUNT(*) AS n FROM transaction_record', "
-              "raise_on_error=True)[0]['n']\n"
-              "assert b > 0, 'business seed empty'\n"
-              "print('FROZEN_SQLITE_OK history_rows=%s business_rows=%s' % (n, b))\n"
-          )
-          r = subprocess.run([*command, "-c", probe], capture_output=True, timeout=300)
-          sys.stdout.write(r.stdout.decode("utf-8", "replace"))
-          sys.stderr.write(r.stderr.decode("utf-8", "replace"))
-          if r.returncode != 0 or b"FROZEN_SQLITE_OK" not in r.stdout:
-              print(f"SMOKE FAIL: frozen sqlite probe exit={r.returncode}", flush=True)
-              sys.exit(1)
-          print("SMOKE OK: frozen sqlite probe passed", flush=True)
-          PY
+      - name: Install and smoke Linux packages on glibc 2.28
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/dist:/installers:ro" \
+            --volume "$PWD/packaging/smoke.py:/smoke.py:ro" \
+            --volume "$RUNNER_TEMP/datatalk-python/python:/opt/datatalk-python:ro" \
+            --env BROWSER=true --env DATATALK_EXPECTED_VERSION \
+            --env "DATATALK_DEB=$(basename "$SMOKE_DEB")" \
+            --env "DATATALK_APPIMAGE=$(basename "$SMOKE_EXE")" \
+            --workdir /tmp debian:buster-slim bash -euc '
+              ldd --version | head -1
+              dpkg -i "/installers/$DATATALK_DEB"
+              dpkg-query -W text2sql-agent
+              /opt/datatalk-python/bin/python3.12 /smoke.py /usr/bin/text2sql-agent
+              /opt/datatalk-python/bin/python3.12 /smoke.py "/installers/$DATATALK_APPIMAGE"
+            '
 
       - name: Upload smoke logs (on failure)
         if: failure()
@@ -273,56 +198,58 @@ jobs:
           path: smoke-*.log
           if-no-files-found: ignore
 
-      # macOS 的 .app 与 dmg 内容重复，不再单独上传；dist/text2sql-agent/ 为
-      # 三 OS 通用 onedir 产物（exe + _internal），供无安装包场景直接运行。
-      - name: Upload installer + dist
+      - name: Upload verified installers
         uses: actions/upload-artifact@v4
         with:
           name: text2sql-agent-${{ env.VERSION }}-${{ matrix.artifact_suffix }}
           path: |
-            ${{ matrix.installer_glob }}
-            dist/text2sql-agent/
+            dist/*.dmg
+            dist/*.pkg
+            dist/*-setup.exe
+            dist/*.AppImage
+            dist/*.deb
           if-no-files-found: error
           retention-days: 14
 
-  # tag 触发时发布 Release：内网高速下载构建产物并附安装包 + 版本说明。
-  # always() 使个别 OS 失败（如 Linux 修复中）仍发布已成功产物。
   release:
     name: release
     needs: build
-    if: always() && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      ${{ !cancelled() && (
+          (inputs.mirror_tag && github.ref == 'refs/heads/release') ||
+          (needs.build.result == 'success' && !inputs.linux_only && (
+            startsWith(github.ref, 'refs/tags/v') ||
+            (inputs.publish && github.ref == 'refs/heads/release')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
+      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Download installer artifacts
+        if: ${{ !inputs.mirror_tag }}
         uses: actions/download-artifact@v4
         with:
           pattern: text2sql-agent-*
           path: artifacts
           merge-multiple: true
 
-      - name: Create GitHub Release
+      - name: Collect release files and publish installer links
         env:
           GH_TOKEN: ${{ github.token }}
+          MIRROR_TAG: ${{ inputs.mirror_tag }}
         run: |
-          shopt -s nullglob
-          files=(artifacts/*.dmg artifacts/*.exe artifacts/*.AppImage)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "no installer artifacts found"; exit 1
-          fi
-          printf 'attaching: %s\n' "${files[@]}"
-          notes="docs/release-notes/${{ github.ref_name }}.md"
-          if [ -f "$notes" ]; then
-            gh release create "${{ github.ref_name }}" "${files[@]}" \
-              --title "数语 DataTalk ${{ github.ref_name }}" \
-              --notes-file "$notes"
-          else
-            gh release create "${{ github.ref_name }}" "${files[@]}" \
-              --title "数语 DataTalk ${{ github.ref_name }}" \
-              --generate-notes
-          fi
+          bash packaging/publish-installers.sh prepare
+
+      - name: Install ORAS
+        uses: oras-project/setup-oras@v1
+        with:
+          version: 1.3.0
+
+      - name: Mirror installers into GitHub Packages and verify digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/publish-installers.sh mirror

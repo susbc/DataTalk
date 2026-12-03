@@ -14,11 +14,24 @@ import pytest
 import config
 from core import update_checker
 
+REPO = "susbc/text2sql_agent"
+
+
+def _asset(name, tag="v1.2.0"):
+    return {
+        "name": name,
+        "browser_download_url": f"https://github.com/{REPO}/releases/download/{tag}/{name}",
+        "state": "uploaded",
+        "size": 1024,
+    }
+
+
 _RELEASE_PAYLOAD = {
     "tag_name": "v1.2.0",
     "html_url": "https://github.com/susbc/text2sql_agent/releases/tag/v1.2.0",
     "name": "v1.2.0",
     "published_at": "2026-11-21T00:00:00Z",
+    "assets": [_asset("text2sql-agent-1.2.0-windows-x64-setup.exe")],
 }
 
 
@@ -136,9 +149,11 @@ def test_fetch_latest_release_custom_timeout(monkeypatch):
         {"payload": {"tag_name": "v1.2.0"}},
         {"payload": {**_RELEASE_PAYLOAD, "tag_name": ""}},
         {"payload": {**_RELEASE_PAYLOAD, "html_url": ""}},
+        {"payload": {**_RELEASE_PAYLOAD, "draft": True}},
+        {"payload": {**_RELEASE_PAYLOAD, "prerelease": True}},
     ],
     ids=["urlerror-timeout", "http-403", "oserror", "bad-json", "non-dict", "missing-keys",
-         "empty-tag", "empty-url"],
+         "empty-tag", "empty-url", "draft", "prerelease"],
 )
 def test_fetch_latest_release_degrades_to_none(monkeypatch, kwargs):
     """任何网络/解析错误都返回 None，绝不抛异常。"""
@@ -153,20 +168,88 @@ def _patch_fetch(monkeypatch, release):
     monkeypatch.setattr(update_checker, "fetch_latest_release", lambda repo: release)
 
 
+def _patch_platform(monkeypatch, system, machine, *, deb=False, portable=False):
+    monkeypatch.setattr(update_checker.platform, "system", lambda: system)
+    monkeypatch.setattr(update_checker.platform, "machine", lambda: machine)
+    monkeypatch.setattr(update_checker.shutil, "which", lambda _: "/usr/bin/dpkg" if deb else None)
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    if portable:
+        monkeypatch.setenv("APPIMAGE", "/opt/DataTalk.AppImage")
+
+
 @pytest.mark.parametrize("tag", ["v1.1.0", "1.1.0", " v1.1.0 "])
 def test_check_for_update_newer(monkeypatch, tag):
+    asset = _asset("text2sql-agent-1.1.0-windows-x64-setup.exe", tag.strip())
     release = {
         "tag_name": tag,
         "html_url": "https://example.com/release",
         "name": "Release 1.1.0",
         "published_at": "2026-11-21T00:00:00Z",
+        "assets": [asset],
     }
+    _patch_platform(monkeypatch, "Windows", "AMD64")
     _patch_fetch(monkeypatch, release)
-    assert update_checker.check_for_update("1.0.0", "susbc/text2sql_agent") == {
+    assert update_checker.check_for_update("1.0.0", REPO) == {
         "latest_version": "1.1.0",
-        "url": "https://example.com/release",
+        "url": asset["browser_download_url"],
         "name": "Release 1.1.0",
     }
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "deb", "portable", "suffix"),
+    [
+        ("Windows", "AMD64", False, False, "windows-x64-setup.exe"),
+        ("Darwin", "arm64", False, False, "macos-arm64.dmg"),
+        ("Darwin", "x86_64", False, False, None),
+        ("Linux", "x86_64", True, False, "linux-amd64.deb"),
+        ("Linux", "x86_64", True, True, "linux-x86_64.AppImage"),
+        ("Linux", "x86_64", False, False, "linux-x86_64.AppImage"),
+        ("Linux", "aarch64", True, False, "linux-arm64.deb"),
+        ("Linux", "aarch64", True, True, "linux-aarch64.AppImage"),
+        ("Linux", "loongarch64", True, False, None),
+    ],
+)
+def test_only_matches_compatible_uploaded_installer(monkeypatch, system, machine, deb, portable, suffix):
+    product_prefix = "text2sql-agent-1.2.0-"
+    assets = [_asset(product_prefix + available) for available in (
+        "windows-x64-setup.exe", "macos-arm64.dmg", "linux-x86_64.AppImage",
+        "linux-aarch64.AppImage", "linux-amd64.deb", "linux-arm64.deb",
+    )]
+    _patch_platform(monkeypatch, system, machine, deb=deb, portable=portable)
+    _patch_fetch(monkeypatch, {**_RELEASE_PAYLOAD, "assets": assets})
+    update = update_checker.check_for_update("1.0.0", REPO)
+    if suffix is None:
+        assert update is None
+    else:
+        assert update["url"].endswith(product_prefix + suffix)
+
+
+@pytest.mark.parametrize(
+    "asset_overrides",
+    [
+        {"name": "Source code (zip)"},
+        {"state": "new"},
+        {"size": 0},
+        {"browser_download_url": "https://evil.example/download/file"},
+        {"browser_download_url": "https://github.com/other/repo/releases/download/v1.2.0/file"},
+        {"browser_download_url": _asset("text2sql-agent-1.2.0-windows-x64-setup.exe", "v1.1.0")[
+            "browser_download_url"
+        ]},
+    ],
+)
+def test_mismatched_or_incomplete_asset_does_not_trigger_update(monkeypatch, asset_overrides):
+    _patch_platform(monkeypatch, "Windows", "AMD64")
+    asset = {**_RELEASE_PAYLOAD["assets"][0], **asset_overrides}
+    _patch_urlopen(monkeypatch, payload={**_RELEASE_PAYLOAD, "assets": [asset]})
+    assert update_checker.check_for_update("1.0.0", REPO) is None
+
+
+def test_release_without_assets_does_not_trigger_update(monkeypatch):
+    _patch_platform(monkeypatch, "Windows", "AMD64")
+    release = {key: value for key, value in _RELEASE_PAYLOAD.items() if key != "assets"}
+    _patch_urlopen(monkeypatch, payload=release)
+    assert update_checker.check_for_update("1.0.0", REPO) is None
 
 
 @pytest.mark.parametrize("tag", ["v1.0.0", "v0.9.9", "abc"])

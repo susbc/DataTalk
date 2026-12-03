@@ -21,10 +21,9 @@ UPDATE_ENV_VARS = (
 
 
 def test_app_version_matches_version_file():
-    """APP_VERSION 与根 VERSION 文件内容一致（当前 1.0.0）。"""
+    """APP_VERSION 与根 VERSION 文件内容一致。"""
     expected = (config.PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
     assert config.APP_VERSION == expected
-    assert config.APP_VERSION == "1.0.0"
 
 
 def test_app_version_fallback_when_missing(monkeypatch):
