@@ -1,4 +1,5 @@
 """E2 自动化测试领域 Server；真实 MCP 传输，外部 Neo4j／Embedding 使用确定性测试夹具。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse
@@ -16,7 +17,7 @@ from core.mcp_tools.security import StaticAuthorizationPolicy, TestTokenIdentity
 from core.mcp_tools.server import DataTalkMCPServer
 from core.mcp_tools.services import DomainServices
 from tests.e2.helpers import make_identity
-from tests.e2.test_e2_2_metadata_graph import FakeMetadata, snapshot
+from tests.e2.test_e2_2_metadata_graph import FakeMetadata
 from tests.e2.test_e2_3_sql_retrieval import few_shot_retriever, semantic_snapshot
 
 TOKEN = "e2-domain-test-token"

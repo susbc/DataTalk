@@ -1,8 +1,6 @@
 """MetadataService 测试。"""
 from unittest.mock import Mock
 
-import pytest
-
 from core.metadata.models import MetadataSource
 from core.metadata.service import MetadataService
 

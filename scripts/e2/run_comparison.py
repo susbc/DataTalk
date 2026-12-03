@@ -1,4 +1,5 @@
 """生成 14 个工具直连／真实 Stdio／真实 HTTP 的逐工具对照证据。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import asyncio

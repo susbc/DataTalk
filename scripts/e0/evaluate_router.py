@@ -1,4 +1,5 @@
 """E0 Router policy evaluation; no production code changes or external LLM calls."""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse

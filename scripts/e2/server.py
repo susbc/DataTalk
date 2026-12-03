@@ -4,6 +4,7 @@
 JSON 格式：{token: {"user": Principal 字段, "service": Principal 字段}}。
 这不是生产 OIDC／身份委派实现。
 """
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse

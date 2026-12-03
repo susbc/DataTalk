@@ -1,4 +1,5 @@
 """从实际 ToolSpec 导出可独立校验的 MCP v1 JSON Schema。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import json

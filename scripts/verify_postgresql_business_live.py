@@ -332,7 +332,7 @@ def _distribution(url: str) -> Dict[str, Any]:
                        round(count(*) * 100.0 / sum(count(*)) OVER (), 2) AS percent
                 FROM {SCHEMA}.customers GROUP BY city ORDER BY rows DESC, city
             """)
-            cur.execute(f"""
+            cur.execute("""
                 SELECT tablename, attname, n_distinct, null_frac
                 FROM pg_stats
                 WHERE schemaname = %s

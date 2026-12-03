@@ -1,4 +1,5 @@
 """独立 Metadata QA A2A Server；业务查询仅通过 OIDC 委派访问 E2 MCP。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse

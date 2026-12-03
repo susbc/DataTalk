@@ -1,4 +1,5 @@
 """实测统一直连、每次新进程 Stdio、持久进程 HTTP 的同工具延迟。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import asyncio
@@ -71,7 +72,10 @@ def main():
     server = build_domain_server()
     try:
         gateway = server.gateway.gateway
-        direct_call = lambda: gateway.invoke(TOOL, ARGUMENTS, make_identity())
+
+        def direct_call():
+            return gateway.invoke(TOOL, ARGUMENTS, make_identity())
+
         timed(direct_call, 2)
         report["paths"]["direct"] = {
             **summarize(timed(direct_call, 30)),

@@ -1,4 +1,5 @@
 """E3 持久 Streamable HTTP 的 Direct／LangGraph／A2A＋MCP 延迟实测。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse

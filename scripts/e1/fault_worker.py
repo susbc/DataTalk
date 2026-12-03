@@ -1,4 +1,5 @@
 """在独立进程中启动、恢复或审批恢复 E1 工作流；供真实 SIGKILL 故障注入使用。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse

@@ -9,7 +9,7 @@ import pytest
 from psycopg import sql
 from psycopg.rows import dict_row
 
-from core.agents.base import AgentContext, AgentInput
+from core.agents.base import AgentInput
 from core.agents.registry import AgentRegistry
 from core.agents.response import AgentResponse, AgentStatus
 from core.agents.router import RouterAgent

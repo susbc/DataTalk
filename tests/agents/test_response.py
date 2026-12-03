@@ -1,5 +1,4 @@
 """Agent 响应协议测试。"""
-import pytest
 
 from core.agents.response import AgentResponse, AgentStatus, Artifact
 

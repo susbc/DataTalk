@@ -1,8 +1,5 @@
 """Orchestrator 测试。"""
 import time
-from unittest.mock import Mock
-
-import pytest
 
 from core.agents.base import AgentContext, AgentInput
 from core.agents.orchestrator import Orchestrator, OrchestratorConfig

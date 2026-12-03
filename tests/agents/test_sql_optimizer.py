@@ -2,8 +2,6 @@
 import json
 from unittest.mock import Mock
 
-import pytest
-
 from core.agents.base import AgentContext, AgentInput
 from core.agents.response import AgentStatus, Artifact
 from core.agents.sql_optimizer import SQLOptimizationAgent

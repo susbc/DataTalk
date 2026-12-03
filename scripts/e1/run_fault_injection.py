@@ -1,4 +1,5 @@
 """E1 FW-01～FW-05：真实 PostgreSQL、Checkpoint、HTTP 副作用与 SIGKILL 恢复验证。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse
@@ -24,9 +25,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.workflow.operation_graph import ReliableOperationRunner, build_operation_state
-from core.workflow.postgres import AuthorizedPostgresSaver, WorkflowThreadStore, make_runtime_pool
+from core.workflow.postgres import AuthorizedPostgresSaver, make_runtime_pool
 from core.workflow.reliability import BusinessStateStore, sha256_json
-from scripts.e1.external_operation_service import prepare_external_schema
 
 MIGRATION_ROLE = "datatalk_e1_migration"
 APP_ROLE = "datatalk_e1_app"

@@ -7,7 +7,7 @@ from typing import Any
 
 from core.observability.metrics import metrics
 
-from .errors import AUTH_REQUIRED, PERMISSION_DENIED, ToolFailure
+from .errors import AUTH_REQUIRED, ToolFailure
 from .runtime import AsyncToolGateway, error_envelope, new_trace_id
 from .security import IdentityResolver, span_from_context, trace_from_context
 from .telemetry import mcp_tool_span, new_span_id

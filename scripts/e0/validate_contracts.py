@@ -1,4 +1,5 @@
 """Validate E0 JSON Schemas and compatibility with existing response dataclasses."""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import copy

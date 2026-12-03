@@ -18,8 +18,6 @@ import sys
 import time
 from typing import Any
 
-import psycopg2
-
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
 

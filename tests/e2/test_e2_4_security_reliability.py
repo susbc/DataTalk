@@ -7,17 +7,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.mcp_tools.client import MCPClient, StdioClientConfig, _reject_credential_arguments
+from core.mcp_tools.client import _reject_credential_arguments
 from core.mcp_tools.errors import (
     CONCURRENCY_LIMITED, INVALID_ARGUMENT, PERMISSION_DENIED, RESULT_TOO_LARGE,
-    TIMEOUT, TOOL_DISABLED, UNTRUSTED_CONTENT_REJECTED, UPSTREAM_UNAVAILABLE, ToolFailure,
+    TIMEOUT, UNTRUSTED_CONTENT_REJECTED, UPSTREAM_UNAVAILABLE, ToolFailure,
 )
 from core.mcp_tools.runtime import AsyncToolGateway, ToolGateway
 from core.mcp_tools.security import TestTokenIdentityResolver
 from core.mcp_tools.spec import DomainResult, ToolRegistry, ToolSpec
 from core.workflow.mcp import MCPConfigurationError, MCPFeatureConfig
 from tests.e2.helpers import make_gateway, make_identity
-from tests.e2.test_e2_1_framework import stdio_client
 
 
 def test_user_and_service_scope_both_required_for_discovery_and_call():
@@ -54,8 +53,6 @@ def test_credentials_rejected_before_tool_transport():
 
 
 def _reliability_gateway():
-    active = {"count": 0}
-
     def handler(arguments, identity):
         value = arguments["value"]
         if value == "slow":

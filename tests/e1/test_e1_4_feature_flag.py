@@ -1,7 +1,6 @@
 """E1.4 默认 Legacy、安全启用、身份注入和快速回滚测试。"""
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys

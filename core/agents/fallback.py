@@ -1,8 +1,6 @@
 """Fallback Agent：通用对话与需求澄清。"""
 from __future__ import annotations
 
-from typing import Optional
-
 from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 

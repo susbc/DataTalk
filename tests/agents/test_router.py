@@ -2,15 +2,12 @@
 import json
 from unittest.mock import Mock
 
-import pytest
-
 from core.agents.router import (
     INTENT_CLARIFY,
     INTENT_METADATA_QA,
     INTENT_SQL_CONVERT,
     INTENT_SQL_GENERATE,
     INTENT_SQL_OPTIMIZE,
-    RouteResult,
     RouterAgent,
     RouterConfig,
 )

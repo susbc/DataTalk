@@ -1,7 +1,6 @@
 """ConversationContextManager 测试。"""
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -10,7 +9,6 @@ from core.conversation.context_manager import (
     ContextConflictError,
     ConversationContext,
     ConversationContextManager,
-    TaskState,
 )
 
 

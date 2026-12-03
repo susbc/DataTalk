@@ -1,4 +1,5 @@
 """E3 测试专用真实 Neo4j Stdio MCP；不写入图谱，不启用测试令牌认证。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import json

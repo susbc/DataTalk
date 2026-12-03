@@ -4,12 +4,10 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
-import json
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from pathlib import Path
 from typing import Any, AsyncIterator, Mapping
 
 from .errors import INVALID_ARGUMENT, INTERNAL_ERROR, ToolFailure
@@ -73,7 +71,6 @@ class MCPClient:
                 env=config.env or None,
             )
             transport_context = stdio_client(parameters)
-            include_token = True
             http_client = None
         else:
             import httpx
@@ -83,7 +80,6 @@ class MCPClient:
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             http_client = httpx.AsyncClient(headers=headers, timeout=self.timeout_seconds)
             transport_context = streamable_http_client(self.transport.url, http_client=http_client)
-            include_token = False
         try:
             async with transport_context as streams:
                 read, write = streams[0], streams[1]

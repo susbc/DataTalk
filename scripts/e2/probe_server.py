@@ -1,4 +1,5 @@
 """E2.1 真实传输探针；不属于默认业务工具清单。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse

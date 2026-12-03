@@ -1,4 +1,5 @@
 """E3 OIDC MCP Server：复用 E2 工具和真实应用上下文，不接收明文凭据参数。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse

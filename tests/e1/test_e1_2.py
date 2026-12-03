@@ -16,7 +16,6 @@ from core.agents.fallback import FallbackAgent
 from core.agents.metadata_qa import MetadataQAAgent
 from core.agents.registry import AgentRegistry
 from core.agents.router import RouteResult, RouterAgent
-from core.agents.service import DataTalkAgentService
 from core.agents.sql_generation import SQLGenerationAgent
 from core.agents.sql_optimizer import SQLOptimizationAgent
 from core.conversation.context_manager import ConversationContextManager

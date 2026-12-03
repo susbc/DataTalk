@@ -2,6 +2,7 @@
 
 严禁用作生产入口；领域数据使用确定性测试夹具，OIDC 只接收测试公钥 JWKS。
 """
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse

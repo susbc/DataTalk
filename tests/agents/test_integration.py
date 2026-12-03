@@ -1,5 +1,4 @@
 """多 Agent 集成测试：Router → Orchestrator → Agent → ContextManager。"""
-import json
 import tempfile
 from pathlib import Path
 from unittest.mock import Mock

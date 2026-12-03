@@ -1,4 +1,5 @@
 """E1 Legacy／LangGraph 同场景真实 Agent 延迟对比；不包含外部 LLM 网络耗时。"""
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse

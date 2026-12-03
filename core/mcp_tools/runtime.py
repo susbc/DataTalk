@@ -158,7 +158,7 @@ class ToolGateway:
             envelope = error_envelope(name, trace_id, INTERNAL_ERROR, "工具输出未通过契约校验")
             self._audit(spec, identity, arguments, trace_id, started, "error", INTERNAL_ERROR, 0)
             return envelope
-        except Exception as exc:
+        except Exception:
             # 下游 SQL、连接串、驱动异常文本不进入公共响应。
             code = UPSTREAM_UNAVAILABLE if spec and spec.domain in {"metadata", "graph", "retrieval"} else INTERNAL_ERROR
             envelope = error_envelope(
