@@ -98,7 +98,7 @@ usr/bin` 禁止 patchelf 改写（bootloader 自带 rpath/_MEIPASS 加载逻辑�
 
 ### 1.3 版本号（单一事实源）
 
-仓库根 `VERSION` 文件（当前 1.0.0）：`text2sql.spec`（plist）与 `dmg.sh`
+仓库根 `VERSION` 文件是版本来源。`text2sql.spec`（plist）与 `dmg.sh`
 直接读文件；CI 读出导出 `VERSION` 环境变量供 iss `GetEnv("VERSION")` 与
 AppImage `{{ VERSION }}` 模板——四处同源一致。
 
