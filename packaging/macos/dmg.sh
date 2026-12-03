@@ -38,7 +38,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "错误：dmg 只能在 macOS 上制作（当前：$(uname -s)）。" >&2
     exit 1
 fi
-if ! command -v create-dmg >/dev/null 2>&1; then
+if [[ ${CI:-} != true ]] && ! command -v create-dmg >/dev/null 2>&1; then
     echo "错误：未找到 create-dmg。请先安装：brew install create-dmg" >&2
     exit 1
 fi
@@ -78,7 +78,16 @@ CREATE_DMG_ARGS=(
     --no-internet-enable
     --format UDZO
 )
-if ! create-dmg "${CREATE_DMG_ARGS[@]}" "$DMG_PATH" "$APP_PATH"; then
+if [[ ${CI:-} == true ]]; then
+    # Build the disk image without attaching a writable disk or opening Finder.
+    staging_dir=$(mktemp -d)
+    trap 'rm -rf -- "$staging_dir"' EXIT
+    ditto "$APP_PATH" "$staging_dir/$APP_NAME"
+    ln -s /Applications "$staging_dir/Applications"
+    cp "$README_PATH" "$staging_dir/README_FIRST_RUN.txt"
+    hdiutil create -fs APFS -format UDZO -volname "text2sql-agent $VERSION" \
+        -srcfolder "$staging_dir" "$DMG_PATH"
+elif ! create-dmg "${CREATE_DMG_ARGS[@]}" "$DMG_PATH" "$APP_PATH"; then
     # Finder 美化 AppleScript 偶发超时（-1712），无 GUI/CI 环境尤甚。
     # 回退 --skip-jenkins：跳过图标位置/窗口尺寸美化，Applications 拖拽
     # 链接与卷内容（.app + README）不变，安装功能不受影响。
