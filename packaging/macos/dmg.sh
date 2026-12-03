@@ -64,6 +64,23 @@ PKG_PATH="$PROJECT_ROOT/dist/text2sql-agent-${VERSION}-macos-$INSTALLER_ARCH.pkg
 # create-dmg 拒绝覆盖已存在的输出文件，先清理旧产物与失败残留的读写中间镜像。
 rm -f "$DMG_PATH" "$PROJECT_ROOT/dist/"rw.*.text2sql-agent-*.dmg
 
+installer_work=$(mktemp -d)
+trap 'rm -rf -- "$installer_work"' EXIT
+package_root="$installer_work/root"
+components="$installer_work/components.plist"
+component_pkg="$installer_work/datatalk.pkg"
+mkdir -p "$package_root"
+ditto "$APP_PATH" "$package_root/$APP_NAME"
+pkgbuild --analyze --root "$package_root" "$components"
+# Installer must use /Applications even when LaunchServices already knows a
+# copy on a mounted DMG or in the project's build directory.
+test "$(/usr/libexec/PlistBuddy -c 'Print :0:RootRelativeBundlePath' "$components")" = "$APP_NAME"
+/usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$components"
+pkgbuild --root "$package_root" --component-plist "$components" --install-location /Applications \
+    --identifier com.susuan.text2sql-agent --version "$VERSION" "$component_pkg"
+productbuild --package "$component_pkg" "$PKG_PATH"
+echo "完成：${PKG_PATH}（$(du -h "$PKG_PATH" | cut -f1)）"
+
 echo "制作 dmg：$APP_NAME → ${DMG_PATH}（版本 ${VERSION}）"
 # 布局：左侧 .app 图标，右侧 Applications 拖拽链接，底部居中首跑说明。
 # --no-internet-enable：跳过已废弃的 internet-enable 标记步骤。
@@ -80,13 +97,10 @@ CREATE_DMG_ARGS=(
 )
 if [[ ${CI:-} == true ]]; then
     # Build the disk image without attaching a writable disk or opening Finder.
-    staging_dir=$(mktemp -d)
-    trap 'rm -rf -- "$staging_dir"' EXIT
-    ditto "$APP_PATH" "$staging_dir/$APP_NAME"
-    ln -s /Applications "$staging_dir/Applications"
-    cp "$README_PATH" "$staging_dir/README_FIRST_RUN.txt"
+    ln -s /Applications "$package_root/Applications"
+    cp "$README_PATH" "$package_root/README_FIRST_RUN.txt"
     hdiutil create -fs APFS -format UDZO -volname "text2sql-agent $VERSION" \
-        -srcfolder "$staging_dir" "$DMG_PATH"
+        -srcfolder "$package_root" "$DMG_PATH"
 elif ! create-dmg "${CREATE_DMG_ARGS[@]}" "$DMG_PATH" "$APP_PATH"; then
     # Finder 美化 AppleScript 偶发超时（-1712），无 GUI/CI 环境尤甚。
     # 回退 --skip-jenkins：跳过图标位置/窗口尺寸美化，Applications 拖拽
@@ -102,5 +116,3 @@ if [[ ! -f "$DMG_PATH" ]]; then
     exit 1
 fi
 echo "完成：${DMG_PATH}（$(du -h "$DMG_PATH" | cut -f1)）"
-productbuild --component "$APP_PATH" /Applications "$PKG_PATH"
-echo "完成：${PKG_PATH}（$(du -h "$PKG_PATH" | cut -f1)）"

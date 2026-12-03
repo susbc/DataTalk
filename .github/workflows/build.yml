@@ -112,7 +112,7 @@ jobs:
       # --- OS 专属安装包 ---
       - name: Build and install pkg (macOS)
         if: runner.os == 'macOS'
-        timeout-minutes: 8
+        timeout-minutes: 15
         env:
           TARGET: ${{ matrix.artifact_suffix }}
         run: |
