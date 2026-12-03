@@ -1,0 +1,83 @@
+{
+  "passed": true,
+  "check_count": 15,
+  "passed_count": 15,
+  "failed_count": 0,
+  "checks": [
+    {
+      "name": "required_deliverables_exist",
+      "passed": true,
+      "detail": []
+    },
+    {
+      "name": "all_json_artifacts_parse",
+      "passed": true,
+      "detail": []
+    },
+    {
+      "name": "passed:contract-validation-results.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "passed:postgresql-ddl-validation-results.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "passed:failure-window-validation-results.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "passed:checkpoint-postgres-schema-inventory.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "candidate_imports_pass",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "candidate_pip_check_passes",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "checkpoint_inventory_matches_candidate",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "checkpoint_version_warning_excluded",
+      "passed": true,
+      "detail": "0.6.11"
+    },
+    {
+      "name": "final_regression:pytest-final-main.log",
+      "passed": true,
+      "detail": "1391 passed, 9 skipped in 16.25s"
+    },
+    {
+      "name": "final_regression:compat-pytest.log",
+      "passed": true,
+      "detail": "1391 passed, 9 skipped in 14.45s"
+    },
+    {
+      "name": "markdown_code_fences_balanced",
+      "passed": true,
+      "detail": []
+    },
+    {
+      "name": "no_remote_credentials_in_e0_artifacts",
+      "passed": true,
+      "detail": []
+    },
+    {
+      "name": "no_business_code_or_production_requirements_changes",
+      "passed": true,
+      "detail": []
+    }
+  ]
+}

@@ -61,7 +61,6 @@ _EN: dict[str, str] = {
     "系统未初始化": "System not initialized",
     "系统就绪": "System ready",
     "存在未就绪组件": "Some components not ready",
-    "（详见系统信息页）": "(see System Info page)",
     "功能导航": "Navigation",
     "关于我们": "About",
     "数语 · AI 数据智能助手": "Shuyu · AI Data Intelligence Assistant",
@@ -71,7 +70,7 @@ _EN: dict[str, str] = {
     "搜索会话": "Search conversations",
     "🔍  搜索会话": "🔍  Search conversations",
     "偏好设置": "Preferences",
-    "🌙 夜间模式": "🌙 Dark Mode",
+    "夜间模式": "Dark mode",
     "语言 / Language": "Language / 语言",
 
     # ---------- 数据库配置管理 ----------
@@ -128,9 +127,9 @@ _EN: dict[str, str] = {
         "The last message is not an assistant reply and cannot be regenerated",
     "未找到对应的用户问题": "No matching user question found",
     "正在重新生成...": "Regenerating...",
-    "👋 开始一段新的数据对话": "👋 Start a New Data Conversation",
-    "用自然语言描述查询需求，我会生成 SQL 并执行返回结果；\n     支持多轮追问，我会记住对话中的口径与偏好。":
-        "Describe your query in natural language — I'll generate and run the SQL;\n     follow-ups are welcome, and I'll remember context and preferences.",
+    "开始一段新的数据对话": "Start a new data conversation",
+    "描述查询需求生成 SQL，或选择下方示例开始。":
+        "Describe a query to generate SQL, or start with an example below.",
     "正在生成 SQL...": "Generating SQL...",
     "SQL 助手": "SQL Assistant",
     "✓ 理解需求　✓ 匹配表结构　✓ 生成 SQL":
@@ -148,6 +147,15 @@ _EN: dict[str, str] = {
     "系统未初始化，请先在侧边栏完成初始化":
         "System not initialized — please initialize from the sidebar first",
     "目标数据库": "Target Database",
+    "目标知识库": "Target Knowledge Base",
+    "服务端配置": "Server configuration",
+    "不直连（使用知识库）": "Use the knowledge base",
+    "原活体连接不可用，请重新选择": "The previous live connection is unavailable. Choose another target.",
+    "问询、SQL 生成与优化将使用实时表结构": "Questions, SQL generation and optimization use the live schema.",
+    "前往数据库配置管理": "Open Database Configuration",
+    "请选择可用的活体数据库或知识库": "Choose an available live database or knowledge base.",
+    "当前活体目标仅用于问询、生成和优化 SQL":
+        "This live target supports questions, SQL generation and SQL optimization.",
     "暂无可用知识库": "No knowledge bases available",
     "前往知识图谱构建": "Go to Knowledge Graph Builder",
     "执行目标：{name}": "Target: {name}",

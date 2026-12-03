@@ -30,14 +30,6 @@ LOGO_ZOOM_PATH = project_root / "assets" / "logo_badge.png"
 NAV_ITEMS = [
     "SQL 对话", "知识库管理", "知识图谱构建", "数据库配置管理", "执行历史", "系统信息",
 ]
-NAV_ICONS = {
-    "SQL 对话": "💬",
-    "知识库管理": "📚",
-    "知识图谱构建": "🔗",
-    "数据库配置管理": "🗄️",
-    "执行历史": "🕘",
-    "系统信息": "⚙️",
-}
 DEFAULT_NAV = "SQL 对话"
 
 _ONE_DAY = 86400
@@ -219,60 +211,44 @@ def _render_conversation_row(store, conv, is_current: bool) -> None:
                               args=(cid,))
 
 
-def _status_dot(ok: bool) -> str:
-    return ('<span class="dt-dot dt-dot-ok"></span>' if ok
-            else '<span class="dt-dot dt-dot-bad"></span>')
-
-
 def _render_system_status() -> None:
-    """弹窗内的极简系统状态（单行）；详情见「系统信息」页。
-
-    弹窗高度有限，状态只保留一行「全部就绪/未就绪」，
-    Embedding / Few-Shot / 存储模式等细节在系统信息页展示。
-    """
+    """在菜单内显示系统就绪状态。"""
     ctx = st.session_state.get("app_context")
-    if not (st.session_state.get("initialized") and ctx):
-        st.markdown('<div class="dt-status-line">'
-                    f'<span class="dt-dot dt-dot-bad"></span>{_t("系统未初始化")}'
-                    '</div>', unsafe_allow_html=True)
-        return
+    ready = False
+    label = "系统未初始化"
+    if st.session_state.get("initialized") and ctx:
+        db_ok = bool(ctx.db_client and ctx.db_client.engine)
+        neo4j_ok = bool(NEO4J_ENABLED and ctx.neo4j_client and ctx.neo4j_client.driver)
+        llm_ok = bool(getattr(ctx, "llm", None))
+        ready = db_ok and llm_ok and (neo4j_ok or not NEO4J_ENABLED)
+        label = "系统就绪" if ready else "存在未就绪组件"
 
-    db_ok = bool(ctx.db_client and ctx.db_client.engine)
-    neo4j_ok = bool(NEO4J_ENABLED and ctx.neo4j_client and ctx.neo4j_client.driver)
-    llm_ok = bool(getattr(ctx, "llm", None))
-    all_ok = db_ok and llm_ok and (neo4j_ok or not NEO4J_ENABLED)
     st.markdown(
-        f'<div class="dt-status-line">{_status_dot(all_ok)} '
-        f'{_t("系统就绪") if all_ok else _t("存在未就绪组件")}'
-        f'<span style="color:var(--dt-muted)">{_t("（详见系统信息页）")}</span></div>',
+        f'<div class="dt-menu-status{" is-ready" if ready else ""}" role="status">'
+        f'{_t(label)}</div>',
         unsafe_allow_html=True,
     )
 
 
 def _render_user_menu() -> None:
-    """用户弹窗菜单（渲染在用户块上方，类似 Kimi Code 弹窗）。"""
+    """渲染底部用户菜单。"""
     active = st.session_state.get("active_nav", DEFAULT_NAV)
 
     # 系统状态
     _render_system_status()
-    st.divider()
 
     # 功能导航
-    st.markdown(f'<div class="dt-side-label">{_t("功能导航")}</div>',
+    st.markdown(f'<div class="dt-menu-heading" role="heading" aria-level="2">{_t("功能导航")}</div>',
                 unsafe_allow_html=True)
     for item in NAV_ITEMS:
-        icon = NAV_ICONS.get(item, "")
-        name = _t(item)
-        label = f"● {icon} {name}" if item == active else f"{icon} {name}"
-        if st.button(label, key=f"nav_{item}", use_container_width=True):
+        if st.button(_t(item), key=f"nav_{item}", use_container_width=True,
+                     type="primary" if item == active else "secondary"):
             st.session_state.active_nav = item
             st.session_state.user_menu_open = False
             st.rerun()
 
-    st.divider()
-
     # 偏好设置（夜间模式 / 语言切换，持久化到 .datatalk_prefs.json）
-    st.markdown(f'<div class="dt-side-label">{_t("偏好设置")}</div>',
+    st.markdown(f'<div class="dt-menu-heading" role="heading" aria-level="2">{_t("偏好设置")}</div>',
                 unsafe_allow_html=True)
     lang_options = list(SUPPORTED_LANGS.values())
     lang_idx = lang_options.index(SUPPORTED_LANGS[current_lang()])
@@ -288,7 +264,7 @@ def _render_user_menu() -> None:
         save_prefs(lang=lang_code)
         st.rerun()
     dark = st.checkbox(
-        _t("🌙 夜间模式"),
+        _t("夜间模式"),
         value=bool(st.session_state.get("theme_dark")),
         key="pref_dark",
     )
@@ -296,8 +272,6 @@ def _render_user_menu() -> None:
         st.session_state.theme_dark = dark
         save_prefs(dark=dark)
         st.rerun()
-
-    st.divider()
 
     # 关于
     with st.expander(_t("关于我们")):

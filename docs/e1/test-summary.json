@@ -1,0 +1,40 @@
+{
+  "date": "2026-12-01",
+  "status": "implemented_and_verified_awaiting_acceptance",
+  "fresh_environment": {
+    "path": ".tmp/e1-fresh-venv",
+    "lock_file": "docs/e0/e0-candidate-lock.txt",
+    "locked_package_count": 152,
+    "pip_check": "No broken requirements found.",
+    "langgraph": "0.6.11",
+    "langgraph_checkpoint_postgres": "2.0.25"
+  },
+  "tests": {
+    "e1_all": {"passed": 29, "failed": 0, "log": "logs/e1/pytest-e1-all.log"},
+    "fresh_full": {"passed": 1419, "skipped": 10, "failed": 0, "log": "logs/e1/pytest-e1-final-full.log"},
+    "main_legacy": {"passed": 1390, "skipped": 10, "failed": 0, "log": "logs/e1/pytest-e1-final-main-legacy.log"},
+    "fault_windows": {"passed": 5, "failed": 0, "observed_sigkill_returncode": -9},
+    "business_comparison": {"passed_scenarios": 8, "total_scenarios": 8},
+    "feature_flag": {"passed": 7, "failed": 0}
+  },
+  "performance_overall_ms": {
+    "samples_per_engine": 80,
+    "legacy": {"median": 5.415853811427951, "p95": 11.351709254086018},
+    "langgraph": {"median": 17.828041687607765, "p95": 37.877249997109175},
+    "absolute_change": {"median": 12.412187876179814, "p95": 26.525540743023157},
+    "relative_change_percent": {"median": 229.1824762697426, "p95": 233.6700152311896}
+  },
+  "evidence": {
+    "checkpoint_and_security": "docs/e1/verification-report.md",
+    "fault_windows": "docs/e1/failure-window-real-results.json",
+    "business_comparison": "docs/e1/legacy-langgraph-comparison.json",
+    "performance": "docs/e1/performance-comparison.json"
+  },
+  "scope": {
+    "legacy_orchestrator_retained": true,
+    "production_requirements_modified": false,
+    "default_engine": "legacy",
+    "e2_e5_implemented": false,
+    "fw03_is_a2a_acceptance": false
+  }
+}

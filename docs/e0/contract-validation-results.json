@@ -1,0 +1,95 @@
+{
+  "schema_count": 6,
+  "check_count": 17,
+  "passed_count": 17,
+  "failed_count": 0,
+  "passed": true,
+  "checks": [
+    {
+      "name": "schema:https://datatalk.local/contracts/agent/v1/agent-request.schema.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "schema:https://datatalk.local/contracts/agent/v1/agent-response.schema.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "schema:https://datatalk.local/contracts/agent/v1/common.schema.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "schema:https://datatalk.local/contracts/agent/v1/error-code.schema.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "schema:https://datatalk.local/contracts/agent/v1/task-envelope.schema.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "schema:https://datatalk.local/contracts/events/v1/event-envelope.schema.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "valid:task-envelope.valid.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "valid:agent-request.valid.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "valid:agent-response.valid.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "valid:event-envelope.valid.json",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "reject-token-in-envelope",
+      "passed": true,
+      "detail": "schema rejected invalid instance"
+    },
+    {
+      "name": "reject-error-on-completed",
+      "passed": true,
+      "detail": "schema rejected invalid instance"
+    },
+    {
+      "name": "reject-invalid-event-hash",
+      "passed": true,
+      "detail": "schema rejected invalid instance"
+    },
+    {
+      "name": "cross-field-conversation-mismatch",
+      "passed": true,
+      "detail": "application-level invariant detected"
+    },
+    {
+      "name": "existing-sql-error-codes-preserved",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "legacy-agent-response-roundtrip",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "legacy-to-v1-additive-mapping",
+      "passed": true,
+      "detail": ""
+    }
+  ],
+  "scope": "E0 schemas and additive mapping only; no production transport implementation."
+}

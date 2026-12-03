@@ -2,8 +2,12 @@
 Neo4j 图谱装载器 - 使用 UNWIND + MERGE 模式批量装载
 支持数据库 ID 自增和完整的数据库元数据
 """
+import time
 from typing import Dict, List
+
 from loguru import logger
+
+from core.observability.metrics import metrics
 
 from ..models import SchemaExtractResult
 
@@ -26,14 +30,24 @@ class Neo4jGraphBuilder:
 
         权值规范化依赖写入后的图状态，由调用方在批次提交后单独执行。
         """
-        stats = {
-            "databases": self.batch_upsert_databases(result.databases),
-            "concepts": self.batch_upsert_concepts(result.concepts),
-            "tables": self.batch_upsert_tables(result.tables),
-            "columns": self.batch_upsert_columns(result.tables),
-            "relationships": self.batch_upsert_relationships(result.relationships)
-        }
-
+        started = time.perf_counter()
+        status = "success"
+        try:
+            stats = {
+                "databases": self.batch_upsert_databases(result.databases),
+                "concepts": self.batch_upsert_concepts(result.concepts),
+                "tables": self.batch_upsert_tables(result.tables),
+                "columns": self.batch_upsert_columns(result.tables),
+                "relationships": self.batch_upsert_relationships(result.relationships)
+            }
+        except Exception:
+            status = "error"
+            raise
+        finally:
+            metrics.inc("datatalk_graph_builds_total", operation="build", layer="write_prepare", status=status)
+            metrics.observe("datatalk_graph_build_duration_seconds",
+                            time.perf_counter() - started, operation="build",
+                            layer="write_prepare", status=status)
         logger.info(f"图谱构建完成：{stats}")
         return stats
 

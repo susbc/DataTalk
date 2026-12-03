@@ -16,12 +16,16 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 
-from ..utils.log_sanitizer import log_safe_exception, text_fingerprint
+from core.live_db import LIVE_DB_DIALECTS, parse_live_target
+from core.metadata.models import MetadataSource
+from core.metadata.service import MetadataServiceError
+
+from ..utils.log_sanitizer import log_safe_exception
 from .base import AgentInput, BaseAgent
 from .prompts.sql_optimizer import (
     SQL_OPTIMIZATION_HUMAN_PROMPT,
@@ -136,7 +140,7 @@ class SQLOptimizationAgent(BaseAgent):
             static_issues = self._analyze_sql(sql, dialect)
 
             # 2. 获取 Schema 上下文
-            schema_info = self._get_schema_context(agent_input, params)
+            schema_info, live_schema_used = self._get_schema_context(agent_input, params)
 
             # 3. LLM 优化
             llm_result = self._llm_optimize(
@@ -170,8 +174,11 @@ class SQLOptimizationAgent(BaseAgent):
                 llm_result=llm_result,
                 semantic_check=semantic_check,
                 validation=validation,
+                live_schema_used=live_schema_used,
             )
 
+        except MetadataServiceError as exc:
+            return self._error(agent_input, str(exc))
         except Exception as exc:
             log_safe_exception("sql_optimization", exc, fingerprint_source=sql)
             return self._error(
@@ -187,7 +194,6 @@ class SQLOptimizationAgent(BaseAgent):
         issues: List[SQLIssue] = []
         try:
             import sqlglot
-            from sqlglot import expressions as exp
 
             parsed = sqlglot.parse_one(sql, read=self._parse_dialect(dialect))
         except Exception as exc:
@@ -380,19 +386,22 @@ class SQLOptimizationAgent(BaseAgent):
 
     # ==================== Schema 上下文 ====================
 
-    def _get_schema_context(self, agent_input: AgentInput, params: Dict[str, Any]) -> str:
+    def _get_schema_context(self, agent_input: AgentInput, params: Dict[str, Any]) -> tuple[str, bool]:
         """获取 Schema 上下文，用于 LLM 优化分析。"""
         metadata_service = getattr(self.context, "metadata_service", None)
-        if metadata_service is None:
-            return "Schema 信息不可用"
-
         sql = self._resolve_sql(agent_input, params) or ""
+        database_id = self._resolve_database_id(agent_input, params)
+        live_target = parse_live_target(database_id)
+        if live_target:
+            return self._get_live_schema_context(metadata_service, database_id, sql, live_target[0])
+        if metadata_service is None:
+            return "Schema 信息不可用", False
+
         tables = self._extract_table_names_from_sql(sql)
         if not tables:
-            return "未识别到具体表名"
+            return "未识别到具体表名", False
 
         lines = []
-        database_id = params.get("database_connection") or agent_input.context.get("current_task", {}).get("database_connection_id")
         for table in tables[:5]:
             try:
                 result = metadata_service.get_table_schema(database_id, table)
@@ -422,7 +431,49 @@ class SQLOptimizationAgent(BaseAgent):
         except Exception:
             pass
 
-        return "\n".join(lines) if lines else "Schema 信息不可用"
+        return "\n".join(lines) if lines else "Schema 信息不可用", False
+
+    def _get_live_schema_context(self, metadata_service, database_id: str, sql: str, dialect: str) -> tuple[str, bool]:
+        import sqlglot
+        from sqlglot import exp
+
+        if metadata_service is None:
+            raise MetadataServiceError("无法读取所选活体数据库的实时结构，请检查连接后重试。")
+        try:
+            statement = sqlglot.parse_one(sql, read=self._parse_dialect(dialect))
+        except sqlglot.errors.ParseError:
+            raise MetadataServiceError("SQL 无法按所选数据库方言解析，请核对后重试。") from None
+        cte_names = {cte.alias_or_name.casefold() for cte in statement.find_all(exp.CTE)}
+        tables = list(dict.fromkeys(
+            ".".join(part.name for part in table.parts)
+            for table in statement.find_all(exp.Table)
+            if table.name and (table.db or table.catalog or table.name.casefold() not in cte_names)
+        ))
+        if not tables:
+            return "此语句不引用需要读取结构的数据库表。", False
+        if len(tables) > 10:
+            raise MetadataServiceError("单次优化最多核对 10 张活体数据库表，请先缩减查询范围。")
+
+        lines = ["Schema 来源：所选活体数据库的实时表结构。"]
+        for table in tables:
+            result = metadata_service.get_table_schema(database_id, table)
+            if (
+                result.data is None or result.source_info.source != MetadataSource.LIVE_DB
+                or not result.source_info.is_complete
+            ):
+                raise MetadataServiceError("无法确认 SQL 引用的表均存在于所选活体数据库，请检查表名和连接。")
+            lines.append(f"表 {table}：")
+            for col in result.data.columns[:30]:
+                pk = "PRIMARY KEY" if col.is_primary_key else ""
+                lines.append(f"  - {col.name}: {col.data_type} {pk} {col.comment or ''}")
+        return "\n".join(lines), True
+
+    @staticmethod
+    def _resolve_database_id(agent_input: AgentInput, params: Dict[str, Any]):
+        return (
+            params.get("database_connection") or params.get("database_id")
+            or (agent_input.context.get("current_task") or {}).get("database_connection_id")
+        )
 
     @staticmethod
     def _extract_table_names_from_sql(sql: str) -> List[str]:
@@ -679,7 +730,6 @@ class SQLOptimizationAgent(BaseAgent):
     @staticmethod
     def _normalize_join(join) -> str:
         try:
-            from sqlglot import expressions as exp
             table = join.this.sql() if hasattr(join.this, "sql") else str(join.this)
             condition = ""
             if join.args.get("on"):
@@ -747,6 +797,7 @@ class SQLOptimizationAgent(BaseAgent):
         llm_result: Dict[str, Any],
         semantic_check: Dict[str, Any],
         validation: Dict[str, Any],
+        live_schema_used: bool = False,
     ) -> AgentResponse:
         # 合并问题清单（静态 + LLM，去重）
         all_issues = self._merge_issues(static_issues, llm_issues)
@@ -754,6 +805,9 @@ class SQLOptimizationAgent(BaseAgent):
         # 构建内容
         content_parts = ["## SQL 优化分析报告\n"]
         content_parts.append(f"**数据库方言**：{dialect}\n")
+        database_id = self._resolve_database_id(agent_input, agent_input.parameters or {})
+        if live_schema_used:
+            content_parts.append("**结构来源**：所选活体数据库。\n")
 
         if all_issues:
             content_parts.append(f"### 发现 {len(all_issues)} 个潜在问题\n")
@@ -839,11 +893,15 @@ class SQLOptimizationAgent(BaseAgent):
                 "dialect": dialect,
                 "validation": validation,
             }
+            if database_id is not None:
+                sql_data["database_id"] = database_id
             # 多任务场景继承上游生成 SQL 的授权上下文；执行层仍会重新授权。
             for artifact in reversed(agent_input.upstream_artifacts or []):
                 if artifact.get("type") != Artifact.SQL:
                     continue
                 upstream_data = artifact.get("data") or {}
+                if parse_live_target(database_id) and upstream_data.get("database_id") != database_id:
+                    continue
                 for key in (
                     "history_id", "allowed_tables", "allowed_schemas", "user_query",
                     "semantic_version", "content_sha256",
@@ -873,6 +931,7 @@ class SQLOptimizationAgent(BaseAgent):
                     "agent": self.name,
                     "sql": optimized_sql,
                     "dialect": dialect,
+                    **({"database_connection_id": database_id} if database_id is not None else {}),
                 }
             },
             diagnostics={
@@ -903,6 +962,15 @@ class SQLOptimizationAgent(BaseAgent):
 
     @staticmethod
     def _resolve_sql(agent_input: AgentInput, params: Dict[str, Any]) -> Optional[str]:
+        text = agent_input.user_query or ""
+        fenced = re.search(r"```(?:sql)?\s*(.*?)```", text, re.IGNORECASE | re.DOTALL)
+        if fenced and re.search(r"\b(?:SELECT|WITH)\b", fenced.group(1), re.IGNORECASE):
+            explicit_sql = fenced.group(1).strip()
+        else:
+            match = re.search(r"\b(?:SELECT|WITH)\b[\s\S]*$", text, re.IGNORECASE)
+            explicit_sql = match.group(0).strip() if match else None
+        if explicit_sql and parse_live_target(agent_input.context.get("target_database_id")):
+            return explicit_sql
         if params.get("sql"):
             return str(params["sql"]).strip()
         current_sql = agent_input.context.get("current_task", {}).get("sql")
@@ -916,12 +984,7 @@ class SQLOptimizationAgent(BaseAgent):
                 return str(data["optimized_sql"]).strip()
             if data.get("converted_sql"):
                 return str(data["converted_sql"]).strip()
-        text = agent_input.user_query or ""
-        fenced = re.search(r"```(?:sql)?\s*(.*?)```", text, re.IGNORECASE | re.DOTALL)
-        if fenced and re.search(r"\b(?:SELECT|WITH)\b", fenced.group(1), re.IGNORECASE):
-            return fenced.group(1).strip()
-        match = re.search(r"\b(?:SELECT|WITH)\b[\s\S]*$", text, re.IGNORECASE)
-        return match.group(0).strip() if match else None
+        return explicit_sql
 
     @staticmethod
     def _resolve_dialect(agent_input: AgentInput, params: Dict[str, Any]) -> str:
@@ -935,6 +998,8 @@ class SQLOptimizationAgent(BaseAgent):
     @staticmethod
     def _parse_dialect(dialect: str) -> str:
         """映射到 sqlglot 支持的方言名。"""
+        if dialect in LIVE_DB_DIALECTS:
+            return LIVE_DB_DIALECTS[dialect].parse_dialect
         mapping = {
             "sparksql": "spark",
             "spark": "spark",

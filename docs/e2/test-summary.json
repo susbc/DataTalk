@@ -1,0 +1,88 @@
+{
+  "date": "2026-12-01",
+  "stage": "E2",
+  "status": "implemented_waiting_for_acceptance",
+  "python_environment": ".tmp/e1-fresh-venv/bin/python",
+  "production_requirements_modified": false,
+  "results": {
+    "e2_final": {
+      "passed": 43,
+      "failed": 0,
+      "skipped": 0,
+      "log": "logs/e2/pytest-e2-final.log"
+    },
+    "full_regression_fresh_environment": {
+      "passed": 1439,
+      "failed": 0,
+      "skipped": 33,
+      "log": "logs/e2/pytest-full-fresh.log"
+    },
+    "direct_mcp_comparison": {
+      "tools": 14,
+      "transports": ["stdio", "streamable-http"],
+      "comparisons": 28,
+      "data_equal": 28,
+      "normalized_envelope_equal": 28,
+      "excluded_fields": ["trace_id", "source_info.updated_at"],
+      "evidence": "docs/e2/direct-mcp-comparison.json"
+    },
+    "contracts": {
+      "tools": 14,
+      "input_schemas": 14,
+      "output_schemas": 14,
+      "unique_ids": true,
+      "independent_validation_passed": true
+    },
+    "sql_generation_mcp_integration": {
+      "status": "passed",
+      "transports": ["stdio", "streamable-http"],
+      "tools": ["search_few_shot", "search_business_terms", "validate_sql", "check_query_scope"],
+      "uses_existing_sql_generator": true,
+      "default_sql_generation_changed": false,
+      "fail_closed_when_sql_mcp_unavailable": true,
+      "log": "logs/e2/pytest-sql-generation-mcp.log"
+    }
+  },
+  "skipped": {
+    "existing_unimplemented_is_safe_sql": 3,
+    "existing_langchain_compatibility": 3,
+    "real_neo4j_not_enabled": 3,
+    "e0_postgresql_dsn_not_configured": 1,
+    "e1_postgresql_dsn_not_configured": 23,
+    "total": 33
+  },
+  "real_external_integration_this_round": {
+    "postgresql": "not_run_missing_dsn",
+    "neo4j": "not_run_not_enabled",
+    "note": "E1 historical database evidence is not counted as a new E2 run"
+  },
+  "performance": {
+    "tool": "list_databases",
+    "direct_samples": 30,
+    "stdio_samples": 8,
+    "http_samples": 20,
+    "direct_median_ms": 0.085,
+    "stdio_median_ms": 668.545,
+    "http_median_ms": 22.67,
+    "evidence": "docs/e2/performance-comparison.json"
+  },
+  "dependencies": {
+    "mcp": "1.26.0",
+    "langgraph": "0.6.11",
+    "pydantic": "2.12.5",
+    "starlette": "1.10.0",
+    "httpx": "0.28.1",
+    "anyio": "4.13.0",
+    "uvicorn": "0.55.0",
+    "jsonschema": "4.26.0",
+    "opentelemetry-api": "1.45.2",
+    "opentelemetry-sdk": "1.45.2"
+  },
+  "boundaries": {
+    "mcp_default_enabled": false,
+    "production_oidc_implemented": false,
+    "execution_or_explain_mcp_implemented": false,
+    "a2a_kafka_outbox_inbox_implemented": false,
+    "next_stage_started": false
+  }
+}

@@ -30,6 +30,7 @@ LIVE_DB_DIALECTS = {
         LiveDbSpec("mysql", "MySQL", "mysql+pymysql", "mysql", 3306, ("pymysql",)),
         LiveDbSpec("hive", "Hive", "hive+pyhive", "hive", 10000, ("pyhive", "thrift")),
         LiveDbSpec("oracle", "Oracle", "oracle+oracledb", "oracle", 1521, ("oracledb",)),
+        LiveDbSpec("postgresql", "PostgreSQL", "postgresql+psycopg2", "postgres", 5432, ("psycopg2",)),
         # OceanBase / GoldenDB 均为 MySQL 兼容协议：驱动与解析都复用 MySQL。
         LiveDbSpec("oceanbase", "OceanBase", "mysql+pymysql", "mysql", 2881, ("pymysql",)),
         LiveDbSpec("opengauss", "openGauss", "postgresql+psycopg2", "postgres", 5432, ("psycopg2",)),
@@ -41,3 +42,27 @@ LIVE_DB_DIALECTS = {
 def is_live_dialect(dialect: object) -> bool:
     """判断标识是否注册在活体数据库清单内。"""
     return isinstance(dialect, str) and dialect in LIVE_DB_DIALECTS
+
+
+def parse_live_target(database_id: object) -> tuple[str, str | None] | None:
+    """解析服务端方言目标或已保存的命名连接标识。"""
+    if not isinstance(database_id, str):
+        return None
+    parts = database_id.split(":")
+    if len(parts) not in (2, 3) or parts[0] != "live":
+        return None
+    dialect = parts[1]
+    if len(parts) == 2:
+        return (dialect, None) if is_live_dialect(dialect) else None
+    connection_id = parts[2]
+    if (is_live_dialect(dialect) or dialect == "sqlite") and connection_id and connection_id.strip() == connection_id:
+        return dialect, connection_id
+    return None
+
+
+def is_remote_metadata_target_allowed(database_id: object, *, column_search: bool = False) -> bool:
+    """Keep named connections and live column search on the local chat path."""
+    if not isinstance(database_id, str) or not database_id.strip().lower().startswith("live:"):
+        return True
+    target = parse_live_target(database_id)
+    return target is not None and target[1] is None and not column_search

@@ -1,0 +1,272 @@
+{
+  "$id": "https://datatalk.local/contracts/mcp/v1/get_lineage.output.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "get_lineage"
+        },
+        "schema_version": {
+          "const": "1.0"
+        },
+        "trace_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "source_info": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "updated_at": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "is_complete": {
+              "type": "boolean"
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 1000
+            },
+            "schema_version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "snapshot_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 191
+            }
+          },
+          "required": [
+            "source",
+            "updated_at",
+            "is_complete",
+            "note",
+            "schema_version",
+            "snapshot_id"
+          ]
+        },
+        "semantic_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "source_info": {
+              "type": "object"
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "data",
+            "source_info",
+            "message"
+          ]
+        }
+      },
+      "required": [
+        "tool",
+        "schema_version",
+        "trace_id",
+        "source_info",
+        "semantic_version",
+        "ok",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "get_lineage"
+        },
+        "schema_version": {
+          "const": "1.0"
+        },
+        "trace_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "source_info": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "updated_at": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "is_complete": {
+              "type": "boolean"
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 1000
+            },
+            "schema_version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "snapshot_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 191
+            }
+          },
+          "required": [
+            "source",
+            "updated_at",
+            "is_complete",
+            "note",
+            "schema_version",
+            "snapshot_id"
+          ]
+        },
+        "semantic_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AMBIGUOUS_COLUMN",
+                "APPROVAL_EXPIRED",
+                "APPROVAL_REQUIRED",
+                "AUTH_REQUIRED",
+                "CANCELLED",
+                "CONCURRENCY_LIMITED",
+                "CONFLICT",
+                "CONTRACT_INVALID",
+                "CORRECTNESS_UNAVAILABLE",
+                "DATABASE_SCOPE_REQUIRED",
+                "DIMENSION_NOT_ALLOWED",
+                "EXECUTION_CONTEXT_REQUIRED",
+                "EXECUTION_FAILED",
+                "EXECUTION_UNKNOWN",
+                "EXPLAIN_FAILED",
+                "GENERATION_FAILED",
+                "HISTORY_CONTEXT_MISMATCH",
+                "IDEMPOTENCY_CONFLICT",
+                "INTERNAL_ERROR",
+                "INVALID_ARGUMENT",
+                "INVALID_CURSOR",
+                "INVALID_JOIN",
+                "LLM_INVALID_OUTPUT",
+                "LLM_UNAVAILABLE",
+                "METRIC_MISMATCH",
+                "NOT_FOUND",
+                "PERMISSION_DENIED",
+                "POLICY_DENIED",
+                "PREFLIGHT_FAILED",
+                "QUERY_SCOPE_DENIED",
+                "RATE_LIMITED",
+                "REPAIR_FAILED",
+                "RESULT_TOO_LARGE",
+                "SEMANTIC_CONTENT_MISMATCH",
+                "SEMANTIC_VALIDATION_FAILED",
+                "SEMANTIC_VERSION_MISMATCH",
+                "SQL_LENGTH_EXCEEDED",
+                "SQL_VALIDATION_FAILED",
+                "STATE_RECONCILIATION_REQUIRED",
+                "SYNTAX_ERROR",
+                "TENANT_MISMATCH",
+                "TIMEOUT",
+                "TIME_DIMENSION_REQUIRED",
+                "TOOL_DISABLED",
+                "UNKNOWN_COLUMN",
+                "UNKNOWN_TABLE",
+                "UNSAFE_SQL",
+                "UNSUPPORTED_SQL",
+                "UNTRUSTED_CONTENT_REJECTED",
+                "UPSTREAM_UNAVAILABLE"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "details": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "retryable",
+            "details"
+          ]
+        }
+      },
+      "required": [
+        "tool",
+        "schema_version",
+        "trace_id",
+        "source_info",
+        "semantic_version",
+        "ok",
+        "error"
+      ]
+    }
+  ]
+}

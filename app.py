@@ -17,6 +17,7 @@ LOGO_ICON_PATH = project_root / "assets" / "logo_icon.png"
 
 from loguru import logger
 
+from app.i18n import _t
 from app.ui_icons import inject_icon_styles
 from config import APP_VERSION, LOG_FILE, LOG_LEVEL
 from core.utils.log_sanitizer import make_safe_streamlit_sink, safe_log_format
@@ -87,13 +88,11 @@ elif nav == "系统信息":
     from app.pages.system_info import show_system_info
     show_system_info()
 
-# ==================== Footer ====================
-from app.i18n import _t
-
-st.markdown(
-    '<div class="dt-footer">'
-    + _t("数语 DataTalk v{version} ｜ 基于本地知识库的 SQL 智能生成系统 ｜ © 2026 溯算编程"
-         ).format(version=APP_VERSION)
-    + "</div>",
-    unsafe_allow_html=True,
-)
+if nav != "SQL 对话":
+    st.markdown(
+        '<div class="dt-footer">'
+        + _t("数语 DataTalk v{version} ｜ 基于本地知识库的 SQL 智能生成系统 ｜ © 2026 溯算编程"
+             ).format(version=APP_VERSION)
+        + "</div>",
+        unsafe_allow_html=True,
+    )

@@ -2,8 +2,15 @@
 权值初始化与重平衡模块
 管理 Neo4j CONNECTS 关系的权重分配
 """
-from typing import List, Dict
+from typing import Any, Dict, List
+
 from loguru import logger
+from neo4j.exceptions import Neo4jError
+
+from core.metadata.snapshot import canonical_json, sha256_text
+from core.observability.instrumentation import measure_join_learning
+
+JOIN_LEARNING_VERSION = "1.0"
 
 
 def normalize_relationships(neo4j_client) -> int:
@@ -60,23 +67,9 @@ def normalize_relationships(neo4j_client) -> int:
     return updated_count
 
 
-def rebalance_with_history(history_joins: List[Dict], neo4j_client,
-                          eta: float = 0.1) -> Dict[str, int]:
-    """
-    根据历史提取的 JOIN 关系，重平衡 Neo4j 中的权重
-
-    算法：
-    - 对于已存在的关系：increment occurrence_count, new_weight = old_weight * (1 - eta) + eta
-    - 对于新关系：创建 weight = 1 / (existing_count + 1)，旧关系按比例收缩
-
-    Args:
-        history_joins: 从历史 SQL 中提取的 JOIN 信息列表
-        neo4j_client: Neo4j 客户端
-        eta: 学习率 (0-1)，控制权重增量速度
-
-    Returns:
-        Dict: {updated: 更新数, created: 新建数, unchanged: 未变数}
-    """
+def _apply_history_joins(history_joins: List[Dict], neo4j_client,
+                         eta: float = 0.1) -> Dict[str, int]:
+    """原权重算法；调用方负责提供事务适配器与批次幂等。"""
     stats = {"updated": 0, "created": 0, "unchanged": 0}
 
     for join_info in history_joins:
@@ -227,3 +220,136 @@ def rebalance_with_history(history_joins: List[Dict], neo4j_client,
 
     logger.info(f"权重重平衡完成：{stats}")
     return stats
+
+
+class _TransactionClient:
+    """让原算法在同一个 Neo4j 事务内读写，禁止逃逸到独立连接。"""
+
+    def __init__(self, tx):
+        self.tx = tx
+
+    def execute_query(self, query: str, parameters: Dict | None = None,
+                      raise_on_error: bool = True) -> List[Dict]:
+        result = self.tx.run(query, parameters or {})
+        return [record.data() for record in result]
+
+    def _execute_write(self, query: str, parameters: Dict | None = None) -> List[Dict]:
+        return self.execute_query(query, parameters)
+
+
+def build_join_learning_event(
+    history_joins: List[Dict], *, source_sql_id: str | None = None,
+    sql_sha256: str | None = None, event_id: str | None = None,
+) -> Dict[str, Any]:
+    """以来源 SQL 身份幂等；JOIN Hash 只作内容审计，不承担自动去重身份。
+
+    自动学习必须同时提供 source_sql_id 与完整 SQL SHA-256。显式 event_id
+    由调用方承担去重边界；缺少稳定来源时不再从 JOIN 内容合成事件 ID。
+    """
+    normalized = sorted(
+        ({
+            "left_table": join.get("left_table", ""),
+            "right_table": join.get("right_table", ""),
+            "from_column": join.get("from_column", ""),
+            "to_column": join.get("to_column", ""),
+            "join_type": join.get("join_type", "LEFT JOIN"),
+            "join_condition": join.get("join_condition"),
+            "extra_condition": join.get("extra_condition"),
+        } for join in history_joins),
+        key=canonical_json,
+    )
+    join_hash = sha256_text(canonical_json(normalized))
+    if event_id is None and (source_sql_id is None or sql_sha256 is None):
+        raise ValueError("自动历史学习必须同时提供 source_sql_id 和完整 SQL 的 sql_sha256")
+    if source_sql_id is not None and (
+        not isinstance(source_sql_id, str) or not source_sql_id or len(source_sql_id) > 191
+    ):
+        raise ValueError("source_sql_id 必须是 1～191 字符的字符串")
+    if sql_sha256 is not None and (
+        not isinstance(sql_sha256, str) or len(sql_sha256) != 64
+        or any(char not in "0123456789abcdef" for char in sql_sha256)
+    ):
+        raise ValueError("sql_sha256 必须是完整 SQL 的小写 SHA-256")
+    resolved_event_id = event_id or sha256_text(canonical_json({
+        "source_sql_id": source_sql_id, "sql_sha256": sql_sha256,
+        "join_learning_version": JOIN_LEARNING_VERSION,
+    }))
+    if (not isinstance(resolved_event_id, str) or len(resolved_event_id) != 64
+            or any(char not in "0123456789abcdef" for char in resolved_event_id)):
+        raise ValueError("event_id 必须是小写 SHA-256")
+    source_id = source_sql_id or f"explicit_event:{resolved_event_id}"
+    # 显式 event_id 且未提供 SQL Hash 时，join_hash 仅是内容审计字段，不参与事件身份。
+    content_hash = sql_sha256 or join_hash
+    return {
+        "event_id": resolved_event_id, "source_sql_id": source_id,
+        "sql_sha256": content_hash, "join_content_hash": join_hash,
+        "join_learning_version": JOIN_LEARNING_VERSION, "join_count": len(normalized),
+        "identity_basis": (
+            "source_sql_id+sql_sha256+algorithm_version"
+            if event_id is None else "explicit_event_id"
+        ),
+    }
+
+
+def _duplicate_stats(event_id: str) -> Dict[str, Any]:
+    return {"updated": 0, "created": 0, "unchanged": 0, "duplicate": 1, "event_id": event_id}
+
+
+@measure_join_learning
+def rebalance_with_history(
+    history_joins: List[Dict], neo4j_client, eta: float = 0.1, *,
+    source_sql_id: str | None = None, sql_sha256: str | None = None,
+    event_id: str | None = None,
+) -> Dict[str, Any]:
+    """以稳定事件 ID 幂等学习历史 JOIN；保留原手动触发及权重算法。
+
+    批次标记和全部关系更新在一个事务内提交。重复批次不读取旧权重后再次
+    计算，而是直接返回 duplicate，occurrence_count 保持不变。
+    """
+    if not 0 <= eta <= 1:
+        raise ValueError("eta 必须位于 0～1")
+    event = build_join_learning_event(
+        history_joins, source_sql_id=source_sql_id, sql_sha256=sql_sha256, event_id=event_id,
+    )
+
+    def learn(tx):
+        existing = [record.data() for record in tx.run(
+            "MATCH (b:JoinLearningBatch {event_id:$event_id}) RETURN b.event_id AS event_id",
+            {"event_id": event["event_id"]},
+        )]
+        if existing:
+            return _duplicate_stats(event["event_id"])
+        tx.run("""
+            CREATE (b:JoinLearningBatch) SET b.event_id=$event_id,
+                b.source_sql_id=$source_sql_id, b.sql_sha256=$sql_sha256,
+                b.join_content_hash=$join_content_hash,
+                b.join_learning_version=$join_learning_version,
+                b.join_count=$join_count, b.identity_basis=$identity_basis,
+                b.eta=$eta, b.batch_state='processing', b.created_at=datetime()
+        """, {**event, "eta": eta}).consume()
+        stats = _apply_history_joins(history_joins, _TransactionClient(tx), eta)
+        tx.run("""
+            MATCH (b:JoinLearningBatch {event_id:$event_id})
+            SET b.batch_state='completed', b.updated_count=$updated,
+                b.created_count=$created, b.unchanged_count=$unchanged,
+                b.completed_at=datetime()
+        """, {"event_id": event["event_id"], **stats}).consume()
+        logger.info(
+            "JOIN 学习批次完成：event_id={} updated={} created={}",
+            event["event_id"], stats["updated"], stats["created"],
+        )
+        return {**stats, "duplicate": 0, "event_id": event["event_id"]}
+
+    try:
+        return neo4j_client.execute_write_transaction(learn)
+    except Neo4jError as exc:
+        # 并发创建由唯一约束串行化；失败方只在获胜批次已提交后返回 duplicate。
+        if "ConstraintValidation" not in (exc.code or ""):
+            raise
+        existing = neo4j_client.execute_query(
+            "MATCH (b:JoinLearningBatch {event_id:$event_id}) RETURN b.event_id AS event_id",
+            {"event_id": event["event_id"]}, raise_on_error=True,
+        )
+        if existing:
+            return _duplicate_stats(event["event_id"])
+        raise

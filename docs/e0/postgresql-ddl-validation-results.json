@@ -1,0 +1,116 @@
+{
+  "passed": true,
+  "database": "datatalk_e0",
+  "host": "127.0.0.1",
+  "port": 55432,
+  "server_version": "17.10 (Homebrew)",
+  "validation_role": "e0_ddl_00ec57a76c57_role",
+  "transactional_validation": true,
+  "residual_schema": false,
+  "check_count": 15,
+  "passed_count": 15,
+  "failed_count": 0,
+  "checks": [
+    {
+      "name": "validation_role_cannot_bypass_rls",
+      "passed": true,
+      "detail": {
+        "connection_role": "datatalk_admin",
+        "temporary_validation_role": "e0_ddl_00ec57a76c57_role"
+      }
+    },
+    {
+      "name": "all_core_tables_created",
+      "passed": true,
+      "detail": [
+        "artifact_ref",
+        "audit_event_index",
+        "business_task",
+        "conversation",
+        "conversation_context",
+        "conversation_message",
+        "idempotency_record",
+        "remote_agent_registry",
+        "task_approval",
+        "task_run",
+        "workflow_thread"
+      ]
+    },
+    {
+      "name": "rls_enabled_and_forced_on_every_table",
+      "passed": true,
+      "detail": []
+    },
+    {
+      "name": "critical_query_indexes_present",
+      "passed": true,
+      "detail": [
+        "audit_event_trace_idx",
+        "business_task_tenant_status_created_idx",
+        "idempotency_expiry_idx",
+        "remote_agent_discovery_idx",
+        "task_approval_one_pending_idx",
+        "task_run_thread_created_idx"
+      ]
+    },
+    {
+      "name": "foreign_keys_created",
+      "passed": true,
+      "detail": 11
+    },
+    {
+      "name": "cross_tenant_read_returns_zero",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "cross_tenant_update_affects_zero",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "global_thread_id_collision_rejected",
+      "passed": true,
+      "detail": "23505"
+    },
+    {
+      "name": "cross_tenant_foreign_key_rejected",
+      "passed": true,
+      "detail": "23503"
+    },
+    {
+      "name": "cross_tenant_task_read_returns_zero",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "second_pending_approval_rejected",
+      "passed": true,
+      "detail": "23505"
+    },
+    {
+      "name": "inconsistent_approved_decision_rejected",
+      "passed": true,
+      "detail": "23514"
+    },
+    {
+      "name": "succeeded_idempotency_without_external_id_rejected",
+      "passed": true,
+      "detail": "23514"
+    },
+    {
+      "name": "missing_tenant_context_returns_zero",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "rollback_leaves_no_schema",
+      "passed": true,
+      "detail": {
+        "schema": "e0_ddl_00ec57a76c57",
+        "exists": false
+      }
+    }
+  ],
+  "scope": "Draft business DDL only; no production migration and no LangGraph internal DDL changes."
+}

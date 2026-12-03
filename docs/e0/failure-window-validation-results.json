@@ -1,0 +1,68 @@
+{
+  "passed": true,
+  "scenario_count": 5,
+  "passed_count": 5,
+  "failed_count": 0,
+  "scenarios": [
+    {
+      "id": "FW-01",
+      "passed": true,
+      "detail": {
+        "external_calls": 1,
+        "recovery": "reconciled_without_replay",
+        "checkpoint": {
+          "graph_status": "completed",
+          "business_version": 3
+        }
+      }
+    },
+    {
+      "id": "FW-02",
+      "passed": true,
+      "detail": {
+        "external_calls": 0,
+        "business": {
+          "status": "completed",
+          "version": 7
+        },
+        "checkpoint": {
+          "graph_status": "completed",
+          "business_version": 7
+        }
+      }
+    },
+    {
+      "id": "FW-03",
+      "passed": true,
+      "detail": {
+        "remote_submissions": 1,
+        "retrieved_artifacts": [
+          "artifact-fw03"
+        ],
+        "checkpoint": {
+          "graph_status": "completed",
+          "business_version": 2
+        }
+      }
+    },
+    {
+      "id": "FW-04",
+      "passed": true,
+      "detail": {
+        "approval_requests": 1,
+        "resume_count": 1,
+        "approval_consumed": true
+      }
+    },
+    {
+      "id": "FW-05",
+      "passed": true,
+      "detail": {
+        "external_calls": 1,
+        "same_receipt": true,
+        "unknown_outcome_recovery": "query_then_reconcile"
+      }
+    }
+  ],
+  "scope": "Executable in-memory recovery contract models only. Real LangGraph and A2A fault injection remain E1 and E3 acceptance work."
+}

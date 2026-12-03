@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "event_id": "event-e0-001",
+  "event_type": "sql.execution.completed",
+  "occurred_at": "2026-12-01T07:01:00Z",
+  "tenant_id": "tenant-demo",
+  "trace_id": "trace-e0-001",
+  "thread_id": "thread-e0-001",
+  "run_id": "run-e0-001",
+  "task_id": "task-e0-001",
+  "producer": "e0-contract-example/1.0.0",
+  "aggregate_id": "task-e0-001",
+  "aggregate_version": 1,
+  "payload": {"sql_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","row_count":2},
+  "payload_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}

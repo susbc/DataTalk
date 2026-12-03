@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://datatalk.local/contracts/agent/v1/common.schema.json",
+  "title": "DataTalk Agent Common Contracts",
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "Identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenant_id", "user_id", "auth_method"],
+      "properties": {
+        "tenant_id": {"$ref": "#/$defs/Id"},
+        "user_id": {"$ref": "#/$defs/Id"},
+        "session_id": {"$ref": "#/$defs/Id"},
+        "auth_method": {"enum": ["oidc", "service_account", "delegated_token"]},
+        "roles": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"$ref": "#/$defs/Id"}},
+        "scopes": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "maxLength": 128}}
+      }
+    },
+    "ArtifactRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "artifact_type", "uri", "sha256", "size_bytes", "schema_version"],
+      "properties": {
+        "artifact_id": {"$ref": "#/$defs/Id"},
+        "artifact_type": {"type": "string", "maxLength": 64},
+        "uri": {"type": "string", "maxLength": 2048, "pattern": "^(s3|https|datatalk-artifact)://"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "size_bytes": {"type": "integer", "minimum": 0},
+        "content_type": {"type": "string", "maxLength": 128},
+        "schema_version": {"const": "1.0.0"},
+        "metadata": {"type": "object", "maxProperties": 32}
+      }
+    },
+    "Artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "maxLength": 64},
+        "data": {"type": "object"},
+        "ref": {"$ref": "#/$defs/ArtifactRef"}
+      },
+      "anyOf": [
+        {"required": ["data"]},
+        {"required": ["ref"]}
+      ]
+    },
+    "ErrorDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "retryable", "stage"],
+      "properties": {
+        "code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$"},
+        "message": {"type": "string", "maxLength": 1024},
+        "retryable": {"type": "boolean"},
+        "stage": {"enum": ["contract", "identity", "router", "agent", "tool", "validation", "approval", "execution", "checkpoint", "state", "transport"]},
+        "details": {"type": "object", "maxProperties": 32}
+      }
+    }
+  }
+}

@@ -576,8 +576,9 @@ class ApplicationContext:
 
     def _init_agent_services(self):
         """初始化多 Agent 服务（Router / MetadataService / AgentService）。"""
-        from core.agents import AgentContext, build_default_agent_service
+        from core.agents import AgentContext
         from core.metadata.service import MetadataService
+        from core.workflow.factory import build_feature_flagged_agent_service
 
         # 统一元数据服务
         self._metadata_service = MetadataService(
@@ -601,7 +602,8 @@ class ApplicationContext:
             context_manager=self._context_manager,
             config=self.config,
         )
-        self._agent_service = build_default_agent_service(agent_context)
+        # 默认 Legacy；当前 Streamlit 未提供服务端租户身份，显式启用 LangGraph 会安全拒绝装配。
+        self._agent_service = build_feature_flagged_agent_service(agent_context)
         logger.info("多 Agent 服务初始化完成")
 
     @staticmethod

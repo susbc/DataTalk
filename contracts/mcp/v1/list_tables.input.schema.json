@@ -1,0 +1,29 @@
+{
+  "$id": "https://datatalk.local/contracts/mcp/v1/list_tables.input.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "database_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 191
+    },
+    "page_size": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "default": 20
+    },
+    "cursor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 1000
+    }
+  },
+  "required": [
+    "database_id"
+  ]
+}

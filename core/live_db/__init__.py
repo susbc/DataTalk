@@ -6,9 +6,9 @@
 - registry：方言注册表（连接协议、解析方言、默认端口、驱动模块）；
 - manager：按方言惰性构建 SQLAlchemy 引擎，执行只读查询并反射 Schema。
 
-对话 SQL 执行仍由 ``LiveDbManager`` 读取显式配置或环境变量。设置页中的
-命名连接由 ``DatabaseConfigStore`` 独立持久化，仅用于连接测试和三层元数据
-图谱构建，不改变现有对话执行链路。
+对话 SQL 执行由 ``LiveDbManager`` 读取显式配置或环境变量。设置页中的命名
+连接由 ``DatabaseConfigStore`` 独立持久化，测试通过后可用于图谱构建及
+对话的实时元数据读取。
 """
 from .config_store import DatabaseConfigError, DatabaseConfigStore
 from .connections import (
@@ -20,7 +20,7 @@ from .connections import (
     test_connection,
 )
 from .manager import LiveDbError, LiveDbManager
-from .registry import LIVE_DB_DIALECTS, LiveDbSpec, is_live_dialect
+from .registry import LIVE_DB_DIALECTS, LiveDbSpec, is_live_dialect, parse_live_target
 
 __all__ = [
     "CONFIG_DIALECTS",
@@ -34,6 +34,7 @@ __all__ = [
     "default_port",
     "dialect_label",
     "is_live_dialect",
+    "parse_live_target",
     "normalize_connection",
     "test_connection",
 ]

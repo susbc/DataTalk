@@ -104,13 +104,18 @@ def build_connection_url(config: Dict[str, Any]) -> str:
     )
 
 
-def create_connection_engine(config: Dict[str, Any]):
-    """创建短生命周期引擎；每次测试/构建结束后由调用方 dispose。"""
+def create_connection_engine(config: Dict[str, Any], *, sqlite_read_only: bool = False):
+    """创建短生命周期引擎；调用方负责 dispose。"""
     from sqlalchemy import create_engine
+    from sqlalchemy.engine import URL
     from sqlalchemy.pool import NullPool
 
+    url = build_connection_url(config)
+    if sqlite_read_only and str(config.get("dialect") or "").strip().lower() == SQLITE_DIALECT:
+        path = Path(str(config.get("database") or "").strip()).expanduser().resolve()
+        url = URL.create("sqlite", database=path.as_uri(), query={"mode": "ro", "uri": "true"})
     return create_engine(
-        build_connection_url(config), pool_pre_ping=True, poolclass=NullPool,
+        url, pool_pre_ping=True, poolclass=NullPool, hide_parameters=True,
     )
 
 

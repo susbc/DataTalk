@@ -227,6 +227,23 @@ class ConversationStore:
             messages.append(item)
         return messages
 
+    def has_other_database_messages(self, conversation_id: str, database_id: str) -> bool:
+        """判断未分库的会话记忆能否用于当前数据库。"""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM chat_messages
+                WHERE conversation_id = ?
+                  AND CASE WHEN json_valid(meta) THEN CAST(COALESCE(
+                      json_extract(meta, '$.database_connection_id'),
+                      json_extract(meta, '$.db_target')
+                  ) AS TEXT) END <> ?
+                LIMIT 1
+                """,
+                (conversation_id, str(database_id)),
+            ).fetchone()
+        return row is not None
+
     def get_message(self, message_id: int) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute(

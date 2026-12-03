@@ -1,0 +1,29 @@
+{
+  "$id": "https://datatalk.local/contracts/mcp/v1/parse_sql.input.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "sql": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768
+    },
+    "dialect": {
+      "enum": [
+        "mysql",
+        "postgresql",
+        "postgres",
+        "sqlite",
+        "oracle",
+        "hive",
+        "sparksql",
+        "spark"
+      ],
+      "default": "mysql"
+    }
+  },
+  "required": [
+    "sql"
+  ]
+}

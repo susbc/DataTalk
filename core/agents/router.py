@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 
-from ..utils.log_sanitizer import log_safe_exception, text_fingerprint
+from ..utils.log_sanitizer import log_safe_exception
 from .prompts.router import (
     INTENT_TO_AGENT,
     ROUTER_SYSTEM_PROMPT,
@@ -241,7 +241,10 @@ class RouterAgent:
             return optimize_hit
 
         # 规则 3：明确元数据问讯
-        metadata_hit = self._match_metadata_qa(query_lower, current_task, recent_tables)
+        metadata_hit = self._match_metadata_qa(
+            query_lower, current_task, recent_tables,
+            explicit_target_query=query if context_snapshot.get("target_database_id") is not None else None,
+        )
         if metadata_hit:
             return metadata_hit
 
@@ -341,6 +344,8 @@ class RouterAgent:
         query_lower: str,
         current_task: Dict[str, Any],
         recent_tables: List[str],
+        *,
+        explicit_target_query: str | None = None,
     ) -> Optional[RouteResult]:
         # 高置信度元数据模式
         high_patterns = [
@@ -355,7 +360,10 @@ class RouterAgent:
         ]
         for pattern, action in high_patterns:
             if re.search(pattern, query_lower):
-                tables = self._extract_table_names(query_lower, recent_tables, current_task)
+                tables = self._extract_table_names(
+                    explicit_target_query or query_lower, recent_tables, current_task,
+                    prefer_explicit=explicit_target_query is not None,
+                )
                 confidence = 0.9
                 if action in {"table_schema", "column_info", "lineage", "table_relations"} and not tables:
                     # 模式明确但缺少表名：仍高于澄清阈值，由 MetadataQAAgent 做针对性澄清
@@ -463,26 +471,16 @@ class RouterAgent:
 
     @staticmethod
     def _extract_table_names(
-        query_lower: str, recent_tables: List[str], current_task: Dict[str, Any]
+        query: str, recent_tables: List[str], current_task: Dict[str, Any], *, prefer_explicit: bool = False,
     ) -> List[str]:
-        # 简单策略：优先使用最近上下文中的表；真实表名提取交由 LLM 补充
-        tables: List[str] = []
-        if current_task.get("tables"):
-            tables.extend(current_task["tables"])
-        for table in recent_tables:
-            if table.lower() in query_lower and table not in tables:
-                tables.append(table)
-        # 尝试匹配形如 `table_name` 的反引号标识符
-        candidates = re.findall(r"`([a-zA-Z_][a-zA-Z0-9_]*)`", query_lower)
-        for candidate in candidates:
-            if candidate not in tables:
-                tables.append(candidate)
-        # 匹配「users 表」「users表」等自然语言模式
-        for match in re.finditer(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*表", query_lower):
-            candidate = match.group(1)
-            if candidate not in tables:
-                tables.append(candidate)
-        return tables[:5]
+        # 对已选择数据库的问询，优先使用本轮显式表名并保留真实标识符大小写。
+        named = re.findall(r"`([a-zA-Z_][a-zA-Z0-9_]*)`", query)
+        named.extend(re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_.]*)\s*表", query))
+        if prefer_explicit and named:
+            return list(dict.fromkeys(named))[:5]
+        inherited = list(current_task.get("tables") or [])
+        inherited.extend(table for table in recent_tables if table.lower() in query.lower())
+        return list(dict.fromkeys([*inherited, *named]))[:5]
 
     # ==================== LLM 路由 ====================
 

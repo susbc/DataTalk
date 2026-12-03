@@ -1,0 +1,33 @@
+UTC 2026-12-02T07:24:36Z
+============================= test session starts ==============================
+platform darwin -- Python 3.12.16, pytest-7.4.3, pluggy-1.6.0 -- ./.tmp/e3-candidate-venv/bin/python
+cachedir: .pytest_cache
+rootdir: .
+configfile: pyproject.toml
+plugins: asyncio-0.21.1, platformdirs-4.14.7, langsmith-0.3.45, anyio-4.13.0
+asyncio: mode=Mode.STRICT
+collecting ... collected 4 items
+
+tests/e4_1/test_e4_1_2_snapshot_store_diff.py::test_concurrent_capture_old_starts_first_finishes_last_new_stays_active PASSED
+tests/e4_1/test_e4_1_2_snapshot_store_diff.py::test_generation_order_dominates_wall_clock_when_old_capture_has_later_timestamp PASSED
+tests/e4_1/test_e4_1_2_snapshot_store_diff.py::test_stale_projecting_snapshot_cannot_win_active_generation_cas PASSED
+tests/e4_1/test_e4_1_6_real_neo4j.py::test_real_neo4j_generation_projector_race_and_stale_write_rejected 2026-12-02 15:24:37.303 | INFO     | core.knowledge.neo4j_client:connect:89 - 成功连接到 Neo4j: bolt://localhost:7687
+2026-12-02 15:24:37.305 | INFO     | core.graph_builder.loader.neo4j_writer:__init__:18 - Neo4j 图谱装载器初始化完成
+2026-12-02 15:24:37.306 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_databases:91 - 装载 1 个数据库节点
+2026-12-02 15:24:37.306 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_tables:161 - 装载 2 个表节点
+2026-12-02 15:24:37.306 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_columns:223 - 装载 4 个字段节点
+2026-12-02 15:24:37.306 | INFO     | core.graph_builder.loader.neo4j_writer:build:51 - 图谱构建完成：{'databases': 1, 'concepts': 0, 'tables': 2, 'columns': 4, 'relationships': 0}
+2026-12-02 15:24:37.306 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_databases:91 - 装载 1 个数据库节点
+2026-12-02 15:24:37.306 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_tables:161 - 装载 2 个表节点
+2026-12-02 15:24:37.306 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_columns:223 - 装载 3 个字段节点
+2026-12-02 15:24:37.306 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_relationships:280 - 装载 1 个关系边
+2026-12-02 15:24:37.306 | INFO     | core.graph_builder.loader.neo4j_writer:build:51 - 图谱构建完成：{'databases': 1, 'concepts': 0, 'tables': 2, 'columns': 3, 'relationships': 1}
+2026-12-02 15:24:37.348 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_databases:91 - 装载 1 个数据库节点
+2026-12-02 15:24:37.348 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_tables:161 - 装载 2 个表节点
+2026-12-02 15:24:37.348 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_columns:223 - 装载 3 个字段节点
+2026-12-02 15:24:37.348 | INFO     | core.graph_builder.loader.neo4j_writer:batch_upsert_relationships:280 - 装载 1 个关系边
+2026-12-02 15:24:37.348 | INFO     | core.graph_builder.loader.neo4j_writer:build:51 - 图谱构建完成：{'databases': 1, 'concepts': 0, 'tables': 2, 'columns': 3, 'relationships': 1}
+PASSED2026-12-02 15:24:37.370 | INFO     | core.knowledge.neo4j_client:close:115 - Neo4j 连接池已关闭
+
+
+============================== 4 passed in 0.45s ===============================

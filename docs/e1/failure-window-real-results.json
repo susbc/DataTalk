@@ -1,0 +1,1016 @@
+{
+  "suite": "DataTalk E1 真实进程故障窗口验证",
+  "generated_at": "2026-12-02T01:45:35.983516+00:00",
+  "database": "真实 PostgreSQL；应用与 Checkpoint 使用独立非超级用户、NOBYPASSRLS 运行角色",
+  "checkpoint": "真实 langgraph-checkpoint-postgres；恢复均发生在全新 Python 进程",
+  "kill_verification": "所有故障子进程由 SIGKILL 终止，观察退出码 -9，并核对强杀点标记",
+  "fw03_boundary": "FW-03 仅验证通用 HTTP 外部副作用的提交后断连与结果核对；真实 A2A 故障注入属于 E3，不在本报告验收范围",
+  "schema": "e1_fault_86cbba6d9f",
+  "external_schema": "e1_fault_external_86cbba6d9f",
+  "log_root": "logs/e1/fault-86cbba6d9f",
+  "passed": true,
+  "results": [
+    {
+      "window": "FW-01",
+      "passed": true,
+      "crash_point": "AFTER_EXTERNAL_BEFORE_BUSINESS",
+      "kill_mechanism": "SIGKILL",
+      "observed_returncode": -9,
+      "crashed_pid": 11354,
+      "recovery_pid": 11368,
+      "repeat_recovery_pid": null,
+      "thread_id": "thread-fw-01-2d36ee84e18d4b828a02031ad8a3bf06",
+      "run_id": "run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+      "task_id": "task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+      "idempotency_key": "idem-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+      "before": {
+        "task": {
+          "task_id": "task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "tenant_id": "tenant-fw-01",
+          "conversation_id": "conv-fw-01-160b442e9ed94a54a255828898634309",
+          "thread_id": "thread-fw-01-2d36ee84e18d4b828a02031ad8a3bf06",
+          "request_id": "run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "running",
+          "idempotency_key": "idem-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "input_payload": {
+            "business_key": "business-f60774310c4a46e8b8a4cf7e7d9ff89b"
+          },
+          "row_version": 1,
+          "deadline_at": "2026-12-02 09:48:32.656847+08:00",
+          "started_at": null,
+          "finished_at": null,
+          "created_at": "2026-12-02 09:45:32.656847+08:00",
+          "updated_at": "2026-12-02 09:45:32.656847+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "tenant_id": "tenant-fw-01",
+          "task_id": "task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "thread_id": "thread-fw-01-2d36ee84e18d4b828a02031ad8a3bf06",
+          "attempt_no": 1,
+          "status": "running",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": null,
+          "started_at": "2026-12-02 09:45:32.656847+08:00",
+          "finished_at": null,
+          "created_at": "2026-12-02 09:45:32.656847+08:00",
+          "updated_at": "2026-12-02 09:45:32.656847+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-01",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "task_id": "task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "request_payload_sha256": "f7f88cadcd21c86df95be07e3319d77c4a21624a4d7fb4cdf1e7bd8bbdac6207",
+          "state": "reserved",
+          "external_operation_id": null,
+          "response_artifact_id": null,
+          "result_sha256": null,
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:32.656847+08:00",
+          "created_at": "2026-12-02 09:45:32.656847+08:00",
+          "updated_at": "2026-12-02 09:45:32.656847+08:00"
+        },
+        "approval": null,
+        "artifact": null,
+        "artifact_count": 0,
+        "checkpoint_id": "1f1edf20-fb65-6994-8001-c4d052223db2",
+        "external": {
+          "operations": [
+            {
+              "operation": "generic_external_side_effect",
+              "idempotency_key": "idem-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+              "external_operation_id": "external-92f040b0c612476e9228dcd27fab675a",
+              "request_payload_sha256": "f7f88cadcd21c86df95be07e3319d77c4a21624a4d7fb4cdf1e7bd8bbdac6207",
+              "result": {
+                "echo": {
+                  "business_key": "business-f60774310c4a46e8b8a4cf7e7d9ff89b"
+                },
+                "service": "e1-http-idempotent-service"
+              },
+              "attempt_count": 1,
+              "created_at": "2026-12-02 09:45:32.682230+08:00"
+            }
+          ],
+          "attempts": [
+            {
+              "outcome": "attempt",
+              "n": 1
+            }
+          ]
+        }
+      },
+      "after": {
+        "task": {
+          "task_id": "task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "tenant_id": "tenant-fw-01",
+          "conversation_id": "conv-fw-01-160b442e9ed94a54a255828898634309",
+          "thread_id": "thread-fw-01-2d36ee84e18d4b828a02031ad8a3bf06",
+          "request_id": "run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "completed",
+          "idempotency_key": "idem-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "input_payload": {
+            "business_key": "business-f60774310c4a46e8b8a4cf7e7d9ff89b"
+          },
+          "row_version": 2,
+          "deadline_at": "2026-12-02 09:48:32.656847+08:00",
+          "started_at": null,
+          "finished_at": "2026-12-02 09:45:32.951357+08:00",
+          "created_at": "2026-12-02 09:45:32.656847+08:00",
+          "updated_at": "2026-12-02 09:45:32.951357+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "tenant_id": "tenant-fw-01",
+          "task_id": "task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "thread_id": "thread-fw-01-2d36ee84e18d4b828a02031ad8a3bf06",
+          "attempt_no": 1,
+          "status": "completed",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": "1f1edf20-fe27-69d4-8003-4e2278ab1ea8",
+          "started_at": "2026-12-02 09:45:32.656847+08:00",
+          "finished_at": "2026-12-02 09:45:32.951357+08:00",
+          "created_at": "2026-12-02 09:45:32.656847+08:00",
+          "updated_at": "2026-12-02 09:45:32.962460+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-01",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "task_id": "task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "request_payload_sha256": "f7f88cadcd21c86df95be07e3319d77c4a21624a4d7fb4cdf1e7bd8bbdac6207",
+          "state": "succeeded",
+          "external_operation_id": "external-92f040b0c612476e9228dcd27fab675a",
+          "response_artifact_id": "artifact-task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "result_sha256": "4994b8fd80cb489b566c406d140be936d5b61236ac5eb3cd3362bc4a65f55145",
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:32.656847+08:00",
+          "created_at": "2026-12-02 09:45:32.656847+08:00",
+          "updated_at": "2026-12-02 09:45:32.951357+08:00"
+        },
+        "approval": null,
+        "artifact": {
+          "artifact_id": "artifact-task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "tenant_id": "tenant-fw-01",
+          "task_id": "task-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "run_id": "run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+          "artifact_type": "external_operation_result",
+          "uri": "datatalk://tenant/tenant-fw-01/tasks/task-run-fw-01-39495885eeb944c4a796786d9aae6ec8/result",
+          "sha256": "4994b8fd80cb489b566c406d140be936d5b61236ac5eb3cd3362bc4a65f55145",
+          "size_bytes": 108,
+          "content_type": "application/json",
+          "schema_version": "e1.v1",
+          "metadata": {
+            "external_operation_id": "external-92f040b0c612476e9228dcd27fab675a"
+          },
+          "created_at": "2026-12-02 09:45:32.951357+08:00",
+          "expires_at": null
+        },
+        "artifact_count": 1,
+        "checkpoint_id": "1f1edf20-fe27-69d4-8003-4e2278ab1ea8",
+        "external": {
+          "operations": [
+            {
+              "operation": "generic_external_side_effect",
+              "idempotency_key": "idem-run-fw-01-39495885eeb944c4a796786d9aae6ec8",
+              "external_operation_id": "external-92f040b0c612476e9228dcd27fab675a",
+              "request_payload_sha256": "f7f88cadcd21c86df95be07e3319d77c4a21624a4d7fb4cdf1e7bd8bbdac6207",
+              "result": {
+                "echo": {
+                  "business_key": "business-f60774310c4a46e8b8a4cf7e7d9ff89b"
+                },
+                "service": "e1-http-idempotent-service"
+              },
+              "attempt_count": 1,
+              "created_at": "2026-12-02 09:45:32.682230+08:00"
+            }
+          ],
+          "attempts": [
+            {
+              "outcome": "attempt",
+              "n": 1
+            }
+          ]
+        }
+      },
+      "recovery_action": "recover",
+      "worker_logs": [
+        "logs/e1/fault-86cbba6d9f/FW-01/01-crash.log",
+        "logs/e1/fault-86cbba6d9f/FW-01/03-recover-new-process.log"
+      ],
+      "scope_note": null
+    },
+    {
+      "window": "FW-02",
+      "passed": true,
+      "crash_point": "AFTER_BUSINESS_BEFORE_CHECKPOINT",
+      "kill_mechanism": "SIGKILL",
+      "observed_returncode": -9,
+      "crashed_pid": 11379,
+      "recovery_pid": 11391,
+      "repeat_recovery_pid": null,
+      "thread_id": "thread-fw-02-d90921e317b847a8ae85fc0714d6dbe2",
+      "run_id": "run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+      "task_id": "task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+      "idempotency_key": "idem-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+      "before": {
+        "task": {
+          "task_id": "task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "tenant_id": "tenant-fw-02",
+          "conversation_id": "conv-fw-02-8e06bd7cceac4f7cade2857a25fb2a8f",
+          "thread_id": "thread-fw-02-d90921e317b847a8ae85fc0714d6dbe2",
+          "request_id": "run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "completed",
+          "idempotency_key": "idem-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "input_payload": {
+            "business_key": "business-b3db788f06bf41f196e4bde48f000ce3"
+          },
+          "row_version": 2,
+          "deadline_at": "2026-12-02 09:48:33.263994+08:00",
+          "started_at": null,
+          "finished_at": "2026-12-02 09:45:33.289994+08:00",
+          "created_at": "2026-12-02 09:45:33.263994+08:00",
+          "updated_at": "2026-12-02 09:45:33.289994+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "tenant_id": "tenant-fw-02",
+          "task_id": "task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "thread_id": "thread-fw-02-d90921e317b847a8ae85fc0714d6dbe2",
+          "attempt_no": 1,
+          "status": "completed",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": null,
+          "started_at": "2026-12-02 09:45:33.263994+08:00",
+          "finished_at": "2026-12-02 09:45:33.289994+08:00",
+          "created_at": "2026-12-02 09:45:33.263994+08:00",
+          "updated_at": "2026-12-02 09:45:33.289994+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-02",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "task_id": "task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "request_payload_sha256": "f6ea853121c15b6521a903b8b5bf2f0a937ab528c8e4ec5e1f60417e8140747e",
+          "state": "succeeded",
+          "external_operation_id": "external-19200007d17344ba92330c5b569dcce3",
+          "response_artifact_id": "artifact-task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "result_sha256": "7e2e8e91466268037b67186f2bbf61e833b7ad7393c98f092a4857c902ae2159",
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:33.263994+08:00",
+          "created_at": "2026-12-02 09:45:33.263994+08:00",
+          "updated_at": "2026-12-02 09:45:33.289994+08:00"
+        },
+        "approval": null,
+        "artifact": {
+          "artifact_id": "artifact-task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "tenant_id": "tenant-fw-02",
+          "task_id": "task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "run_id": "run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "artifact_type": "external_operation_result",
+          "uri": "datatalk://tenant/tenant-fw-02/tasks/task-run-fw-02-5bd48774786640c7a1abc0b4729d802f/result",
+          "sha256": "7e2e8e91466268037b67186f2bbf61e833b7ad7393c98f092a4857c902ae2159",
+          "size_bytes": 108,
+          "content_type": "application/json",
+          "schema_version": "e1.v1",
+          "metadata": {
+            "external_operation_id": "external-19200007d17344ba92330c5b569dcce3"
+          },
+          "created_at": "2026-12-02 09:45:33.289994+08:00",
+          "expires_at": null
+        },
+        "artifact_count": 1,
+        "checkpoint_id": "1f1edf21-012c-6738-8001-535d99ef8815",
+        "external": {
+          "operations": [
+            {
+              "operation": "generic_external_side_effect",
+              "idempotency_key": "idem-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+              "external_operation_id": "external-19200007d17344ba92330c5b569dcce3",
+              "request_payload_sha256": "f6ea853121c15b6521a903b8b5bf2f0a937ab528c8e4ec5e1f60417e8140747e",
+              "result": {
+                "echo": {
+                  "business_key": "business-b3db788f06bf41f196e4bde48f000ce3"
+                },
+                "service": "e1-http-idempotent-service"
+              },
+              "attempt_count": 1,
+              "created_at": "2026-12-02 09:45:33.287620+08:00"
+            }
+          ],
+          "attempts": [
+            {
+              "outcome": "attempt",
+              "n": 1
+            }
+          ]
+        }
+      },
+      "after": {
+        "task": {
+          "task_id": "task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "tenant_id": "tenant-fw-02",
+          "conversation_id": "conv-fw-02-8e06bd7cceac4f7cade2857a25fb2a8f",
+          "thread_id": "thread-fw-02-d90921e317b847a8ae85fc0714d6dbe2",
+          "request_id": "run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "completed",
+          "idempotency_key": "idem-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "input_payload": {
+            "business_key": "business-b3db788f06bf41f196e4bde48f000ce3"
+          },
+          "row_version": 3,
+          "deadline_at": "2026-12-02 09:48:33.263994+08:00",
+          "started_at": null,
+          "finished_at": "2026-12-02 09:45:33.289994+08:00",
+          "created_at": "2026-12-02 09:45:33.263994+08:00",
+          "updated_at": "2026-12-02 09:45:33.557467+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "tenant_id": "tenant-fw-02",
+          "task_id": "task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "thread_id": "thread-fw-02-d90921e317b847a8ae85fc0714d6dbe2",
+          "attempt_no": 1,
+          "status": "completed",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": "1f1edf21-03f0-612c-8003-8fbca7d30923",
+          "started_at": "2026-12-02 09:45:33.263994+08:00",
+          "finished_at": "2026-12-02 09:45:33.289994+08:00",
+          "created_at": "2026-12-02 09:45:33.263994+08:00",
+          "updated_at": "2026-12-02 09:45:33.567091+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-02",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "task_id": "task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "request_payload_sha256": "f6ea853121c15b6521a903b8b5bf2f0a937ab528c8e4ec5e1f60417e8140747e",
+          "state": "succeeded",
+          "external_operation_id": "external-19200007d17344ba92330c5b569dcce3",
+          "response_artifact_id": "artifact-task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "result_sha256": "7e2e8e91466268037b67186f2bbf61e833b7ad7393c98f092a4857c902ae2159",
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:33.263994+08:00",
+          "created_at": "2026-12-02 09:45:33.263994+08:00",
+          "updated_at": "2026-12-02 09:45:33.557467+08:00"
+        },
+        "approval": null,
+        "artifact": {
+          "artifact_id": "artifact-task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "tenant_id": "tenant-fw-02",
+          "task_id": "task-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "run_id": "run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+          "artifact_type": "external_operation_result",
+          "uri": "datatalk://tenant/tenant-fw-02/tasks/task-run-fw-02-5bd48774786640c7a1abc0b4729d802f/result",
+          "sha256": "7e2e8e91466268037b67186f2bbf61e833b7ad7393c98f092a4857c902ae2159",
+          "size_bytes": 108,
+          "content_type": "application/json",
+          "schema_version": "e1.v1",
+          "metadata": {
+            "external_operation_id": "external-19200007d17344ba92330c5b569dcce3"
+          },
+          "created_at": "2026-12-02 09:45:33.289994+08:00",
+          "expires_at": null
+        },
+        "artifact_count": 1,
+        "checkpoint_id": "1f1edf21-03f0-612c-8003-8fbca7d30923",
+        "external": {
+          "operations": [
+            {
+              "operation": "generic_external_side_effect",
+              "idempotency_key": "idem-run-fw-02-5bd48774786640c7a1abc0b4729d802f",
+              "external_operation_id": "external-19200007d17344ba92330c5b569dcce3",
+              "request_payload_sha256": "f6ea853121c15b6521a903b8b5bf2f0a937ab528c8e4ec5e1f60417e8140747e",
+              "result": {
+                "echo": {
+                  "business_key": "business-b3db788f06bf41f196e4bde48f000ce3"
+                },
+                "service": "e1-http-idempotent-service"
+              },
+              "attempt_count": 1,
+              "created_at": "2026-12-02 09:45:33.287620+08:00"
+            }
+          ],
+          "attempts": [
+            {
+              "outcome": "attempt",
+              "n": 1
+            }
+          ]
+        }
+      },
+      "recovery_action": "recover",
+      "worker_logs": [
+        "logs/e1/fault-86cbba6d9f/FW-02/01-crash.log",
+        "logs/e1/fault-86cbba6d9f/FW-02/03-recover-new-process.log"
+      ],
+      "scope_note": null
+    },
+    {
+      "window": "FW-03",
+      "passed": true,
+      "crash_point": "AFTER_UNKNOWN_BEFORE_CHECKPOINT",
+      "kill_mechanism": "SIGKILL",
+      "observed_returncode": -9,
+      "crashed_pid": 11402,
+      "recovery_pid": 11413,
+      "repeat_recovery_pid": null,
+      "thread_id": "thread-fw-03-1e49755f46be47fdb730b608f0376454",
+      "run_id": "run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+      "task_id": "task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+      "idempotency_key": "idem-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+      "before": {
+        "task": {
+          "task_id": "task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "tenant_id": "tenant-fw-03",
+          "conversation_id": "conv-fw-03-eee1d60b95c4460a8cecf881d5062369",
+          "thread_id": "thread-fw-03-1e49755f46be47fdb730b608f0376454",
+          "request_id": "run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "unknown",
+          "idempotency_key": "idem-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "input_payload": {
+            "business_key": "business-21f750c9bd90472c8d8747ba448b91cc",
+            "test_behavior": "disconnect"
+          },
+          "row_version": 2,
+          "deadline_at": "2026-12-02 09:48:33.864082+08:00",
+          "started_at": null,
+          "finished_at": "2026-12-02 09:45:33.894742+08:00",
+          "created_at": "2026-12-02 09:45:33.864082+08:00",
+          "updated_at": "2026-12-02 09:45:33.894742+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "tenant_id": "tenant-fw-03",
+          "task_id": "task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "thread_id": "thread-fw-03-1e49755f46be47fdb730b608f0376454",
+          "attempt_no": 1,
+          "status": "unknown",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": null,
+          "started_at": "2026-12-02 09:45:33.864082+08:00",
+          "finished_at": "2026-12-02 09:45:33.894742+08:00",
+          "created_at": "2026-12-02 09:45:33.864082+08:00",
+          "updated_at": "2026-12-02 09:45:33.894742+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-03",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "task_id": "task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "request_payload_sha256": "a2116b08541d3d661e181d220c04f31f4149d0ab997270417994da35334a5440",
+          "state": "unknown",
+          "external_operation_id": null,
+          "response_artifact_id": null,
+          "result_sha256": null,
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:33.864082+08:00",
+          "created_at": "2026-12-02 09:45:33.864082+08:00",
+          "updated_at": "2026-12-02 09:45:33.894742+08:00"
+        },
+        "approval": null,
+        "artifact": null,
+        "artifact_count": 0,
+        "checkpoint_id": "1f1edf21-06e5-608a-8001-fa8c4a9d7df3",
+        "external": {
+          "operations": [
+            {
+              "operation": "generic_external_side_effect",
+              "idempotency_key": "idem-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+              "external_operation_id": "external-3047e14b527e4146a13e2c35466ef6bf",
+              "request_payload_sha256": "a2116b08541d3d661e181d220c04f31f4149d0ab997270417994da35334a5440",
+              "result": {
+                "echo": {
+                  "business_key": "business-21f750c9bd90472c8d8747ba448b91cc"
+                },
+                "service": "e1-http-idempotent-service"
+              },
+              "attempt_count": 1,
+              "created_at": "2026-12-02 09:45:33.891328+08:00"
+            }
+          ],
+          "attempts": [
+            {
+              "outcome": "attempt",
+              "n": 1
+            }
+          ]
+        }
+      },
+      "after": {
+        "task": {
+          "task_id": "task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "tenant_id": "tenant-fw-03",
+          "conversation_id": "conv-fw-03-eee1d60b95c4460a8cecf881d5062369",
+          "thread_id": "thread-fw-03-1e49755f46be47fdb730b608f0376454",
+          "request_id": "run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "completed",
+          "idempotency_key": "idem-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "input_payload": {
+            "business_key": "business-21f750c9bd90472c8d8747ba448b91cc",
+            "test_behavior": "disconnect"
+          },
+          "row_version": 3,
+          "deadline_at": "2026-12-02 09:48:33.864082+08:00",
+          "started_at": null,
+          "finished_at": "2026-12-02 09:45:33.894742+08:00",
+          "created_at": "2026-12-02 09:45:33.864082+08:00",
+          "updated_at": "2026-12-02 09:45:34.165247+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "tenant_id": "tenant-fw-03",
+          "task_id": "task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "thread_id": "thread-fw-03-1e49755f46be47fdb730b608f0376454",
+          "attempt_no": 1,
+          "status": "completed",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": "1f1edf21-09be-6e0a-8003-e072cb178e98",
+          "started_at": "2026-12-02 09:45:33.864082+08:00",
+          "finished_at": "2026-12-02 09:45:33.894742+08:00",
+          "created_at": "2026-12-02 09:45:33.864082+08:00",
+          "updated_at": "2026-12-02 09:45:34.178361+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-03",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "task_id": "task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "request_payload_sha256": "a2116b08541d3d661e181d220c04f31f4149d0ab997270417994da35334a5440",
+          "state": "succeeded",
+          "external_operation_id": "external-3047e14b527e4146a13e2c35466ef6bf",
+          "response_artifact_id": "artifact-task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "result_sha256": "8591afb3873139ff6e63a606d003968a0794b6d2613d09cd622b820dd501fd58",
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:33.864082+08:00",
+          "created_at": "2026-12-02 09:45:33.864082+08:00",
+          "updated_at": "2026-12-02 09:45:34.165247+08:00"
+        },
+        "approval": null,
+        "artifact": {
+          "artifact_id": "artifact-task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "tenant_id": "tenant-fw-03",
+          "task_id": "task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "run_id": "run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+          "artifact_type": "external_operation_result",
+          "uri": "datatalk://tenant/tenant-fw-03/tasks/task-run-fw-03-11c1e9d40425423ba014c2e1212d77a8/result",
+          "sha256": "8591afb3873139ff6e63a606d003968a0794b6d2613d09cd622b820dd501fd58",
+          "size_bytes": 108,
+          "content_type": "application/json",
+          "schema_version": "e1.v1",
+          "metadata": {
+            "external_operation_id": "external-3047e14b527e4146a13e2c35466ef6bf"
+          },
+          "created_at": "2026-12-02 09:45:34.165247+08:00",
+          "expires_at": null
+        },
+        "artifact_count": 1,
+        "checkpoint_id": "1f1edf21-09be-6e0a-8003-e072cb178e98",
+        "external": {
+          "operations": [
+            {
+              "operation": "generic_external_side_effect",
+              "idempotency_key": "idem-run-fw-03-11c1e9d40425423ba014c2e1212d77a8",
+              "external_operation_id": "external-3047e14b527e4146a13e2c35466ef6bf",
+              "request_payload_sha256": "a2116b08541d3d661e181d220c04f31f4149d0ab997270417994da35334a5440",
+              "result": {
+                "echo": {
+                  "business_key": "business-21f750c9bd90472c8d8747ba448b91cc"
+                },
+                "service": "e1-http-idempotent-service"
+              },
+              "attempt_count": 1,
+              "created_at": "2026-12-02 09:45:33.891328+08:00"
+            }
+          ],
+          "attempts": [
+            {
+              "outcome": "attempt",
+              "n": 1
+            }
+          ]
+        }
+      },
+      "recovery_action": "recover",
+      "worker_logs": [
+        "logs/e1/fault-86cbba6d9f/FW-03/01-crash.log",
+        "logs/e1/fault-86cbba6d9f/FW-03/03-recover-new-process.log"
+      ],
+      "scope_note": "通用 HTTP 外部副作用恢复验证，不是 A2A 验收"
+    },
+    {
+      "window": "FW-04",
+      "passed": true,
+      "crash_point": "AFTER_APPROVAL_BEFORE_RESUME",
+      "kill_mechanism": "SIGKILL",
+      "observed_returncode": -9,
+      "crashed_pid": 11435,
+      "recovery_pid": 11438,
+      "repeat_recovery_pid": null,
+      "thread_id": "thread-fw-04-3c7b4d378c86475499c953740f566ae7",
+      "run_id": "run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+      "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+      "idempotency_key": "idem-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+      "before": {
+        "task": {
+          "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "tenant_id": "tenant-fw-04",
+          "conversation_id": "conv-fw-04-96afb42719f949baa1fa8b4f928cbbfd",
+          "thread_id": "thread-fw-04-3c7b4d378c86475499c953740f566ae7",
+          "request_id": "run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "running",
+          "idempotency_key": "idem-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "input_payload": {
+            "business_key": "business-fc68b343d15b4d108f4ded5678e7b81a"
+          },
+          "row_version": 1,
+          "deadline_at": "2026-12-02 09:48:34.476631+08:00",
+          "started_at": null,
+          "finished_at": null,
+          "created_at": "2026-12-02 09:45:34.476631+08:00",
+          "updated_at": "2026-12-02 09:45:34.476631+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "tenant_id": "tenant-fw-04",
+          "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "thread_id": "thread-fw-04-3c7b4d378c86475499c953740f566ae7",
+          "attempt_no": 1,
+          "status": "running",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": "1f1edf21-0ca6-6262-8000-1977b44ddaac",
+          "started_at": "2026-12-02 09:45:34.476631+08:00",
+          "finished_at": null,
+          "created_at": "2026-12-02 09:45:34.476631+08:00",
+          "updated_at": "2026-12-02 09:45:34.492881+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-04",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "request_payload_sha256": "b8aa20214cf75cb0abd466f668b3cb813cd02d7f00d7e2f7966613326f1bf4d8",
+          "state": "reserved",
+          "external_operation_id": null,
+          "response_artifact_id": null,
+          "result_sha256": null,
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:34.476631+08:00",
+          "created_at": "2026-12-02 09:45:34.476631+08:00",
+          "updated_at": "2026-12-02 09:45:34.476631+08:00"
+        },
+        "approval": {
+          "approval_id": "approval-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "tenant_id": "tenant-fw-04",
+          "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "run_id": "run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "action_type": "external_side_effect",
+          "status": "approved",
+          "requested_by": "e1-fault-test",
+          "decided_by": "real-approver",
+          "request_payload_sha256": "b8aa20214cf75cb0abd466f668b3cb813cd02d7f00d7e2f7966613326f1bf4d8",
+          "decision_reason": null,
+          "requested_at": "2026-12-02 09:45:34.484595+08:00",
+          "expires_at": "2026-12-02 10:45:34.484595+08:00",
+          "decided_at": "2026-12-02 09:45:34.530786+08:00",
+          "consumed_at": null,
+          "consumed_run_id": null
+        },
+        "artifact": null,
+        "artifact_count": 0,
+        "checkpoint_id": "1f1edf21-0ca6-6262-8000-1977b44ddaac",
+        "external": {
+          "operations": [],
+          "attempts": []
+        }
+      },
+      "after": {
+        "task": {
+          "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "tenant_id": "tenant-fw-04",
+          "conversation_id": "conv-fw-04-96afb42719f949baa1fa8b4f928cbbfd",
+          "thread_id": "thread-fw-04-3c7b4d378c86475499c953740f566ae7",
+          "request_id": "run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "completed",
+          "idempotency_key": "idem-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "input_payload": {
+            "business_key": "business-fc68b343d15b4d108f4ded5678e7b81a"
+          },
+          "row_version": 2,
+          "deadline_at": "2026-12-02 09:48:34.476631+08:00",
+          "started_at": null,
+          "finished_at": "2026-12-02 09:45:35.037548+08:00",
+          "created_at": "2026-12-02 09:45:34.476631+08:00",
+          "updated_at": "2026-12-02 09:45:35.037548+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "tenant_id": "tenant-fw-04",
+          "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "thread_id": "thread-fw-04-3c7b4d378c86475499c953740f566ae7",
+          "attempt_no": 1,
+          "status": "completed",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": "1f1edf21-1208-6426-8003-8c4187932e6a",
+          "started_at": "2026-12-02 09:45:34.476631+08:00",
+          "finished_at": "2026-12-02 09:45:35.037548+08:00",
+          "created_at": "2026-12-02 09:45:34.476631+08:00",
+          "updated_at": "2026-12-02 09:45:35.046234+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-04",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "request_payload_sha256": "b8aa20214cf75cb0abd466f668b3cb813cd02d7f00d7e2f7966613326f1bf4d8",
+          "state": "succeeded",
+          "external_operation_id": "external-417398925c134d3cba186dea7a5cb180",
+          "response_artifact_id": "artifact-task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "result_sha256": "b68898a51987e982adb672ad952132c04e75b2c9f40b8908ad84df89e9a720b3",
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:34.476631+08:00",
+          "created_at": "2026-12-02 09:45:34.476631+08:00",
+          "updated_at": "2026-12-02 09:45:35.037548+08:00"
+        },
+        "approval": {
+          "approval_id": "approval-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "tenant_id": "tenant-fw-04",
+          "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "run_id": "run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "action_type": "external_side_effect",
+          "status": "approved",
+          "requested_by": "e1-fault-test",
+          "decided_by": "real-approver",
+          "request_payload_sha256": "b8aa20214cf75cb0abd466f668b3cb813cd02d7f00d7e2f7966613326f1bf4d8",
+          "decision_reason": null,
+          "requested_at": "2026-12-02 09:45:34.484595+08:00",
+          "expires_at": "2026-12-02 10:45:34.484595+08:00",
+          "decided_at": "2026-12-02 09:45:34.530786+08:00",
+          "consumed_at": "2026-12-02 09:45:35.016792+08:00",
+          "consumed_run_id": "run-fw-04-19414d80e2cf472299126dcebfee4a3d"
+        },
+        "artifact": {
+          "artifact_id": "artifact-task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "tenant_id": "tenant-fw-04",
+          "task_id": "task-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "run_id": "run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+          "artifact_type": "external_operation_result",
+          "uri": "datatalk://tenant/tenant-fw-04/tasks/task-run-fw-04-19414d80e2cf472299126dcebfee4a3d/result",
+          "sha256": "b68898a51987e982adb672ad952132c04e75b2c9f40b8908ad84df89e9a720b3",
+          "size_bytes": 108,
+          "content_type": "application/json",
+          "schema_version": "e1.v1",
+          "metadata": {
+            "external_operation_id": "external-417398925c134d3cba186dea7a5cb180"
+          },
+          "created_at": "2026-12-02 09:45:35.037548+08:00",
+          "expires_at": null
+        },
+        "artifact_count": 1,
+        "checkpoint_id": "1f1edf21-1208-6426-8003-8c4187932e6a",
+        "external": {
+          "operations": [
+            {
+              "operation": "generic_external_side_effect",
+              "idempotency_key": "idem-run-fw-04-19414d80e2cf472299126dcebfee4a3d",
+              "external_operation_id": "external-417398925c134d3cba186dea7a5cb180",
+              "request_payload_sha256": "b8aa20214cf75cb0abd466f668b3cb813cd02d7f00d7e2f7966613326f1bf4d8",
+              "result": {
+                "echo": {
+                  "business_key": "business-fc68b343d15b4d108f4ded5678e7b81a"
+                },
+                "service": "e1-http-idempotent-service"
+              },
+              "attempt_count": 1,
+              "created_at": "2026-12-02 09:45:35.035009+08:00"
+            }
+          ],
+          "attempts": [
+            {
+              "outcome": "attempt",
+              "n": 1
+            }
+          ]
+        }
+      },
+      "recovery_action": "resume",
+      "worker_logs": [
+        "logs/e1/fault-86cbba6d9f/FW-04/01-start.log",
+        "logs/e1/fault-86cbba6d9f/FW-04/02-crash-before-resume.log",
+        "logs/e1/fault-86cbba6d9f/FW-04/03-recover-new-process.log"
+      ],
+      "scope_note": null
+    },
+    {
+      "window": "FW-05",
+      "passed": true,
+      "crash_point": "AFTER_EXTERNAL_BEFORE_BUSINESS",
+      "kill_mechanism": "SIGKILL",
+      "observed_returncode": -9,
+      "crashed_pid": 11451,
+      "recovery_pid": 11464,
+      "repeat_recovery_pid": 11475,
+      "thread_id": "thread-fw-05-da2c0da95f8d415bb67cf5fb37d852d6",
+      "run_id": "run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+      "task_id": "task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+      "idempotency_key": "idem-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+      "before": {
+        "task": {
+          "task_id": "task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "tenant_id": "tenant-fw-05",
+          "conversation_id": "conv-fw-05-0184c259b78546c5abcb0c28447986cb",
+          "thread_id": "thread-fw-05-da2c0da95f8d415bb67cf5fb37d852d6",
+          "request_id": "run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "running",
+          "idempotency_key": "idem-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "input_payload": {
+            "business_key": "business-0e228157aa51438591f83d14e65de8d0"
+          },
+          "row_version": 1,
+          "deadline_at": "2026-12-02 09:48:35.342734+08:00",
+          "started_at": null,
+          "finished_at": null,
+          "created_at": "2026-12-02 09:45:35.342734+08:00",
+          "updated_at": "2026-12-02 09:45:35.342734+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "tenant_id": "tenant-fw-05",
+          "task_id": "task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "thread_id": "thread-fw-05-da2c0da95f8d415bb67cf5fb37d852d6",
+          "attempt_no": 1,
+          "status": "running",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": null,
+          "started_at": "2026-12-02 09:45:35.342734+08:00",
+          "finished_at": null,
+          "created_at": "2026-12-02 09:45:35.342734+08:00",
+          "updated_at": "2026-12-02 09:45:35.342734+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-05",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "task_id": "task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "request_payload_sha256": "2b5dd73fdb9eb30346a8238b2aa7660e6ae557a9afd4c0eceb13e17f9c27e92d",
+          "state": "reserved",
+          "external_operation_id": null,
+          "response_artifact_id": null,
+          "result_sha256": null,
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:35.342734+08:00",
+          "created_at": "2026-12-02 09:45:35.342734+08:00",
+          "updated_at": "2026-12-02 09:45:35.342734+08:00"
+        },
+        "approval": null,
+        "artifact": null,
+        "artifact_count": 0,
+        "checkpoint_id": "1f1edf21-14fc-65b0-8001-dab4d1ebc1db",
+        "external": {
+          "operations": [
+            {
+              "operation": "generic_external_side_effect",
+              "idempotency_key": "idem-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+              "external_operation_id": "external-bd0c1229b346496d9bd6d0ab98253d60",
+              "request_payload_sha256": "2b5dd73fdb9eb30346a8238b2aa7660e6ae557a9afd4c0eceb13e17f9c27e92d",
+              "result": {
+                "echo": {
+                  "business_key": "business-0e228157aa51438591f83d14e65de8d0"
+                },
+                "service": "e1-http-idempotent-service"
+              },
+              "attempt_count": 1,
+              "created_at": "2026-12-02 09:45:35.365832+08:00"
+            }
+          ],
+          "attempts": [
+            {
+              "outcome": "attempt",
+              "n": 1
+            }
+          ]
+        }
+      },
+      "after": {
+        "task": {
+          "task_id": "task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "tenant_id": "tenant-fw-05",
+          "conversation_id": "conv-fw-05-0184c259b78546c5abcb0c28447986cb",
+          "thread_id": "thread-fw-05-da2c0da95f8d415bb67cf5fb37d852d6",
+          "request_id": "run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "task_type": "sql_generate",
+          "intent": "sql_generate",
+          "status": "completed",
+          "idempotency_key": "idem-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "input_payload": {
+            "business_key": "business-0e228157aa51438591f83d14e65de8d0"
+          },
+          "row_version": 2,
+          "deadline_at": "2026-12-02 09:48:35.342734+08:00",
+          "started_at": null,
+          "finished_at": "2026-12-02 09:45:35.631084+08:00",
+          "created_at": "2026-12-02 09:45:35.342734+08:00",
+          "updated_at": "2026-12-02 09:45:35.631084+08:00"
+        },
+        "run": {
+          "run_id": "run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "tenant_id": "tenant-fw-05",
+          "task_id": "task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "thread_id": "thread-fw-05-da2c0da95f8d415bb67cf5fb37d852d6",
+          "attempt_no": 1,
+          "status": "completed",
+          "checkpoint_namespace": "",
+          "latest_checkpoint_id": "1f1edf21-17b6-618e-8003-bf5e5acf92e8",
+          "started_at": "2026-12-02 09:45:35.342734+08:00",
+          "finished_at": "2026-12-02 09:45:35.631084+08:00",
+          "created_at": "2026-12-02 09:45:35.342734+08:00",
+          "updated_at": "2026-12-02 09:45:35.933673+08:00"
+        },
+        "idempotency": {
+          "tenant_id": "tenant-fw-05",
+          "operation": "generic_external_side_effect",
+          "idempotency_key": "idem-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "task_id": "task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "request_payload_sha256": "2b5dd73fdb9eb30346a8238b2aa7660e6ae557a9afd4c0eceb13e17f9c27e92d",
+          "state": "succeeded",
+          "external_operation_id": "external-bd0c1229b346496d9bd6d0ab98253d60",
+          "response_artifact_id": "artifact-task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "result_sha256": "9e7e31fe714623ed1613e611b3e88f5499e718ef2bbda18a1030ce181b885ebb",
+          "lease_expires_at": null,
+          "expires_at": "2027-01-01 09:45:35.342734+08:00",
+          "created_at": "2026-12-02 09:45:35.342734+08:00",
+          "updated_at": "2026-12-02 09:45:35.631084+08:00"
+        },
+        "approval": null,
+        "artifact": {
+          "artifact_id": "artifact-task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "tenant_id": "tenant-fw-05",
+          "task_id": "task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "run_id": "run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+          "artifact_type": "external_operation_result",
+          "uri": "datatalk://tenant/tenant-fw-05/tasks/task-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6/result",
+          "sha256": "9e7e31fe714623ed1613e611b3e88f5499e718ef2bbda18a1030ce181b885ebb",
+          "size_bytes": 108,
+          "content_type": "application/json",
+          "schema_version": "e1.v1",
+          "metadata": {
+            "external_operation_id": "external-bd0c1229b346496d9bd6d0ab98253d60"
+          },
+          "created_at": "2026-12-02 09:45:35.631084+08:00",
+          "expires_at": null
+        },
+        "artifact_count": 1,
+        "checkpoint_id": "1f1edf21-17b6-618e-8003-bf5e5acf92e8",
+        "external": {
+          "operations": [
+            {
+              "operation": "generic_external_side_effect",
+              "idempotency_key": "idem-run-fw-05-1231641c6dbf4a30b041ffeb0bf0d6e6",
+              "external_operation_id": "external-bd0c1229b346496d9bd6d0ab98253d60",
+              "request_payload_sha256": "2b5dd73fdb9eb30346a8238b2aa7660e6ae557a9afd4c0eceb13e17f9c27e92d",
+              "result": {
+                "echo": {
+                  "business_key": "business-0e228157aa51438591f83d14e65de8d0"
+                },
+                "service": "e1-http-idempotent-service"
+              },
+              "attempt_count": 1,
+              "created_at": "2026-12-02 09:45:35.365832+08:00"
+            }
+          ],
+          "attempts": [
+            {
+              "outcome": "attempt",
+              "n": 1
+            }
+          ]
+        }
+      },
+      "recovery_action": "recover",
+      "worker_logs": [
+        "logs/e1/fault-86cbba6d9f/FW-05/01-crash.log",
+        "logs/e1/fault-86cbba6d9f/FW-05/03-recover-new-process.log",
+        "logs/e1/fault-86cbba6d9f/FW-05/04-repeat-recover-new-process.log"
+      ],
+      "scope_note": null
+    }
+  ]
+}

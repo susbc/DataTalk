@@ -1,0 +1,68 @@
+{
+  "generated_at": "2026-12-02T07:26:31Z",
+  "data_class": "test",
+  "environment": "本机真实 Neo4j；非生产集群",
+  "schema": {
+    "databases": 1,
+    "tables": 20,
+    "columns": 160,
+    "relationships": 19
+  },
+  "operations": {
+    "legacy_loader_write_commit": {
+      "samples": 5,
+      "min_ms": 11.911,
+      "median_ms": 16.337,
+      "p95_ms": 33.506,
+      "p99_ms": 33.506,
+      "max_ms": 33.506
+    },
+    "snapshot_initial_project": {
+      "samples": 1,
+      "min_ms": 140.64,
+      "median_ms": 140.64,
+      "p95_ms": 140.64,
+      "p99_ms": 140.64,
+      "max_ms": 140.64
+    },
+    "snapshot_rebuild_exact_validate": {
+      "samples": 5,
+      "min_ms": 34.998,
+      "median_ms": 36.511,
+      "p95_ms": 37.941,
+      "p99_ms": 37.941,
+      "max_ms": 37.941
+    },
+    "snapshot_reconcile": {
+      "samples": 10,
+      "min_ms": 5.276,
+      "median_ms": 5.466,
+      "p95_ms": 14.739,
+      "p99_ms": 14.739,
+      "max_ms": 14.739
+    },
+    "join_duplicate_rejected": {
+      "samples": 10,
+      "min_ms": 0.307,
+      "median_ms": 0.396,
+      "p95_ms": 1.462,
+      "p99_ms": 1.462,
+      "max_ms": 1.462
+    },
+    "metrics_inc_observe_1000_batch": {
+      "samples": 1,
+      "min_ms": 2.851,
+      "median_ms": 2.851,
+      "p95_ms": 2.851,
+      "p99_ms": 2.851,
+      "max_ms": 2.851
+    }
+  },
+  "snapshot_vs_legacy_median_ratio": 2.235,
+  "metrics_batch_average_microseconds_per_inc_observe": 2.851,
+  "notes": [
+    "样本量较小，p95/p99 为最近秩估计，只用于当前环境回归比较。",
+    "快照路径包含版本标记、失效治理、事务内精确键集合/Hash 校验和提交后对账。",
+    "所有测试对象已按隔离 ID 清理；source_updated_at 未知保持 null。"
+  ]
+}

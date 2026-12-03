@@ -10,6 +10,8 @@ from typing import Any, Dict, Optional
 
 from loguru import logger
 
+from core.live_db import parse_live_target
+
 from .base import AgentContext
 from .orchestrator import Orchestrator, OrchestratorConfig
 from .registry import AgentRegistry
@@ -41,11 +43,49 @@ class DataTalkAgentService:
         session_id: Optional[str] = None,
         conversation_context: str = "",
         message_id: Optional[str] = None,
+        target_database_id: str | int | None = None,
+        target_dialect: str | None = None,
     ) -> AgentResponse:
         """处理一条用户消息：路由 → 调度 → 上下文更新。"""
         message_id = message_id or uuid.uuid4().hex
         context_snapshot = self._load_context(conversation_id)
-        recent_messages = self._load_recent_messages(conversation_id)
+        target_task_reset = {}
+        live_target = None
+        if target_database_id is not None:
+            live_target = parse_live_target(target_database_id)
+            if isinstance(target_database_id, str) and target_database_id.startswith("live:"):
+                manager = self.orchestrator.context.live_manager
+                if not live_target or not manager or not manager.is_legacy_target_configured(target_database_id):
+                    return AgentResponse.error_response(
+                        conversation_id=conversation_id, message_id=message_id,
+                        intent="clarify", agent="router",
+                        error="所选活体数据库不可用，请检查连接配置或重新选择数据库。",
+                    )
+                target_dialect = live_target[0]
+
+            task = context_snapshot.get("current_task") or {}
+            previous_database_id = task.get("database_connection_id")
+            if previous_database_id is None or str(previous_database_id) != str(target_database_id):
+                target_task_reset = {
+                    "intent": None, "agent": None, "sql": None, "requirement": None,
+                    "database_connection_id": target_database_id, "dialect": target_dialect,
+                    "database_name": None, "tables": [], "columns": [], "pending_parameters": {},
+                    "last_metadata_object": None, "last_execution_result": None, "last_route": None,
+                }
+                task = target_task_reset
+            context_snapshot = {
+                **context_snapshot,
+                "target_database_id": target_database_id,
+                "target_dialect": target_dialect,
+                "current_task": task,
+                "recent_tables": task.get("tables") or [],
+                "recent_columns": task.get("columns") or [],
+                "has_recent_sql": bool(task.get("sql")),
+            }
+        recent_messages = self._load_recent_messages(conversation_id, target_database_id=target_database_id)
+        if target_database_id is not None and (live_target or target_task_reset or not conversation_context):
+            # Unscoped memory may include SQL and factual summaries from the previous database.
+            conversation_context = recent_messages
 
         try:
             route = self.router.route(
@@ -75,6 +115,10 @@ class DataTalkAgentService:
         )
 
         # 持久化上下文（失败不影响主链路）
+        if target_task_reset:
+            response.context_update["task"] = {
+                **target_task_reset, **(response.context_update.get("task") or {}),
+            }
         self._save_context_safe(conversation_id, response)
 
         return response
@@ -88,13 +132,20 @@ class DataTalkAgentService:
             logger.warning(f"加载对话上下文失败：{exc}")
             return {}
 
-    def _load_recent_messages(self, conversation_id: str, limit: int = 10) -> str:
+    def _load_recent_messages(
+        self, conversation_id: str, limit: int = 10, *, target_database_id: str | int | None = None,
+    ) -> str:
         if self.conversation_store is None:
             return ""
         try:
             messages = self.conversation_store.get_messages(conversation_id, limit=limit)
             lines = []
             for msg in messages[-limit:]:
+                if target_database_id is not None:
+                    meta = msg.get("meta") or {}
+                    origin = meta.get("database_connection_id", meta.get("db_target"))
+                    if origin is None or str(origin) != str(target_database_id):
+                        continue
                 role = "用户" if msg.get("role") == "user" else "助手"
                 content = (msg.get("content") or "").strip()
                 sql = (msg.get("sql") or "").strip()

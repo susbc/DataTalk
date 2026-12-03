@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://datatalk.local/contracts/agent/v1/agent-response.schema.json",
+  "title": "DataTalk AgentResponse",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "request_id", "conversation_id", "message_id", "intent", "agent", "status", "content", "data", "artifacts", "suggestions", "context_update", "error", "diagnostics"],
+  "properties": {
+    "schema_version": {"const": "1.0.0"},
+    "request_id": {"$ref": "common.schema.json#/$defs/Id"},
+    "task_id": {"$ref": "common.schema.json#/$defs/Id"},
+    "run_id": {"$ref": "common.schema.json#/$defs/Id"},
+    "trace_id": {"$ref": "common.schema.json#/$defs/Id"},
+    "conversation_id": {"$ref": "common.schema.json#/$defs/Id"},
+    "message_id": {"$ref": "common.schema.json#/$defs/Id"},
+    "intent": {"type": "string", "maxLength": 64},
+    "agent": {"type": "string", "maxLength": 128},
+    "status": {"enum": ["running", "completed", "waiting_for_input", "failed", "canceled", "rejected", "unknown"]},
+    "content": {"type": "string", "maxLength": 65536},
+    "data": {"type": "object"},
+    "artifacts": {"type": "array", "maxItems": 64, "items": {"$ref": "common.schema.json#/$defs/Artifact"}},
+    "suggestions": {"type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 1024}},
+    "context_update": {"type": "object"},
+    "error": {
+      "oneOf": [
+        {"type": "null"},
+        {"$ref": "common.schema.json#/$defs/ErrorDetail"}
+      ]
+    },
+    "diagnostics": {"type": "object"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "failed"}}},
+      "then": {"required": ["error"], "properties": {"error": {"type": "object"}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "completed"}}},
+      "then": {"properties": {"error": {"type": "null"}}}
+    }
+  ]
+}

@@ -25,7 +25,8 @@ from ..history.proof import (
     GovernedHistorySave,
     HistoryProofIssuer,
 )
-from ..live_db import LIVE_DB_DIALECTS, LiveDbError, LiveDbManager, is_live_dialect
+from ..live_db import LIVE_DB_DIALECTS, LiveDbError, LiveDbManager, is_live_dialect, parse_live_target
+from ..observability.instrumentation import measure_sql
 from ..retrieval.bm25_tfidf import KnowledgeRetriever
 from ..utils.log_sanitizer import log_safe_exception, text_fingerprint
 from .dialect_detector import SQLDialectDetector
@@ -123,6 +124,11 @@ class SQLGenerator:
                                  target_dialect: Optional[str],
                                  target_database_id: Optional[Any]) -> Tuple[str, Optional[Any]]:
         """检测方言和目标数据库"""
+        if isinstance(target_database_id, str) and target_database_id.startswith("live:"):
+            target = parse_live_target(target_database_id)
+            if target is None or (target_dialect and target_dialect != target[0]):
+                raise LiveDbError("活体数据库身份与方言不匹配")
+            return target[0], target_database_id
         if target_dialect:
             return target_dialect, target_database_id
         if self.dialect_detector:
@@ -576,7 +582,10 @@ class SQLGenerator:
             for table in ctx['schema_info'].get('tables', [])
         }
         result['allowed_tables'] = sorted(name for name in tables if name)
-        database = getattr(self.db_client, 'database', None) if self.db_client else None
+        if parse_live_target(ctx.get('detected_database_id')):
+            database = ctx['schema_info'].get('schema')
+        else:
+            database = getattr(self.db_client, 'database', None) if self.db_client else None
         result['allowed_schemas'] = [database] if database else []
         result['target_database_id'] = ctx.get('detected_database_id')
 
@@ -641,7 +650,10 @@ class SQLGenerator:
     ) -> Dict[str, Any]:
         """Return a fixed public failure while recording only safe diagnostics."""
         log_safe_exception(stage, exc, fingerprint_source=user_query)
-        message = "SQL 生成暂时不可用，请稍后重试"
+        message = (
+            "无法使用所选活体数据库的实时表结构，请检查连接、权限及治理配置"
+            if isinstance(exc, LiveDbError) else "SQL 生成暂时不可用，请稍后重试"
+        )
         if self.correctness_pipeline is None:
             return {
                 'sql': None,
@@ -774,12 +786,21 @@ class SQLGenerator:
     # ==================== 公共方法 ====================
 
     def _build_pipeline_context(self, final_query: str, detected_dialect: str,
-                                detected_database_id: Optional[int],
+                                detected_database_id: Optional[Any],
                                 use_few_shot: bool) -> Dict[str, Any]:
         """在查询改写完成后组装检索、Schema 与方言上下文。"""
-        knowledge_results = self._retrieve_knowledge(final_query, detected_database_id)
-        few_shot_examples = self._get_few_shot_examples(final_query) if use_few_shot else ""
-        schema_info = self._get_schema_info(database_id=detected_database_id)
+        live_target = parse_live_target(detected_database_id)
+        if live_target:
+            if self.live_manager is None or (live_target[1] is not None and self.correctness_pipeline is not None):
+                raise LiveDbError("活体数据库未装配或未绑定当前语义治理规则")
+            schema_info = self.live_manager.get_target_schema(detected_database_id)
+            if not schema_info.get('tables'):
+                raise LiveDbError("活体数据库没有可用的表结构")
+            knowledge_results, few_shot_examples = [], ""
+        else:
+            knowledge_results = self._retrieve_knowledge(final_query, detected_database_id)
+            few_shot_examples = self._get_few_shot_examples(final_query) if use_few_shot else ""
+            schema_info = self._get_schema_info(database_id=detected_database_id)
         # 活体库品牌方言映射到协议母方言后再切换（prompts/解析共用 sql_chain.dialect）
         self._switch_dialect_if_needed(self._parse_dialect(detected_dialect))
         self._attach_lineage_notes(
@@ -833,6 +854,7 @@ class SQLGenerator:
             final_query, detected_dialect, detected_database_id, use_few_shot
         )
 
+    @measure_sql("datatalk_sql_generation", "sync")
     def generate_sql(self, user_query: str, session_id: Optional[str] = None,
                     auto_save_history: bool = True,
                     use_few_shot: bool = True,
@@ -917,6 +939,7 @@ class SQLGenerator:
 
         return result
 
+    @measure_sql("datatalk_sql_generation", "async")
     async def generate_sql_async(self, user_query: str, session_id: Optional[str] = None,
                                  auto_save_history: bool = True,
                                  use_few_shot: bool = True,
@@ -1174,6 +1197,7 @@ class SQLGenerator:
 
     # ==================== 其他公共方法 ====================
 
+    @measure_sql("datatalk_sql_execution", "sync")
     def execute_sql(self, sql: str, history_id: Optional[int] = None,
                     allowed_tables: Optional[List[str]] = None,
                     allowed_schemas: Optional[List[str]] = None,
@@ -1187,6 +1211,13 @@ class SQLGenerator:
         execution_target：活体库目标标识 "live:<dialect>"（会话 meta 透传）；
         缺省走本地 SQLite 执行路径，行为与历史版本一致。
         """
+        live_dialect: Optional[str] = None
+        if isinstance(execution_target, str) and execution_target.startswith("live:"):
+            target = parse_live_target(execution_target)
+            if target is None or target[1] is not None:
+                return {'status': 'error', 'error': '所选活体数据库未授权直接执行 SQL', 'data': None}
+            live_dialect = target[0]
+
         if self.correctness_pipeline is not None:
             if not user_query or not semantic_version or not content_sha256:
                 return self._governed_error_payload(
@@ -1236,11 +1267,6 @@ class SQLGenerator:
             )
         else:
             governance_identity = None
-
-        # 活体库目标（"live:<dialect>"）走外部引擎，不要求本地 SQLite 客户端
-        live_dialect: Optional[str] = None
-        if isinstance(execution_target, str) and execution_target.startswith("live:"):
-            live_dialect = execution_target.split(":", 1)[1]
 
         if not live_dialect and not self.db_client:
             return {'status': 'error', 'error': 'SQLite 客户端未连接', 'data': None}

@@ -1,0 +1,49 @@
+{
+  "$id": "https://datatalk.local/contracts/mcp/v1/source-info.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "updated_at": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "is_complete": {
+      "type": "boolean"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 1000
+    },
+    "schema_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "snapshot_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 191
+    }
+  },
+  "required": [
+    "source",
+    "updated_at",
+    "is_complete",
+    "note",
+    "schema_version",
+    "snapshot_id"
+  ]
+}

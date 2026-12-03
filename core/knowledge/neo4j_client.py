@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from loguru import logger
 from neo4j import GraphDatabase, Result
@@ -32,6 +32,8 @@ _GRAPH_IDENTITY_CONSTRAINTS = (
     "FOR (n:Column) REQUIRE (n.database_id, n.table_name, n.name) IS UNIQUE",
     "CREATE CONSTRAINT text2sql_concept_name_unique IF NOT EXISTS "
     "FOR (n:BusinessConcept) REQUIRE n.name IS UNIQUE",
+    "CREATE CONSTRAINT text2sql_join_learning_event_unique IF NOT EXISTS "
+    "FOR (n:JoinLearningBatch) REQUIRE n.event_id IS UNIQUE",
 )
 
 
@@ -165,19 +167,33 @@ class Neo4jClient:
             return []
         return self.execute_query(query, parameters, raise_on_error=True)
 
-    def _execute_write_batch(self, writes: List[tuple[str, Dict[str, Any]]],
-                             chunk_size: int = 2000) -> None:
-        """提交一组写操作，大批量自动分批以控制单事务大小。
+    def execute_write_transaction(self, work: Callable[[Any], Any]) -> Any:
+        """在单个读写事务内执行工作；异常时由 Neo4j 驱动回滚。"""
+        if self.driver is None:
+            raise ConnectionError("Neo4j 未连接，无法执行事务")
+        if _write_collector.get() is not None:
+            raise RuntimeError("写收集器上下文内不能开启独立读写事务")
+        with self.driver.session(database=self.database) as session:
+            writer = getattr(session, "execute_write", None) or session.write_transaction
+            return writer(work)
 
-        chunk_size 以内的写入在单个事务中原子提交；超过时按顺序分多个事务执行，
-        此时整体不再原子，调用方应控制单批规模。
+    def _execute_write_batch(self, writes: List[tuple[str, Dict[str, Any]]],
+                             chunk_size: int = 2000,
+                             validator: Optional[Callable[[Any], Any]] = None) -> None:
+        """提交写操作；可选 validator 在同一事务内运行，失败由驱动回滚。
+
+        带 validator 时禁止自动分批，避免中间批次提交后无法整体回滚。
         """
         if not writes:
             return
+        if validator is not None and len(writes) > chunk_size:
+            raise ValueError("带事务内验证的写批次不能拆分提交")
 
         def apply_writes(tx, batch):
             for query, parameters in batch:
                 tx.run(query, parameters).consume()
+            if validator is not None:
+                validator(tx)
 
         with self.driver.session(database=self.database) as session:
             writer = getattr(session, "execute_write", None) or session.write_transaction
@@ -187,15 +203,18 @@ class Neo4jClient:
                 writer(lambda tx, batch=batch: apply_writes(tx, batch))
 
     @contextmanager
-    def atomic_writes(self, chunk_size: int = 2000):
-        """收集块内写操作并在退出时统一提交。
+    def atomic_writes(self, chunk_size: int = 2000,
+                      validator: Optional[Callable[[Any], Any]] = None):
+        """收集写操作并统一提交，可在同一事务内执行精确验证。
 
         与 import_knowledge_graph 使用同一收集器；嵌套调用时委托给外层
-        收集器，保证全部写入仍在同一批提交。块内抛异常时不提交任何写入。
+        收集器。嵌套场景不支持单独 validator，必须由最外层统一验证。
         """
         if self.driver is None:
             raise ConnectionError("Neo4j 未连接，无法执行原子写入")
         if _write_collector.get() is not None:
+            if validator is not None:
+                raise ValueError("嵌套 atomic_writes 不能单独绑定 validator")
             yield
             return
         writes: List[tuple[str, Dict[str, Any]]] = []
@@ -204,7 +223,10 @@ class Neo4jClient:
             yield
         finally:
             _write_collector.reset(token)
-        self._execute_write_batch(writes, chunk_size=chunk_size)
+        if validator is None:
+            self._execute_write_batch(writes, chunk_size=chunk_size)
+        else:
+            self._execute_write_batch(writes, chunk_size=chunk_size, validator=validator)
 
     def get_database_list(self) -> List[Dict]:
         """

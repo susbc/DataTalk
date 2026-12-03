@@ -16,16 +16,15 @@ import streamlit as st
 from loguru import logger
 
 from app.i18n import _t
-from app.styles import render_user_bubble
+from app.styles import render_page_header, render_user_bubble
 from config import (
-    HISTORY_AUTO_SAVE,
     MEMORY_LONGTERM_INTERVAL,
     MEMORY_SHORT_TERM_TURNS,
     MEMORY_SUMMARY_MAX_CHARS,
     NEO4J_ENABLED,
     SQL_DIALECT,
 )
-from core.live_db import is_live_dialect
+from core.live_db import LiveDbError, dialect_label, is_live_dialect, parse_live_target
 from core.memory import LongTermMemory, build_memory_context
 
 EXAMPLE_QUERIES = [
@@ -57,9 +56,9 @@ def _active_conversation_id(store) -> Optional[str]:
     return cid if (cid and store.get_conversation(cid)) else None
 
 
-def _create_conversation(store) -> str:
+def _create_conversation(store, database_id=None) -> str:
     """显式创建并设为当前会话（用户动作触发）。"""
-    cid = store.create_conversation()
+    cid = store.create_conversation(database_id=database_id)
     st.session_state.current_conversation_id = cid
     return cid
 
@@ -109,10 +108,82 @@ def _db_choices(ctx) -> List[Dict[str, Any]]:
     return choices
 
 
-def _open_kg_builder() -> None:
-    """空知识库引导：仅切换导航，不改写当前会话。"""
-    st.session_state.active_nav = "知识图谱构建"
-    st.rerun()
+def _open_database_page(page: str) -> None:
+    st.session_state.active_nav = page
+
+
+def _render_database_choices(ctx, cid: str | None, current_db) -> Dict[str, Any] | None:
+    """提供互斥的图谱和活体数据库目标，活体连接的目录由服务端提供。"""
+    graph_choices = _db_choices(ctx)
+    manager = getattr(ctx, "live_manager", None)
+    try:
+        live_choices = manager.list_legacy_targets() if manager else []
+    except (LiveDbError, ValueError) as exc:
+        logger.warning("读取活体数据库清单失败 ({})", type(exc).__name__)
+        live_choices = []
+
+    knowledge_option = _t("不直连（使用知识库）")
+    unavailable_option = _t("原活体连接不可用，请重新选择")
+    live_by_label = {}
+    for choice in live_choices:
+        label = f"{choice['name']} · {dialect_label(choice['dialect'])}"
+        if choice["can_execute"]:
+            label += f" · {_t('服务端配置')}"
+        live_by_label[label] = choice
+
+    current_live = current_db if isinstance(current_db, str) and current_db.startswith("live:") else ""
+    live_options = [knowledge_option, *live_by_label]
+    active_live_label = next((label for label, choice in live_by_label.items()
+                              if choice["id"] == current_live), None)
+    if current_live and active_live_label is None:
+        live_options.append(unavailable_option)
+        active_live_label = unavailable_option
+
+    graph_picker = st.empty()
+    live_label = st.selectbox(
+        _t("活体数据库"), options=live_options, index=live_options.index(active_live_label or knowledge_option),
+        key=f"live_db_sel_{cid}", disabled=len(live_options) == 1,
+    )
+    graph_by_label = {choice["label"]: choice for choice in graph_choices}
+    graph_labels = list(graph_by_label)
+    default_graph = next((i for i, choice in enumerate(graph_by_label.values())
+                          if str(choice["id"]) == str(current_db)), 0)
+    graph_label = graph_picker.selectbox(
+        _t("目标知识库"), options=graph_labels,
+        index=default_graph if graph_labels else None, key=f"db_sel_{cid}",
+        disabled=live_label != knowledge_option or not graph_labels,
+    )
+
+    if live_label != knowledge_option:
+        choice = live_by_label.get(live_label)
+        if choice is None:
+            st.caption(unavailable_option)
+        else:
+            st.caption(_t("问询、SQL 生成与优化将使用实时表结构"))
+        return choice
+
+    if not live_choices:
+        st.button(
+            _t("前往数据库配置管理"), key="chat_live_go_settings", use_container_width=True,
+            on_click=_open_database_page, args=("数据库配置管理",),
+        )
+    choice = graph_by_label.get(graph_label)
+    if choice is None:
+        st.caption(_t("暂无可用知识库"))
+        st.button(
+            _t("前往知识图谱构建"), key="chat_empty_go_kg",
+            type="primary", use_container_width=True,
+            on_click=_open_database_page, args=("知识图谱构建",),
+        )
+        return None
+
+    caption = _t("执行目标：{name}").format(name=choice["name"])
+    if is_live_dialect(choice["dialect"]) and (
+        manager is None or not manager.is_configured(choice["dialect"])
+    ):
+        caption += _t("（连接未配置）")
+    st.caption(caption)
+    return choice
 
 
 def _assistant_content(result: Dict[str, Any]) -> str:
@@ -134,11 +205,14 @@ def _run_generation(ctx, store, cid: str, user_query: str,
                     db_choice: Dict[str, Any]) -> None:
     """通过多 Agent 服务处理用户输入并写入消息流（含记忆上下文与长期记忆巩固）。"""
     # 短期记忆 + 长期记忆 → 提示词上下文（在写入本轮用户消息前捕获）
+    database_id, dialect = db_choice["id"], db_choice["dialect"]
+    live_target = parse_live_target(database_id)
+    use_legacy_memory = not live_target and not store.has_other_database_messages(cid, database_id)
     memory_context = build_memory_context(
         store, cid, short_term_turns=MEMORY_SHORT_TERM_TURNS
-    )
+    ) if use_legacy_memory else ""
 
-    store.add_message(cid, "user", content=user_query)
+    store.add_message(cid, "user", content=user_query, meta={"database_connection_id": database_id})
     conv = store.get_conversation(cid)
     if conv and conv.get("title") in (None, "", "新会话"):
         store.rename_conversation(cid, _auto_title(user_query))
@@ -153,6 +227,8 @@ def _run_generation(ctx, store, cid: str, user_query: str,
         conversation_id=cid,
         session_id=st.session_state.session_id,
         conversation_context=memory_context,
+        target_database_id=database_id,
+        target_dialect=dialect,
     )
 
     # 从 AgentResponse 中提取 SQL 与执行所需上下文
@@ -167,8 +243,9 @@ def _run_generation(ctx, store, cid: str, user_query: str,
         "user_query": artifact_data.get("user_query") or user_query,
         "semantic_version": artifact_data.get("semantic_version"),
         "content_sha256": artifact_data.get("content_sha256"),
-        "dialect": artifact_data.get("dialect") or db_choice["dialect"],
+        "dialect": artifact_data.get("dialect") or dialect,
         "db_name": db_choice["name"],
+        "database_connection_id": database_id,
         # 多 Agent 诊断信息
         "agent": response.agent,
         "intent": response.intent,
@@ -177,13 +254,13 @@ def _run_generation(ctx, store, cid: str, user_query: str,
             {"type": a.type, "data": a.data} for a in response.artifacts
         ],
         "diagnostics": response.diagnostics,
-        # 活体库目标标识（"live:<dialect>"），执行阶段据此路由外部引擎
-        "db_target": (
-            db_choice["id"]
-            if isinstance(db_choice["id"], str) and db_choice["id"].startswith("live:")
-            else None
-        ),
+        "db_target": database_id if live_target else None,
     }
+    if live_target:
+        meta["execution_allowed"] = bool(
+            db_choice.get("can_execute") and artifact_data.get("database_id") == database_id
+            and meta["dialect"] == dialect
+        )
     store.add_message(
         cid, "assistant",
         content=response.content or _assistant_content_from_response(response),
@@ -195,12 +272,13 @@ def _run_generation(ctx, store, cid: str, user_query: str,
     )
 
     # 长期记忆：按间隔巩固滚动摘要与事实（LLM 失败静默降级）
-    messages = store.get_messages(cid)
-    LongTermMemory(
-        ctx.llm,
-        interval=MEMORY_LONGTERM_INTERVAL,
-        summary_max_chars=MEMORY_SUMMARY_MAX_CHARS,
-    ).maybe_consolidate(store, cid, _count_assistant(messages))
+    if use_legacy_memory:
+        messages = store.get_messages(cid)
+        LongTermMemory(
+            ctx.llm,
+            interval=MEMORY_LONGTERM_INTERVAL,
+            summary_max_chars=MEMORY_SUMMARY_MAX_CHARS,
+        ).maybe_consolidate(store, cid, _count_assistant(messages))
 
 
 def _find_artifact(response, artifact_type: str):
@@ -306,14 +384,10 @@ def _to_csv(data: List[Dict[str, Any]]) -> str:
 
 def _render_welcome(ctx, store, db_choice: Optional[Dict[str, Any]]) -> None:
     """空状态欢迎页：无当前会话也可展示；点示例问题时才创建会话。"""
-    welcome_sub = _t(
-        "用自然语言描述查询需求，我会生成 SQL 并执行返回结果；\n"
-        "     支持多轮追问，我会记住对话中的口径与偏好。"
-    ).replace("\n     ", "<br>")
     st.markdown(f"""
 <div class="dt-welcome">
-  <h3>{_t("👋 开始一段新的数据对话")}</h3>
-  <p>{welcome_sub}</p>
+  <h2>{_t("开始一段新的数据对话")}</h2>
+  <p>{_t("描述查询需求生成 SQL，或选择下方示例开始。")}</p>
 </div>
 """, unsafe_allow_html=True)
     cols = st.columns(len(EXAMPLE_QUERIES))
@@ -323,7 +397,7 @@ def _render_welcome(ctx, store, db_choice: Optional[Dict[str, Any]]) -> None:
             if st.button(label, key=f"example_{example}",
                          use_container_width=True, disabled=db_choice is None):
                 cid = (_active_conversation_id(store)
-                       or _create_conversation(store))
+                       or _create_conversation(store, db_choice["id"]))
                 with st.spinner(_t("正在生成 SQL...")):
                     _run_generation(ctx, store, cid, label, db_choice)
                 st.rerun()
@@ -336,7 +410,6 @@ def _render_assistant_message(ctx, store, msg: Dict[str, Any],
     status = msg.get("status")
     meta = msg.get("meta") or {}
     agent = meta.get("agent", "sql_generation_agent")
-    intent = meta.get("intent", "sql_generate")
 
     # Agent 类型标签
     agent_labels = {
@@ -409,8 +482,13 @@ def _render_assistant_message(ctx, store, msg: Dict[str, Any],
     cols = st.columns(widths)
     idx = 0
     if msg.get("sql"):
+        message_target = parse_live_target(meta.get("db_target"))
+        execution_allowed = meta.get("execution_allowed", True) and not (
+            message_target and message_target[1] is not None
+        )
         if cols[idx].button(_t("▶ 执行 SQL"), key=f"exec_{msg['id']}",
-                            use_container_width=True):
+                            use_container_width=True, disabled=not execution_allowed,
+                            help=None if execution_allowed else _t("当前活体目标仅用于问询、生成和优化 SQL")):
             _execute_message(ctx, store, msg)
             st.rerun()
         idx += 1
@@ -602,7 +680,6 @@ def show_chat() -> None:
     if cid is None and st.session_state.get("current_conversation_id"):
         st.session_state.current_conversation_id = None
     conv = (store.get_conversation(cid) if cid else None) or {}
-    choices = _db_choices(ctx)
 
     # ---------- 页头 ----------
     col_title, col_db = st.columns([3, 1])
@@ -610,51 +687,12 @@ def show_chat() -> None:
         title = conv.get("title") or "新会话"
         if title == "新会话":
             title = _t("新会话")
-        st.markdown(
-            f'<div class="dt-header"><span class="dt-header-title">'
-            f'{title}</span>'
-            f'<span class="dt-header-crumb">{_t("SQL 对话")}</span></div>',
-            unsafe_allow_html=True,
-        )
+        render_page_header(title, _t("SQL 对话"))
     with col_db:
         current_db = conv.get("database_id")
-        labels = [c["label"] for c in choices]
-        db_choice = None
-        if choices:
-            try:
-                default_idx = next(
-                    i for i, c in enumerate(choices)
-                    if str(c["id"]) == str(current_db)
-                )
-            except StopIteration:
-                default_idx = 0
-            selected_label = st.selectbox(
-                _t("目标数据库"), options=labels, index=default_idx,
-                key=f"db_sel_{cid}", label_visibility="collapsed",
-            )
-            db_choice = choices[labels.index(selected_label)]
-            if cid and str(db_choice["id"]) != str(current_db):
-                store.set_database(cid, db_choice["id"])
-            caption = _t("执行目标：{name}").format(name=db_choice["name"])
-            # 活体库未配置连接时给出醒目提示，避免用户生成后才发现连不上
-            if is_live_dialect(db_choice["dialect"]):
-                manager = getattr(
-                    getattr(ctx, "sql_generator", None), "live_manager", None
-                )
-                if manager is None or not manager.is_configured(db_choice["dialect"]):
-                    caption += _t("（连接未配置）")
-            st.caption(caption)
-        else:
-            st.selectbox(
-                _t("目标数据库"), options=[], index=None, placeholder="",
-                key=f"db_sel_{cid}", label_visibility="collapsed", disabled=True,
-            )
-            st.caption(_t("暂无可用知识库"))
-            st.button(
-                _t("前往知识图谱构建"), key="chat_empty_go_kg",
-                type="primary", use_container_width=True,
-                on_click=_open_kg_builder,
-            )
+        db_choice = _render_database_choices(ctx, cid, current_db)
+        if db_choice and cid and str(db_choice["id"]) != str(current_db):
+            store.set_database(cid, db_choice["id"])
 
     # ---------- 对话流 ----------
     messages = store.get_messages(cid) if cid else []
@@ -669,14 +707,14 @@ def show_chat() -> None:
     )
     if prompt:
         if db_choice is None:
-            st.warning(_t("暂无可用知识库"))
+            st.warning(_t("请选择可用的活体数据库或知识库"))
             return
         if not ctx.sql_generator:
             st.error(_t("系统尚未就绪，请稍后重试"))
             return
         # 发送消息是会话创建的合法时机之一（空状态下直接提问）
         if cid is None:
-            cid = _create_conversation(store)
+            cid = _create_conversation(store, db_choice["id"])
         with st.spinner(_t("正在生成 SQL...")):
             try:
                 _run_generation(ctx, store, cid, prompt.strip(), db_choice)

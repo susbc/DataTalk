@@ -13,21 +13,21 @@
 """
 from __future__ import annotations
 
-import time
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 from loguru import logger
 
+from core.live_db import parse_live_target
+from core.observability.instrumentation import measure_metadata_methods
+
 from .models import (
     ColumnInfo,
-    ColumnLineageInfo,
     DatabaseInfo,
     GraphStats,
     LineageInfo,
     MetadataQueryResult,
     MetadataSource,
     RelationInfo,
-    SourceInfo,
     TableInfo,
     TableSchema,
     now_source,
@@ -38,11 +38,14 @@ class MetadataServiceError(RuntimeError):
     """元数据查询失败。"""
 
 
+@measure_metadata_methods(
+    "list_databases", "list_tables", "get_table_schema", "search_tables", "search_columns",
+    "get_table_relations", "get_table_lineage", "get_graph_statistics",
+)
 class MetadataService:
     """统一元数据服务。
 
-    当前实现优先整合 Neo4j 与 SQLite 缓存；LiveDB 反射接口预留，
-    需结合具体命名连接配置注入后启用。
+    显式活体库目标只读取对应连接，其他目标沿用 Neo4j 与 SQLite 元数据来源。
     """
 
     def __init__(
@@ -104,14 +107,16 @@ class MetadataService:
             message="当前无法获取数据库列表，请检查 Neo4j 或数据库连接",
         )
 
-    def list_tables(self, database_id: Optional[str] = None) -> MetadataQueryResult:
+    def list_tables(
+        self, database_id: Optional[str] = None, *, tenant_id: str | None = None,
+    ) -> MetadataQueryResult:
         """列出表。
 
-        优先真实数据库（如已配置 LiveDB），否则使用 Neo4j，最后回退 SQLite。
+        显式活体库目标使用真实连接；图谱目标优先使用 Neo4j，再回退 SQLite。
         必须明确区分「实际数据库表」与「图谱已导入表」。
         """
         # 1. 尝试真实数据库
-        live_result = self._try_live_list_tables(database_id)
+        live_result = self._try_live_list_tables(database_id, tenant_id=tenant_id)
         if live_result is not None:
             return live_result
 
@@ -178,14 +183,14 @@ class MetadataService:
         )
 
     def get_table_schema(
-        self, database_id: Optional[str], table_name: str
+        self, database_id: Optional[str], table_name: str, *, tenant_id: str | None = None,
     ) -> MetadataQueryResult:
         """获取表结构（表信息 + 字段列表）。"""
         if not table_name:
             raise ValueError("table_name 不能为空")
 
         # 1. 真实数据库
-        live_result = self._try_live_table_schema(database_id, table_name)
+        live_result = self._try_live_table_schema(database_id, table_name, tenant_id=tenant_id)
         if live_result is not None:
             return live_result
 
@@ -271,6 +276,8 @@ class MetadataService:
         self, keyword: str, database_id: Optional[str] = None, limit: int = 20
     ) -> MetadataQueryResult:
         """搜索包含指定字段的表。"""
+        if isinstance(database_id, str) and database_id.startswith("live:"):
+            return self._search_live_columns(database_id, keyword, limit)
         if self._neo4j_available():
             try:
                 rows = self.neo4j_client.execute_query(
@@ -559,23 +566,77 @@ class MetadataService:
                 message=f"未找到表 {table_name} 的元数据",
             )
 
-    # ==================== LiveDB 预留接口 ====================
+    # ==================== LiveDB 接口 ====================
 
-    def _try_live_list_tables(self, database_id: Optional[str]) -> Optional[MetadataQueryResult]:
-        """真实数据库表列表查询预留。
+    def permits_postgres(self, *, database_id: str, tenant_id: str) -> bool:
+        return bool(self.live_manager and self.live_manager.require_postgres_scope(
+            tenant_id=tenant_id, database_id=database_id,
+        ))
 
-        当前仅当 database_id 为 live:<dialect> 且 live_manager 已配置时尝试。
-        其他情况返回 None，让调用方继续走 Neo4j / SQLite。
-        """
-        if not self.live_manager or not isinstance(database_id, str):
-            return None
-        if not database_id.startswith("live:"):
-            return None
-        dialect = database_id[5:]
+    def _postgres_schema(self, tenant_id: str | None, *, table_name: str | None = None):
+        if tenant_id is None or not self.permits_postgres(
+            database_id="live:postgresql", tenant_id=tenant_id,
+        ):
+            raise MetadataServiceError("PostgreSQL 连接未配置或不在当前租户的授权范围")
+        return self.live_manager.get_schema(
+            "postgresql", max_tables=None, table_name=table_name,
+            include_columns=table_name is not None, tenant_id=tenant_id,
+        )
+
+    def _legacy_live_schema(
+        self, database_id: str, *, max_tables: int | None = None,
+        table_name: str | None = None, include_columns: bool = True,
+    ) -> dict:
+        if self.live_manager is None or parse_live_target(database_id) is None:
+            raise MetadataServiceError("活体数据库连接不可用")
+        return self.live_manager.get_target_schema(
+            database_id, max_tables=max_tables, table_name=table_name, include_columns=include_columns,
+        )
+
+    @staticmethod
+    def _live_column(row: dict, source_info) -> ColumnInfo:
+        name = row.get("column_name") or row.get("name") or ""
+        return ColumnInfo(
+            column_id=str(name), name=name, table_name=row.get("table_name") or row.get("table"),
+            data_type=row.get("column_type") or row.get("data_type") or row.get("type"),
+            comment=row.get("column_comment") or row.get("comment"),
+            is_primary_key=bool(row.get("is_primary_key")), is_nullable=row.get("is_nullable"),
+            source_info=source_info,
+        )
+
+    def _search_live_columns(self, database_id: str, keyword: str, limit: int) -> MetadataQueryResult:
         try:
-            if not self.live_manager.is_configured(dialect):
-                return None
-            schema = self.live_manager.get_schema(dialect)
+            # Field-name search reflects columns on a bounded number of tables.
+            schema = self._legacy_live_schema(database_id, max_tables=30)
+            source = now_source(
+                MetadataSource.LIVE_DB, is_complete=False, note="在所选活体数据库的前 30 张表中搜索字段",
+            )
+            columns = []
+            pattern = keyword.casefold()
+            for row in schema.get("columns") or []:
+                column = self._live_column(row, source)
+                if pattern in column.name.casefold() or pattern in (column.comment or "").casefold():
+                    columns.append(column)
+            columns = columns[:max(0, int(limit))]
+            return MetadataQueryResult(data=columns, source_info=source, message=f"匹配到 {len(columns)} 个字段")
+        except Exception as exc:
+            logger.warning("活体库字段搜索失败 ({})", type(exc).__name__)
+            return MetadataQueryResult(
+                data=None, source_info=now_source(MetadataSource.LIVE_DB, is_complete=False),
+                message="无法读取所选活体数据库的字段信息",
+            )
+
+    def _try_live_list_tables(
+        self, database_id: Optional[str], *, tenant_id: str | None = None,
+    ) -> Optional[MetadataQueryResult]:
+        """返回活体库表列表；查询失败时保持来源及不完整标记。"""
+        if not isinstance(database_id, str) or not database_id.startswith("live:"):
+            return None
+        try:
+            if database_id == "live:postgresql":
+                schema = self._postgres_schema(tenant_id)
+            else:
+                schema = self._legacy_live_schema(database_id, include_columns=False)
             tables = [
                 TableInfo(
                     table_id=str(t.get("table_name") or t.get("name")),
@@ -596,7 +657,7 @@ class MetadataService:
                 message=f"真实数据库中共有 {len(tables)} 张表",
             )
         except Exception as exc:
-            logger.warning(f"LiveDB 表列表查询失败：{exc}")
+            logger.warning("活体库表列表查询失败 ({})", type(exc).__name__)
             return MetadataQueryResult(
                 data=[],
                 source_info=now_source(MetadataSource.LIVE_DB, is_complete=False),
@@ -604,20 +665,22 @@ class MetadataService:
             )
 
     def _try_live_table_schema(
-        self, database_id: Optional[str], table_name: str
+        self, database_id: Optional[str], table_name: str, *, tenant_id: str | None = None,
     ) -> Optional[MetadataQueryResult]:
-        if not self.live_manager or not isinstance(database_id, str):
+        if not isinstance(database_id, str) or not database_id.startswith("live:"):
             return None
-        if not database_id.startswith("live:"):
-            return None
-        dialect = database_id[5:]
         try:
-            if not self.live_manager.is_configured(dialect):
-                return None
-            schema = self.live_manager.get_schema(dialect)
+            lookup_name = table_name
+            if database_id == "live:postgresql":
+                schema = self._postgres_schema(tenant_id, table_name=table_name)
+            else:
+                qualifier, _, lookup_name = table_name.rpartition(".")
+                schema = self._legacy_live_schema(database_id, table_name=lookup_name)
+                if qualifier and qualifier != schema.get("schema"):
+                    raise MetadataServiceError("Schema 不在所选活体数据库的查询范围内")
             target_table = None
             for table in schema.get("tables") or []:
-                if (table.get("table_name") or table.get("name")) == table_name:
+                if (table.get("table_name") or table.get("name")) == lookup_name:
                     target_table = table
                     break
             if target_table is None:
@@ -626,31 +689,23 @@ class MetadataService:
                     source_info=now_source(MetadataSource.LIVE_DB, is_complete=True),
                     message=f"真实数据库中未找到表 {table_name}",
                 )
+            source = now_source(MetadataSource.LIVE_DB, is_complete=True)
             columns = [
-                ColumnInfo(
-                    column_id=str(c.get("column_name") or c.get("name")),
-                    name=c.get("column_name") or c.get("name") or "",
-                    table_name=table_name,
-                    data_type=c.get("column_type") or c.get("data_type") or c.get("type"),
-                    comment=c.get("column_comment") or c.get("comment"),
-                    is_primary_key=bool(c.get("is_primary_key")),
-                    is_nullable=c.get("is_nullable"),
-                    source_info=now_source(MetadataSource.LIVE_DB, is_complete=True),
-                )
+                self._live_column(c, source)
                 for c in schema.get("columns") or []
-                if (c.get("table_name") or c.get("table")) == table_name
+                if (c.get("table_name") or c.get("table")) == lookup_name
             ]
             table_info = TableInfo(
-                table_id=table_name,
-                name=table_name,
+                table_id=lookup_name,
+                name=lookup_name,
                 database_id=database_id,
                 comment=target_table.get("table_comment") or target_table.get("comment"),
-                source_info=now_source(MetadataSource.LIVE_DB, is_complete=True),
+                source_info=source,
             )
             table_schema = TableSchema(
                 table=table_info,
                 columns=columns,
-                source_info=now_source(MetadataSource.LIVE_DB, is_complete=True),
+                source_info=source,
             )
             return MetadataQueryResult(
                 data=table_schema,
@@ -658,7 +713,7 @@ class MetadataService:
                 message=f"真实数据库中表 {table_name} 共有 {len(columns)} 个字段",
             )
         except Exception as exc:
-            logger.warning(f"LiveDB 表结构查询失败：{exc}")
+            logger.warning("活体库表结构查询失败 ({})", type(exc).__name__)
             return MetadataQueryResult(
                 data=None,
                 source_info=now_source(MetadataSource.LIVE_DB, is_complete=False),

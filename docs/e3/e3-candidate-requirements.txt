@@ -1,0 +1,10 @@
+# E3 candidate delta over docs/e0/e1-fresh-installed-lock.txt.
+# This file does not modify the production requirements.txt.
+a2a-sdk[http-server,postgresql]==1.4.0
+streamlit==1.42.0
+mysql-connector-python==9.7.0
+packaging==24.2
+protobuf==5.29.5
+google-api-core==2.30.3
+googleapis-common-protos==1.75.0
+proto-plus==1.28.2

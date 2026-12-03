@@ -123,14 +123,24 @@ def show_history() -> None:
                 if st.button(_t("确认增强到知识图谱"), key=f"confirm_{i}",
                              type="primary", use_container_width=True):
                     if ctx and ctx.neo4j_client and ctx.neo4j_client.driver:
+                        import hashlib
+
                         from core.graph_builder.loader.weight_initializer import (
                             rebalance_with_history,
                         )
-                        stats = rebalance_with_history(extracted, ctx.neo4j_client)
-                        st.success(
-                            _t("增强完成：更新 {u} 条，新建 {c} 条关系").format(
-                                u=stats['updated'], c=stats['created']
-                            )
+                        sql_text = record["generated_sql"] or ""
+                        stats = rebalance_with_history(
+                            extracted, ctx.neo4j_client,
+                            source_sql_id=str(record["id"]),
+                            sql_sha256=hashlib.sha256(sql_text.encode("utf-8")).hexdigest(),
                         )
+                        if stats.get("duplicate"):
+                            st.info(_t("该历史 SQL 已完成增强，本次未重复增加权重"))
+                        else:
+                            st.success(
+                                _t("增强完成：更新 {u} 条，新建 {c} 条关系").format(
+                                    u=stats['updated'], c=stats['created']
+                                )
+                            )
                     else:
                         st.warning(_t("Neo4j 未连接，无法增强"))

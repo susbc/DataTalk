@@ -1,0 +1,29 @@
+{
+  "$id": "https://datatalk.local/contracts/mcp/v1/get_lineage.input.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "table_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 191
+    },
+    "direction": {
+      "enum": [
+        "upstream",
+        "downstream"
+      ],
+      "default": "upstream"
+    },
+    "depth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "default": 3
+    }
+  },
+  "required": [
+    "table_id"
+  ]
+}

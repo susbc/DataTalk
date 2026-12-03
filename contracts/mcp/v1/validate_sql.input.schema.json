@@ -1,0 +1,63 @@
+{
+  "$id": "https://datatalk.local/contracts/mcp/v1/validate_sql.input.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "sql": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768
+    },
+    "dialect": {
+      "enum": [
+        "mysql",
+        "postgresql",
+        "postgres",
+        "sqlite",
+        "oracle",
+        "hive",
+        "sparksql",
+        "spark"
+      ],
+      "default": "mysql"
+    },
+    "execution_check": {
+      "type": "boolean",
+      "default": true
+    },
+    "allowed_tables": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 191
+      },
+      "maxItems": 1000,
+      "uniqueItems": true
+    },
+    "allowed_schemas": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 191
+      },
+      "maxItems": 1000,
+      "uniqueItems": true
+    },
+    "blocked_tables": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 191
+      },
+      "maxItems": 1000,
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "sql"
+  ]
+}

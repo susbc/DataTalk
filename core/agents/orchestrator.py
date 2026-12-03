@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
@@ -167,6 +167,14 @@ class Orchestrator:
         if parameters_override:
             parameters.update(parameters_override)
         parameters["action"] = route.action
+        target_database_id = context_snapshot.get("target_database_id")
+        if target_database_id is not None and intent in {"metadata_qa", "sql_generate", "sql_optimize"}:
+            parameters["database_connection"] = target_database_id
+            parameters["database_id"] = target_database_id
+            target_dialect = context_snapshot.get("target_dialect")
+            if target_dialect:
+                parameters["source_dialect"] = target_dialect
+                parameters["dialect"] = target_dialect
 
         agent = self.registry.get(agent_name) or self.registry.get_by_intent(intent)
         if agent is None:

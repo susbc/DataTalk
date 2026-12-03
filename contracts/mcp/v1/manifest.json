@@ -1,0 +1,147 @@
+{
+  "contract_version": "1.0",
+  "mcp_sdk": "1.26.0",
+  "tool_count": 14,
+  "tools": [
+    {
+      "name": "check_query_scope",
+      "domain": "sql",
+      "scope": "sql:validate",
+      "input": "check_query_scope.input.schema.json",
+      "output": "check_query_scope.output.schema.json",
+      "timeout_seconds": 4,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "compare_semantic_signature",
+      "domain": "sql",
+      "scope": "sql:validate",
+      "input": "compare_semantic_signature.input.schema.json",
+      "output": "compare_semantic_signature.output.schema.json",
+      "timeout_seconds": 5,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "get_graph_stats",
+      "domain": "graph",
+      "scope": "graph:read",
+      "input": "get_graph_stats.input.schema.json",
+      "output": "get_graph_stats.output.schema.json",
+      "timeout_seconds": 3,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "get_lineage",
+      "domain": "graph",
+      "scope": "graph:read",
+      "input": "get_lineage.input.schema.json",
+      "output": "get_lineage.output.schema.json",
+      "timeout_seconds": 5,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "get_semantic_snapshot",
+      "domain": "graph",
+      "scope": "graph:read",
+      "input": "get_semantic_snapshot.input.schema.json",
+      "output": "get_semantic_snapshot.output.schema.json",
+      "timeout_seconds": 2,
+      "max_result_bytes": 1048576,
+      "max_concurrency": 4
+    },
+    {
+      "name": "get_table_relations",
+      "domain": "graph",
+      "scope": "graph:read",
+      "input": "get_table_relations.input.schema.json",
+      "output": "get_table_relations.output.schema.json",
+      "timeout_seconds": 4,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "get_table_schema",
+      "domain": "metadata",
+      "scope": "metadata:read",
+      "input": "get_table_schema.input.schema.json",
+      "output": "get_table_schema.output.schema.json",
+      "timeout_seconds": 5,
+      "max_result_bytes": 524288,
+      "max_concurrency": 4
+    },
+    {
+      "name": "list_databases",
+      "domain": "metadata",
+      "scope": "metadata:read",
+      "input": "list_databases.input.schema.json",
+      "output": "list_databases.output.schema.json",
+      "timeout_seconds": 3,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "list_tables",
+      "domain": "metadata",
+      "scope": "metadata:read",
+      "input": "list_tables.input.schema.json",
+      "output": "list_tables.output.schema.json",
+      "timeout_seconds": 5,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "parse_sql",
+      "domain": "sql",
+      "scope": "sql:validate",
+      "input": "parse_sql.input.schema.json",
+      "output": "parse_sql.output.schema.json",
+      "timeout_seconds": 5,
+      "max_result_bytes": 1048576,
+      "max_concurrency": 4
+    },
+    {
+      "name": "search_business_terms",
+      "domain": "retrieval",
+      "scope": "retrieval:read",
+      "input": "search_business_terms.input.schema.json",
+      "output": "search_business_terms.output.schema.json",
+      "timeout_seconds": 8,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "search_columns",
+      "domain": "metadata",
+      "scope": "metadata:read",
+      "input": "search_columns.input.schema.json",
+      "output": "search_columns.output.schema.json",
+      "timeout_seconds": 4,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "search_few_shot",
+      "domain": "retrieval",
+      "scope": "retrieval:read",
+      "input": "search_few_shot.input.schema.json",
+      "output": "search_few_shot.output.schema.json",
+      "timeout_seconds": 8,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    },
+    {
+      "name": "validate_sql",
+      "domain": "sql",
+      "scope": "sql:validate",
+      "input": "validate_sql.input.schema.json",
+      "output": "validate_sql.output.schema.json",
+      "timeout_seconds": 8,
+      "max_result_bytes": 262144,
+      "max_concurrency": 4
+    }
+  ]
+}

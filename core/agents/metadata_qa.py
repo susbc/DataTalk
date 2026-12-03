@@ -1,9 +1,12 @@
 """Metadata QA Agent：数据库元数据与知识图谱问答。"""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from loguru import logger
+
+from core.live_db import parse_live_target
+from core.metadata.models import MetadataSource
 
 from .base import AgentInput, BaseAgent
 from .response import AgentResponse, AgentStatus, Artifact
@@ -29,7 +32,6 @@ class MetadataQAAgent(BaseAgent):
         if service is None:
             return self._error(agent_input, "MetadataService 未装配")
 
-        action = agent_input.parameters.get("action") or agent_input.intent
         # Router 的 action 可能放在 parameters 外，这里统一从 parameters 读取
         params = dict(agent_input.parameters)
         action = params.pop("action", None) or agent_input.context.get("route_action") or "auto"
@@ -47,6 +49,15 @@ class MetadataQAAgent(BaseAgent):
     # ==================== 动作分发 ====================
 
     def _dispatch(self, agent_input: AgentInput, action: str, params: Dict[str, Any]) -> AgentResponse:
+        if self._is_live_selection(agent_input) and action in {
+            "lineage", "table_relations", "graph_stats", "list_databases",
+        }:
+            return AgentResponse.clarify_response(
+                conversation_id=agent_input.conversation_id, message_id=agent_input.message_id,
+                intent=agent_input.intent, agent=self.name,
+                question=("活体数据库支持查询表和字段。查看知识图谱关系、血缘、统计或知识库列表，"
+                          "请切换到知识库数据库。"),
+            )
         handlers = {
             "count_tables": self._handle_count_tables,
             "list_tables": self._handle_list_tables,
@@ -71,6 +82,8 @@ class MetadataQAAgent(BaseAgent):
     def _handle_count_tables(self, agent_input: AgentInput, params: Dict[str, Any]) -> AgentResponse:
         database_id = self._resolve_database_id(agent_input, params)
         result = self.context.metadata_service.count_tables(database_id)
+        if failure := self._check_live_result(agent_input, result):
+            return failure
         count = result.data
         source = result.source_info
 
@@ -105,6 +118,8 @@ class MetadataQAAgent(BaseAgent):
     def _handle_list_tables(self, agent_input: AgentInput, params: Dict[str, Any]) -> AgentResponse:
         database_id = self._resolve_database_id(agent_input, params)
         result = self.context.metadata_service.list_tables(database_id)
+        if failure := self._check_live_result(agent_input, result):
+            return failure
         tables = result.data or []
 
         if not tables:
@@ -164,6 +179,8 @@ class MetadataQAAgent(BaseAgent):
             )
         table_name = table_names[0]
         result = self.context.metadata_service.get_table_schema(database_id, table_name)
+        if failure := self._check_live_result(agent_input, result):
+            return failure
         schema = result.data
         if not schema:
             return AgentResponse(
@@ -254,12 +271,14 @@ class MetadataQAAgent(BaseAgent):
             )
         database_id = self._resolve_database_id(agent_input, params)
         result = self.context.metadata_service.search_columns(keyword, database_id)
+        if failure := self._check_live_result(agent_input, result, allow_partial=True):
+            return failure
         columns = result.data or []
 
         if columns:
             lines = [f"- **{c.table_name}.{c.name}**（{c.data_type or '-'}）" + (f"：{c.comment}" if c.comment else "") for c in columns]
             content = (
-                f"包含关键词 **{keyword}** 的字段共有 **{len(columns)} 个**：\n\n"
+                f"包含关键词 **{keyword}** 的字段匹配到 **{len(columns)} 个**：\n\n"
                 + "\n".join(lines)
                 + f"\n\n{self._format_source_note(result.source_info, result.message)}"
             )
@@ -495,6 +514,25 @@ class MetadataQAAgent(BaseAgent):
         )
 
     # ==================== 工具方法 ====================
+
+    @staticmethod
+    def _is_live_selection(agent_input: AgentInput) -> bool:
+        return parse_live_target(agent_input.context.get("target_database_id")) is not None
+
+    def _check_live_result(self, agent_input: AgentInput, result, *, allow_partial: bool = False):
+        if not self._is_live_selection(agent_input):
+            return None
+        source = result.source_info
+        if source.source == MetadataSource.LIVE_DB and (
+            source.is_complete or (allow_partial and result.data is not None)
+        ):
+            return None
+        return AgentResponse.error_response(
+            conversation_id=agent_input.conversation_id, message_id=agent_input.message_id,
+            intent=agent_input.intent, agent=self.name,
+            error="无法读取所选活体数据库的实时元数据，请检查连接后重试。",
+            diagnostics={"source_info": source.to_dict()},
+        )
 
     @staticmethod
     def _resolve_database_id(agent_input: AgentInput, params: Dict[str, Any]) -> Optional[str]:

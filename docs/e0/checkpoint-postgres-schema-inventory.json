@@ -1,0 +1,249 @@
+{
+  "passed": true,
+  "package_version": "2.0.25",
+  "langgraph_version": "0.6.11",
+  "server_version": "17.10 (Homebrew)",
+  "database": "datatalk_e0",
+  "host": "127.0.0.1",
+  "port": 55432,
+  "migration_count": 10,
+  "migration_versions": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "migrations_sha256": "415a61e8df038655fb1b782ef4fc65fce30b13bf3e09426ec305e4a966360431",
+  "tables": {
+    "checkpoint_blobs": {
+      "columns": [
+        {
+          "name": "thread_id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "checkpoint_ns",
+          "type": "text",
+          "nullable": false,
+          "default": "''::text"
+        },
+        {
+          "name": "channel",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "version",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "type",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "blob",
+          "type": "bytea",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "thread_id",
+        "checkpoint_ns",
+        "channel",
+        "version"
+      ],
+      "indexes": [
+        {
+          "name": "checkpoint_blobs_pkey",
+          "definition": "CREATE UNIQUE INDEX checkpoint_blobs_pkey ON e0_checkpoint_e32a8d735fb8.checkpoint_blobs USING btree (thread_id, checkpoint_ns, channel, version)"
+        },
+        {
+          "name": "checkpoint_blobs_thread_id_idx",
+          "definition": "CREATE INDEX checkpoint_blobs_thread_id_idx ON e0_checkpoint_e32a8d735fb8.checkpoint_blobs USING btree (thread_id)"
+        }
+      ]
+    },
+    "checkpoint_migrations": {
+      "columns": [
+        {
+          "name": "v",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "v"
+      ],
+      "indexes": [
+        {
+          "name": "checkpoint_migrations_pkey",
+          "definition": "CREATE UNIQUE INDEX checkpoint_migrations_pkey ON e0_checkpoint_e32a8d735fb8.checkpoint_migrations USING btree (v)"
+        }
+      ]
+    },
+    "checkpoint_writes": {
+      "columns": [
+        {
+          "name": "thread_id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "checkpoint_ns",
+          "type": "text",
+          "nullable": false,
+          "default": "''::text"
+        },
+        {
+          "name": "checkpoint_id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "task_id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "idx",
+          "type": "integer",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "channel",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "type",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "blob",
+          "type": "bytea",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "task_path",
+          "type": "text",
+          "nullable": false,
+          "default": "''::text"
+        }
+      ],
+      "primary_key": [
+        "thread_id",
+        "checkpoint_ns",
+        "checkpoint_id",
+        "task_id",
+        "idx"
+      ],
+      "indexes": [
+        {
+          "name": "checkpoint_writes_pkey",
+          "definition": "CREATE UNIQUE INDEX checkpoint_writes_pkey ON e0_checkpoint_e32a8d735fb8.checkpoint_writes USING btree (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)"
+        },
+        {
+          "name": "checkpoint_writes_thread_id_idx",
+          "definition": "CREATE INDEX checkpoint_writes_thread_id_idx ON e0_checkpoint_e32a8d735fb8.checkpoint_writes USING btree (thread_id)"
+        }
+      ]
+    },
+    "checkpoints": {
+      "columns": [
+        {
+          "name": "thread_id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "checkpoint_ns",
+          "type": "text",
+          "nullable": false,
+          "default": "''::text"
+        },
+        {
+          "name": "checkpoint_id",
+          "type": "text",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "parent_checkpoint_id",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "type",
+          "type": "text",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "checkpoint",
+          "type": "jsonb",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "metadata",
+          "type": "jsonb",
+          "nullable": false,
+          "default": "'{}'::jsonb"
+        }
+      ],
+      "primary_key": [
+        "thread_id",
+        "checkpoint_ns",
+        "checkpoint_id"
+      ],
+      "indexes": [
+        {
+          "name": "checkpoints_pkey",
+          "definition": "CREATE UNIQUE INDEX checkpoints_pkey ON e0_checkpoint_e32a8d735fb8.checkpoints USING btree (thread_id, checkpoint_ns, checkpoint_id)"
+        },
+        {
+          "name": "checkpoints_thread_id_idx",
+          "definition": "CREATE INDEX checkpoints_thread_id_idx ON e0_checkpoint_e32a8d735fb8.checkpoints USING btree (thread_id)"
+        }
+      ]
+    }
+  },
+  "tenant_id_columns": {
+    "checkpoint_blobs": [],
+    "checkpoint_migrations": [],
+    "checkpoint_writes": [],
+    "checkpoints": []
+  },
+  "authorization_implication": "No tenant_id column is present. Application ownership checks through workflow_thread are mandatory before every get/put/list/delete/resume operation.",
+  "cleanup": {
+    "schema": "e0_checkpoint_e32a8d735fb8",
+    "residual": false
+  },
+  "error": null,
+  "scope": "Real package setup and catalog inspection only; no graph execution, business authorization adapter or production migration."
+}

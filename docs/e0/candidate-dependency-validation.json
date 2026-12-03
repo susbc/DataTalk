@@ -1,0 +1,74 @@
+{
+  "python": "3.12.10",
+  "executable": "./.tmp/e0-compat-clone/bin/python",
+  "versions": {
+    "langgraph": "0.6.11",
+    "langgraph-checkpoint": "2.1.2",
+    "langgraph-checkpoint-postgres": "2.0.25",
+    "langgraph-sdk": "0.2.15",
+    "langchain": "0.3.27",
+    "langchain-core": "0.3.83",
+    "langchain-community": "0.3.31",
+    "langchain-openai": "0.3.35",
+    "langchain-text-splitters": "0.3.11",
+    "langsmith": "0.3.45",
+    "pydantic": "2.12.5",
+    "mcp": "1.26.0",
+    "a2a-sdk": "0.2.16",
+    "psycopg": "3.3.9",
+    "psycopg-pool": "3.3.3"
+  },
+  "imports": [
+    {
+      "module": "langgraph",
+      "passed": true
+    },
+    {
+      "module": "langgraph.graph",
+      "passed": true
+    },
+    {
+      "module": "langgraph.checkpoint.postgres",
+      "passed": true
+    },
+    {
+      "module": "langchain",
+      "passed": true
+    },
+    {
+      "module": "langchain_core",
+      "passed": true
+    },
+    {
+      "module": "langchain_community",
+      "passed": true
+    },
+    {
+      "module": "langchain_openai",
+      "passed": true
+    },
+    {
+      "module": "mcp",
+      "passed": true
+    },
+    {
+      "module": "a2a",
+      "passed": true
+    },
+    {
+      "module": "psycopg",
+      "passed": true
+    },
+    {
+      "module": "psycopg_pool",
+      "passed": true
+    }
+  ],
+  "import_passed": true,
+  "pip_check": {
+    "passed": true,
+    "exit_code": 0,
+    "stdout": "No broken requirements found.",
+    "stderr": ""
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "python": "3.12.10",
+  "executable": "./.venv/bin/python",
+  "versions": {
+    "langgraph": "1.1.3",
+    "langgraph-checkpoint": "4.0.1",
+    "langgraph-checkpoint-postgres": null,
+    "langgraph-sdk": "0.3.12",
+    "langchain": "0.1.0",
+    "langchain-core": "0.1.53",
+    "langchain-community": "0.0.10",
+    "langchain-openai": "0.1.0",
+    "langchain-text-splitters": "1.1.1",
+    "langsmith": "0.1.147",
+    "pydantic": "2.12.5",
+    "mcp": null,
+    "a2a-sdk": null,
+    "psycopg": null,
+    "psycopg-pool": null
+  },
+  "imports": [
+    {
+      "module": "langgraph",
+      "passed": true
+    },
+    {
+      "module": "langgraph.graph",
+      "passed": false,
+      "error": "ImportError: cannot import name 'RemoveMessage' from 'langchain_core.messages' (./.venv/lib/python3.12/site-packages/langchain_core/messages/__init__.py)"
+    },
+    {
+      "module": "langgraph.checkpoint.postgres",
+      "passed": false,
+      "error": "ModuleNotFoundError: No module named 'langgraph.checkpoint.postgres'"
+    },
+    {
+      "module": "langchain",
+      "passed": true
+    },
+    {
+      "module": "langchain_core",
+      "passed": true
+    },
+    {
+      "module": "langchain_community",
+      "passed": true
+    },
+    {
+      "module": "langchain_openai",
+      "passed": true
+    },
+    {
+      "module": "mcp",
+      "passed": false,
+      "error": "ModuleNotFoundError: No module named 'mcp'"
+    },
+    {
+      "module": "a2a",
+      "passed": false,
+      "error": "ModuleNotFoundError: No module named 'a2a'"
+    },
+    {
+      "module": "psycopg",
+      "passed": false,
+      "error": "ModuleNotFoundError: No module named 'psycopg'"
+    },
+    {
+      "module": "psycopg_pool",
+      "passed": false,
+      "error": "ModuleNotFoundError: No module named 'psycopg_pool'"
+    }
+  ],
+  "import_passed": false,
+  "pip_check": {
+    "passed": false,
+    "exit_code": 1,
+    "stdout": "langgraph-checkpoint 4.0.1 has requirement langchain-core>=0.2.38, but you have langchain-core 0.1.53.\nlangchain 0.1.0 has requirement langsmith<0.1.0,>=0.0.77, but you have langsmith 0.1.147.\nlanggraph-prebuilt 1.0.8 has requirement langchain-core>=1.0.0, but you have langchain-core 0.1.53.\nlangchain-community 0.0.10 has requirement langsmith<0.1.0,>=0.0.63, but you have langsmith 0.1.147.\nlangchain-text-splitters 1.1.1 has requirement langchain-core<2.0.0,>=1.2.13, but you have langchain-core 0.1.53.\nlangchain-classic 1.0.3 has requirement langchain-core<2.0.0,>=1.2.19, but you have langchain-core 0.1.53.",
+    "stderr": ""
+  }
+}

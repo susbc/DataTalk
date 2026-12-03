@@ -20,7 +20,12 @@ class MetadataSource(str, Enum):
 
 @dataclass
 class SourceInfo:
-    """来源标注。"""
+    """来源标注。
+
+    ``updated_at`` 是兼容 E2/E3 协议的观测时间（observed_at）别名，绝不表示
+    源端 DDL 最后修改时间。后者由独立 Metadata Snapshot 的 source_updated_at
+    表达；源端未提供时必须为 null。Neo4j 与 SQLite 的完整性也只描述各自来源。
+    """
 
     source: MetadataSource
     updated_at: Optional[float] = None
@@ -156,4 +161,5 @@ def _dataclass_to_dict(obj: Any) -> Dict[str, Any]:
 
 
 def now_source(source: MetadataSource, *, is_complete: bool = False, note: Optional[str] = None) -> SourceInfo:
+    """标记本次读取的观测时间，不推断或伪造源端最后更新时间。"""
     return SourceInfo(source=source, updated_at=time.time(), is_complete=is_complete, note=note)

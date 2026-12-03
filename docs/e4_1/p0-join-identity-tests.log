@@ -1,0 +1,26 @@
+UTC 2026-12-02T07:24:37Z
+============================= test session starts ==============================
+platform darwin -- Python 3.12.16, pytest-7.4.3, pluggy-1.6.0 -- ./.tmp/e3-candidate-venv/bin/python
+cachedir: .pytest_cache
+rootdir: .
+configfile: pyproject.toml
+plugins: asyncio-0.21.1, platformdirs-4.14.7, langsmith-0.3.45, anyio-4.13.0
+asyncio: mode=Mode.STRICT
+collecting ... collected 5 items
+
+tests/e4_1/test_e4_1_4_join_idempotency.py::test_event_identity_is_stable_and_scoped_by_source_sql_and_algorithm_version PASSED
+tests/e4_1/test_e4_1_4_join_idempotency.py::test_join_content_alone_cannot_create_automatic_history_identity PASSED
+tests/e4_1/test_e4_1_4_join_idempotency.py::test_explicit_event_id_is_supported_with_caller_owned_deduplication_boundary PASSED
+tests/e4_1/test_e4_1_4_join_idempotency.py::test_existing_join_increments_once_and_duplicate_does_not_recalculate 2026-12-02 15:24:38.003 | DEBUG    | core.graph_builder.loader.weight_initializer:_apply_history_joins:162 - 更新关系权重: orders.user_id -> users.id, 0.500 -> 0.550
+2026-12-02 15:24:38.003 | INFO     | core.graph_builder.loader.weight_initializer:_apply_history_joins:221 - 权重重平衡完成：{'updated': 1, 'created': 0, 'unchanged': 0}
+2026-12-02 15:24:38.003 | INFO     | core.graph_builder.loader.weight_initializer:learn:337 - JOIN 学习批次完成：event_id=0d568eb14c8e9eaa3811ad35bd232cf638878cbf1b108511e902b208c51b09bb updated=1 created=0
+PASSED
+tests/e4_1/test_e4_1_4_join_idempotency.py::test_different_sql_with_identical_join_is_learned_separately 2026-12-02 15:24:38.004 | DEBUG    | core.graph_builder.loader.weight_initializer:_apply_history_joins:162 - 更新关系权重: orders.user_id -> users.id, 0.500 -> 0.550
+2026-12-02 15:24:38.004 | INFO     | core.graph_builder.loader.weight_initializer:_apply_history_joins:221 - 权重重平衡完成：{'updated': 1, 'created': 0, 'unchanged': 0}
+2026-12-02 15:24:38.004 | INFO     | core.graph_builder.loader.weight_initializer:learn:337 - JOIN 学习批次完成：event_id=0d568eb14c8e9eaa3811ad35bd232cf638878cbf1b108511e902b208c51b09bb updated=1 created=0
+2026-12-02 15:24:38.004 | DEBUG    | core.graph_builder.loader.weight_initializer:_apply_history_joins:162 - 更新关系权重: orders.user_id -> users.id, 0.550 -> 0.595
+2026-12-02 15:24:38.004 | INFO     | core.graph_builder.loader.weight_initializer:_apply_history_joins:221 - 权重重平衡完成：{'updated': 1, 'created': 0, 'unchanged': 0}
+2026-12-02 15:24:38.004 | INFO     | core.graph_builder.loader.weight_initializer:learn:337 - JOIN 学习批次完成：event_id=6d6f9b6b32fc7fcdf5bfa3091b46578d024f6f491bbae446f75a73e9c99724e9 updated=1 created=0
+PASSED
+
+============================== 5 passed in 0.37s ===============================

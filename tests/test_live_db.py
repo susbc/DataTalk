@@ -38,9 +38,9 @@ def seeded_sqlite(tmp_path: Path) -> str:
 
 # ==================== 注册表 ====================
 
-def test_registry_covers_six_live_dialects():
+def test_registry_covers_live_dialects():
     assert set(LIVE_DB_DIALECTS) == {
-        "mysql", "hive", "oracle", "oceanbase", "opengauss", "goldendb",
+        "mysql", "hive", "oracle", "postgresql", "oceanbase", "opengauss", "goldendb",
     }
 
 
@@ -49,6 +49,7 @@ def test_registry_parse_dialect_mapping():
     assert LIVE_DB_DIALECTS["oceanbase"].parse_dialect == "mysql"
     assert LIVE_DB_DIALECTS["goldendb"].parse_dialect == "mysql"
     assert LIVE_DB_DIALECTS["opengauss"].parse_dialect == "postgres"
+    assert LIVE_DB_DIALECTS["postgresql"].parse_dialect == "postgres"
     assert LIVE_DB_DIALECTS["oracle"].parse_dialect == "oracle"
     assert LIVE_DB_DIALECTS["hive"].parse_dialect == "hive"
 

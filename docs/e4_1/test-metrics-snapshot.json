@@ -1,0 +1,376 @@
+{
+  "data_class": "test",
+  "counters": {
+    "datatalk_benchmark_requests_total": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "benchmark",
+          "status": "success"
+        },
+        "value": 1000.0
+      }
+    ],
+    "datatalk_graph_builds_total": [
+      {
+        "labels": {
+          "data_class": "test",
+          "layer": "write_prepare",
+          "operation": "build",
+          "status": "success"
+        },
+        "value": 11.0
+      }
+    ],
+    "datatalk_graph_projections_total": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "snapshot",
+          "status": "success"
+        },
+        "value": 6.0
+      }
+    ],
+    "datatalk_join_learning_duplicates_total": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "rebalance"
+        },
+        "value": 10.0
+      }
+    ],
+    "datatalk_join_learning_total": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "rebalance",
+          "status": "duplicate"
+        },
+        "value": 10.0
+      },
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "rebalance",
+          "status": "success"
+        },
+        "value": 1.0
+      }
+    ],
+    "datatalk_metadata_queries_total": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "list_databases",
+          "source": "neo4j",
+          "status": "success"
+        },
+        "value": 1.0
+      }
+    ]
+  },
+  "gauges": {
+    "datatalk_graph_projection_lag_seconds": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "reconcile"
+        },
+        "value": 2.2919728755950928
+      }
+    ],
+    "datatalk_metadata_snapshot_freshness_seconds": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "reconcile"
+        },
+        "value": 2.3894059658050537
+      }
+    ],
+    "datatalk_snapshot_version_difference": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "reconcile",
+          "status": "success"
+        },
+        "value": 0
+      }
+    ]
+  },
+  "histograms": {
+    "datatalk_benchmark_duration_seconds": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "benchmark",
+          "status": "success"
+        },
+        "bucket_boundaries": [
+          0.001,
+          0.005,
+          0.01,
+          0.025,
+          0.05,
+          0.1,
+          0.25,
+          0.5,
+          1.0,
+          2.5,
+          5.0,
+          10.0,
+          30.0,
+          120.0,
+          null
+        ],
+        "buckets": [
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000,
+          1000
+        ],
+        "count": 1000,
+        "sum": 1.0000000000000007
+      }
+    ],
+    "datatalk_graph_build_duration_seconds": [
+      {
+        "labels": {
+          "data_class": "test",
+          "layer": "write_prepare",
+          "operation": "build",
+          "status": "success"
+        },
+        "bucket_boundaries": [
+          0.001,
+          0.005,
+          0.01,
+          0.025,
+          0.05,
+          0.1,
+          0.25,
+          0.5,
+          1.0,
+          2.5,
+          5.0,
+          10.0,
+          30.0,
+          120.0,
+          null
+        ],
+        "buckets": [
+          9,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11,
+          11
+        ],
+        "count": 11,
+        "sum": 0.006194333545863628
+      }
+    ],
+    "datatalk_graph_projection_duration_seconds": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "snapshot",
+          "status": "success"
+        },
+        "bucket_boundaries": [
+          0.001,
+          0.005,
+          0.01,
+          0.025,
+          0.05,
+          0.1,
+          0.25,
+          0.5,
+          1.0,
+          2.5,
+          5.0,
+          10.0,
+          30.0,
+          120.0,
+          null
+        ],
+        "buckets": [
+          0,
+          0,
+          0,
+          0,
+          5,
+          5,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6,
+          6
+        ],
+        "count": 6,
+        "sum": 0.30528945848345757
+      }
+    ],
+    "datatalk_join_learning_duration_seconds": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "rebalance",
+          "status": "duplicate"
+        },
+        "bucket_boundaries": [
+          0.001,
+          0.005,
+          0.01,
+          0.025,
+          0.05,
+          0.1,
+          0.25,
+          0.5,
+          1.0,
+          2.5,
+          5.0,
+          10.0,
+          30.0,
+          120.0,
+          null
+        ],
+        "buckets": [
+          9,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "count": 10,
+        "sum": 0.005289081018418074
+      },
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "rebalance",
+          "status": "success"
+        },
+        "bucket_boundaries": [
+          0.001,
+          0.005,
+          0.01,
+          0.025,
+          0.05,
+          0.1,
+          0.25,
+          0.5,
+          1.0,
+          2.5,
+          5.0,
+          10.0,
+          30.0,
+          120.0,
+          null
+        ],
+        "buckets": [
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "count": 1,
+        "sum": 0.04406029172241688
+      }
+    ],
+    "datatalk_metadata_query_duration_seconds": [
+      {
+        "labels": {
+          "data_class": "test",
+          "operation": "list_databases",
+          "source": "neo4j",
+          "status": "success"
+        },
+        "bucket_boundaries": [
+          0.001,
+          0.005,
+          0.01,
+          0.025,
+          0.05,
+          0.1,
+          0.25,
+          0.5,
+          1.0,
+          2.5,
+          5.0,
+          10.0,
+          30.0,
+          120.0,
+          null
+        ],
+        "buckets": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "count": 1,
+        "sum": 0.0004559159278869629
+      }
+    ]
+  }
+}

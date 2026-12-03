@@ -1,0 +1,252 @@
+{
+  "schema_version": "datatalk.e4.local-usage-evidence.v1",
+  "collected_at_utc": "2026-12-02T02:19:20.559493+00:00",
+  "collection_method": "SQLite URI mode=ro + PRAGMA query_only；Neo4j 仅 MATCH 读查询；日志固定标记计数。",
+  "retention_limits": {
+    "history_max_records_default": 1000,
+    "conversation_max_records_default": 500
+  },
+  "sqlite": {
+    "source": "local_sqlite",
+    "path": "data/text2sql.db",
+    "exists": true,
+    "read_only": true,
+    "scope_warning": "仅当前本机保留数据，不是生产流量或累计请求量。",
+    "file": {
+      "size_bytes": 290816,
+      "modified_at_utc": "2026-11-30T03:02:20.009497+00:00"
+    },
+    "application_tables_present": [
+      "chat_messages",
+      "conversations",
+      "sql_generation_history",
+      "user_feedback"
+    ],
+    "sql_history": {
+      "retained_rows": 53,
+      "distinct_nonnull_sessions": 39,
+      "null_session_rows": 0,
+      "first_created_at_stored": "2026-03-21 18:36:51",
+      "last_created_at_stored": "2026-11-26 10:01:34",
+      "rows_with_sql": 53,
+      "execution_status": [
+        {
+          "status": "fail",
+          "count": 1
+        },
+        {
+          "status": "pending",
+          "count": 46
+        },
+        {
+          "status": "success",
+          "count": 6
+        }
+      ],
+      "validation_status": [
+        {
+          "status": "fail",
+          "count": 1
+        },
+        {
+          "status": "pass",
+          "count": 6
+        },
+        {
+          "status": "success",
+          "count": 46
+        }
+      ],
+      "daily": [
+        {
+          "day_stored": "2026-03-21",
+          "count": 3
+        },
+        {
+          "day_stored": "2026-03-22",
+          "count": 1
+        },
+        {
+          "day_stored": "2026-03-25",
+          "count": 18
+        },
+        {
+          "day_stored": "2026-03-26",
+          "count": 2
+        },
+        {
+          "day_stored": "2026-03-30",
+          "count": 2
+        },
+        {
+          "day_stored": "2026-03-31",
+          "count": 1
+        },
+        {
+          "day_stored": "2026-04-01",
+          "count": 2
+        },
+        {
+          "day_stored": "2026-04-12",
+          "count": 9
+        },
+        {
+          "day_stored": "2026-10-25",
+          "count": 6
+        },
+        {
+          "day_stored": "2026-10-29",
+          "count": 6
+        },
+        {
+          "day_stored": "2026-11-24",
+          "count": 1
+        },
+        {
+          "day_stored": "2026-11-26",
+          "count": 2
+        }
+      ],
+      "max_id": 82
+    },
+    "conversations": {
+      "retained_conversations": 5,
+      "first_created_at_utc": "2026-11-24T02:31:53.100475+00:00",
+      "last_updated_at_utc": "2026-11-27T12:10:35.116874+00:00"
+    },
+    "messages": {
+      "retained_messages": 6,
+      "conversations_with_messages": 2,
+      "messages_with_sql": 3,
+      "first_created_at_utc": "2026-11-24T02:32:02.455910+00:00",
+      "last_created_at_utc": "2026-11-26T10:01:34.142202+00:00",
+      "roles": [
+        {
+          "role": "assistant",
+          "count": 3
+        },
+        {
+          "role": "user",
+          "count": 3
+        }
+      ],
+      "statuses": [
+        {
+          "status": "<null>",
+          "count": 3
+        },
+        {
+          "status": "execute_failed",
+          "count": 1
+        },
+        {
+          "status": "success",
+          "count": 2
+        }
+      ],
+      "daily": [
+        {
+          "day_utc": "2026-11-24",
+          "count": 2
+        },
+        {
+          "day_utc": "2026-11-26",
+          "count": 4
+        }
+      ]
+    },
+    "feedback_rows": 0,
+    "sqlite_user_version": 1
+  },
+  "generation_log": {
+    "source": "logs/app.log",
+    "exists": true,
+    "scope_warning": "日志包含自动化测试和手工运行；调用日志不是去重请求，也不是生产 QPS。",
+    "file_size_bytes": 5006196,
+    "generation_invocation_log_entries": 815,
+    "first_logged_at_local": "2026-12-01 13:57:33.176",
+    "last_logged_at_local": "2026-12-02 09:46:20.692",
+    "entry_types": {
+      "async": 128,
+      "sync": 687
+    },
+    "distinct_logged_query_fingerprints": 10,
+    "note": "同一 query_id 可对应同步、异步或重试入口；不得以指纹数推断独立用户数或生产请求数。"
+  },
+  "neo4j": {
+    "source": "configured_neo4j",
+    "read_only_queries": true,
+    "scope_warning": "图谱规模仅是当前 Neo4j 已装载子图，不等于真实数据库对象总数或生产事件量。",
+    "status": "queried",
+    "database_name": "neo4j",
+    "total_nodes": 364,
+    "total_relationships": 571,
+    "node_labels": [
+      {
+        "label": "Column",
+        "count": 290
+      },
+      {
+        "label": "Database",
+        "count": 2
+      },
+      {
+        "label": "Layer",
+        "count": 6
+      },
+      {
+        "label": "Process",
+        "count": 1
+      },
+      {
+        "label": "SqlVersion",
+        "count": 35
+      },
+      {
+        "label": "Table",
+        "count": 30
+      }
+    ],
+    "relationship_types": [
+      {
+        "type": "CONTAINS",
+        "count": 161
+      },
+      {
+        "type": "DEPENDS_ON",
+        "count": 49
+      },
+      {
+        "type": "DERIVES_TO",
+        "count": 126
+      },
+      {
+        "type": "HAS_COLUMN",
+        "count": 161
+      },
+      {
+        "type": "HAS_SQL_VERSION",
+        "count": 35
+      },
+      {
+        "type": "HAS_TABLE",
+        "count": 14
+      },
+      {
+        "type": "READS",
+        "count": 14
+      },
+      {
+        "type": "WRITES",
+        "count": 11
+      }
+    ]
+  },
+  "production_metrics": {
+    "request_qps": "unknown",
+    "task_volume": "unknown",
+    "async_event_volume": "unknown",
+    "external_subscriber_count": "unknown",
+    "reason": "代码与本机证据不能代表尚未提供的生产监控和订阅方清单。"
+  }
+}

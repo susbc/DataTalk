@@ -1,0 +1,1888 @@
+{
+  "generated_at": "2026-12-02T01:45:36.759701+00:00",
+  "isolation": "每个引擎使用独立会话 ID、SQLite ContextManager 和 Agent 实例；未执行生产双写",
+  "comparison_projection": "排除 Legacy 循环别名 all_artifacts、独立执行的 source_info.updated_at 及列出的编排诊断；顶层 Artifacts、SQL、completed_tasks、错误与上下文仍逐项比较",
+  "ignored_diagnostics": [
+    "agent_calls",
+    "agent_latency_ms",
+    "orchestrator_latency_ms",
+    "route",
+    "run_id",
+    "thread_id",
+    "workflow_engine"
+  ],
+  "scenario_count": 8,
+  "passed": true,
+  "results": [
+    {
+      "scenario": "metadata_qa",
+      "response_equal": true,
+      "intent_equal": true,
+      "sql_equal": true,
+      "artifacts_equal": true,
+      "error_equal": true,
+      "context_equal": true,
+      "legacy_response": {
+        "agent": "metadata_qa_agent",
+        "artifacts": [
+          {
+            "data": {
+              "source_info": {
+                "is_complete": true,
+                "note": "表示 Neo4j 知识图谱中已导入的表，不一定等于实际数据库全部表",
+                "source": "neo4j"
+              },
+              "tables": 0
+            },
+            "type": "graph_stats"
+          }
+        ],
+        "content": "当前查询范围内共有 **0 张表**。\n\n数据来源：**Neo4j 知识图谱**（完整数据，更新时间：2026-12-02 09:45:36，表示 Neo4j 知识图谱中已导入的表，不一定等于实际数据库全部表）。Neo4j 知识图谱中已导入 0 张表；统计数量：0",
+        "context_update": {
+          "task": {
+            "agent": "metadata_qa_agent",
+            "database_connection_id": null,
+            "intent": "metadata_qa"
+          }
+        },
+        "data": {
+          "count": 0,
+          "database_id": null
+        },
+        "diagnostics": {
+          "source_info": {
+            "is_complete": true,
+            "note": "表示 Neo4j 知识图谱中已导入的表，不一定等于实际数据库全部表",
+            "source": "neo4j"
+          }
+        },
+        "error": null,
+        "intent": "metadata_qa",
+        "message_id": "message-metadata_qa",
+        "status": "completed",
+        "suggestions": []
+      },
+      "langgraph_response": {
+        "agent": "metadata_qa_agent",
+        "artifacts": [
+          {
+            "data": {
+              "source_info": {
+                "is_complete": true,
+                "note": "表示 Neo4j 知识图谱中已导入的表，不一定等于实际数据库全部表",
+                "source": "neo4j"
+              },
+              "tables": 0
+            },
+            "type": "graph_stats"
+          }
+        ],
+        "content": "当前查询范围内共有 **0 张表**。\n\n数据来源：**Neo4j 知识图谱**（完整数据，更新时间：2026-12-02 09:45:36，表示 Neo4j 知识图谱中已导入的表，不一定等于实际数据库全部表）。Neo4j 知识图谱中已导入 0 张表；统计数量：0",
+        "context_update": {
+          "task": {
+            "agent": "metadata_qa_agent",
+            "database_connection_id": null,
+            "intent": "metadata_qa"
+          }
+        },
+        "data": {
+          "count": 0,
+          "database_id": null
+        },
+        "diagnostics": {
+          "source_info": {
+            "is_complete": true,
+            "note": "表示 Neo4j 知识图谱中已导入的表，不一定等于实际数据库全部表",
+            "source": "neo4j"
+          }
+        },
+        "error": null,
+        "intent": "metadata_qa",
+        "message_id": "message-metadata_qa",
+        "status": "completed",
+        "suggestions": []
+      },
+      "legacy_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [],
+        "recent_tables": [],
+        "task": {
+          "agent": "metadata_qa_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": null,
+          "intent": "metadata_qa",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": null,
+          "tables": []
+        },
+        "version": 1
+      },
+      "langgraph_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [],
+        "recent_tables": [],
+        "task": {
+          "agent": "metadata_qa_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": null,
+          "intent": "metadata_qa",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": null,
+          "tables": []
+        },
+        "version": 1
+      },
+      "passed": true
+    },
+    {
+      "scenario": "sql_generation",
+      "response_equal": true,
+      "intent_equal": true,
+      "sql_equal": true,
+      "artifacts_equal": true,
+      "error_equal": true,
+      "context_equal": true,
+      "legacy_response": {
+        "agent": "sql_generation_agent",
+        "artifacts": [
+          {
+            "data": {
+              "allowed_schemas": null,
+              "allowed_tables": [
+                "orders"
+              ],
+              "content_sha256": null,
+              "database_id": null,
+              "dialect": "mysql",
+              "history_id": 1,
+              "semantic_version": null,
+              "sql": "SELECT COUNT(*) FROM orders",
+              "user_query": "查询最近 7 天订单数量",
+              "validation": {
+                "valid": true
+              }
+            },
+            "type": "sql"
+          }
+        ],
+        "content": "已根据你的需求生成 SQL，可执行查看结果。",
+        "context_update": {
+          "task": {
+            "agent": "sql_generation_agent",
+            "database_connection_id": null,
+            "dialect": "mysql",
+            "intent": "sql_generate",
+            "requirement": "查询最近 7 天订单数量",
+            "sql": "SELECT COUNT(*) FROM orders",
+            "tables": [
+              "orders"
+            ]
+          }
+        },
+        "data": {
+          "database_id": null,
+          "dialect": "mysql",
+          "history_id": 1,
+          "sql": "SELECT COUNT(*) FROM orders",
+          "thinking": null,
+          "validation": {
+            "valid": true
+          }
+        },
+        "diagnostics": {
+          "executable": null,
+          "generation_status": "success",
+          "validation_valid": true
+        },
+        "error": null,
+        "intent": "sql_generate",
+        "message_id": "message-sql_generation",
+        "status": "completed",
+        "suggestions": [
+          "执行 SQL 查看结果",
+          "继续修改查询条件"
+        ]
+      },
+      "langgraph_response": {
+        "agent": "sql_generation_agent",
+        "artifacts": [
+          {
+            "data": {
+              "allowed_schemas": null,
+              "allowed_tables": [
+                "orders"
+              ],
+              "content_sha256": null,
+              "database_id": null,
+              "dialect": "mysql",
+              "history_id": 1,
+              "semantic_version": null,
+              "sql": "SELECT COUNT(*) FROM orders",
+              "user_query": "查询最近 7 天订单数量",
+              "validation": {
+                "valid": true
+              }
+            },
+            "type": "sql"
+          }
+        ],
+        "content": "已根据你的需求生成 SQL，可执行查看结果。",
+        "context_update": {
+          "task": {
+            "agent": "sql_generation_agent",
+            "database_connection_id": null,
+            "dialect": "mysql",
+            "intent": "sql_generate",
+            "requirement": "查询最近 7 天订单数量",
+            "sql": "SELECT COUNT(*) FROM orders",
+            "tables": [
+              "orders"
+            ]
+          }
+        },
+        "data": {
+          "database_id": null,
+          "dialect": "mysql",
+          "history_id": 1,
+          "sql": "SELECT COUNT(*) FROM orders",
+          "thinking": null,
+          "validation": {
+            "valid": true
+          }
+        },
+        "diagnostics": {
+          "executable": null,
+          "generation_status": "success",
+          "validation_valid": true
+        },
+        "error": null,
+        "intent": "sql_generate",
+        "message_id": "message-sql_generation",
+        "status": "completed",
+        "suggestions": [
+          "执行 SQL 查看结果",
+          "继续修改查询条件"
+        ]
+      },
+      "legacy_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [
+          "SELECT COUNT(*) FROM orders"
+        ],
+        "recent_tables": [
+          "orders"
+        ],
+        "task": {
+          "agent": "sql_generation_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": "mysql",
+          "intent": "sql_generate",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": "查询最近 7 天订单数量",
+          "sql": "SELECT COUNT(*) FROM orders",
+          "tables": [
+            "orders"
+          ]
+        },
+        "version": 1
+      },
+      "langgraph_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [
+          "SELECT COUNT(*) FROM orders"
+        ],
+        "recent_tables": [
+          "orders"
+        ],
+        "task": {
+          "agent": "sql_generation_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": "mysql",
+          "intent": "sql_generate",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": "查询最近 7 天订单数量",
+          "sql": "SELECT COUNT(*) FROM orders",
+          "tables": [
+            "orders"
+          ]
+        },
+        "version": 1
+      },
+      "passed": true
+    },
+    {
+      "scenario": "sql_optimization",
+      "response_equal": true,
+      "intent_equal": true,
+      "sql_equal": true,
+      "artifacts_equal": true,
+      "error_equal": true,
+      "context_equal": true,
+      "legacy_response": {
+        "agent": "sql_optimization_agent",
+        "artifacts": [
+          {
+            "data": {
+              "changes": [],
+              "dialect": "mysql",
+              "execution_candidate": false,
+              "expected_benefit": "LLM 不可用，仅提供静态分析建议",
+              "issues": [
+                {
+                  "description": "使用 SELECT * 会读取不必要的字段，增加 IO 和网络传输开销",
+                  "location": "SELECT 子句",
+                  "severity": "medium",
+                  "suggestion": "明确列出需要的字段，避免读取不必要的数据",
+                  "type": "select_star"
+                },
+                {
+                  "description": "查询缺少 WHERE 过滤条件和 LIMIT，可能存在全表扫描风险",
+                  "location": "WHERE 子句",
+                  "severity": "high",
+                  "suggestion": "添加适当的过滤条件或 LIMIT，避免全表扫描",
+                  "type": "full_table_scan"
+                }
+              ],
+              "optimized_sql": "SELECT * FROM users",
+              "original_sql": "SELECT * FROM users",
+              "requires_validation": [
+                "所有优化建议需人工评估"
+              ],
+              "semantic_check": {
+                "differences": {},
+                "equivalent": true,
+                "note": "SQL 未修改",
+                "risk_level": "none"
+              },
+              "validation": {
+                "errors": [],
+                "valid": true,
+                "warnings": [
+                  "L1:P1 [AM04] Query produces an unknown number of result columns.",
+                  "L1:P20 [LT12] Files must end with a single trailing newline.",
+                  "查询没有 WHERE 或 LIMIT 条件，可能导致全表扫描"
+                ]
+              }
+            },
+            "type": "optimization_report"
+          }
+        ],
+        "content": "## SQL 优化分析报告\n\n**数据库方言**：mysql\n\n### 发现 2 个潜在问题\n\n🟡 **select_star**（medium）\n使用 SELECT * 会读取不必要的字段，增加 IO 和网络传输开销\n\n💡 明确列出需要的字段，避免读取不必要的数据\n\n🔴 **full_table_scan**（high）\n查询缺少 WHERE 过滤条件和 LIMIT，可能存在全表扫描风险\n\n💡 添加适当的过滤条件或 LIMIT，避免全表扫描\n\n\n### 预期收益\nLLM 不可用，仅提供静态分析建议\n\n### 需要实际执行验证\n\n- 所有优化建议需人工评估",
+        "context_update": {
+          "task": {
+            "agent": "sql_optimization_agent",
+            "dialect": "mysql",
+            "intent": "sql_optimize",
+            "sql": "SELECT * FROM users"
+          }
+        },
+        "data": {
+          "changes": [],
+          "dialect": "mysql",
+          "execution_candidate": false,
+          "expected_benefit": "LLM 不可用，仅提供静态分析建议",
+          "issues": [
+            {
+              "description": "使用 SELECT * 会读取不必要的字段，增加 IO 和网络传输开销",
+              "location": "SELECT 子句",
+              "severity": "medium",
+              "suggestion": "明确列出需要的字段，避免读取不必要的数据",
+              "type": "select_star"
+            },
+            {
+              "description": "查询缺少 WHERE 过滤条件和 LIMIT，可能存在全表扫描风险",
+              "location": "WHERE 子句",
+              "severity": "high",
+              "suggestion": "添加适当的过滤条件或 LIMIT，避免全表扫描",
+              "type": "full_table_scan"
+            }
+          ],
+          "optimized_sql": "SELECT * FROM users",
+          "original_sql": "SELECT * FROM users",
+          "requires_validation": [
+            "所有优化建议需人工评估"
+          ],
+          "semantic_check": {
+            "differences": {},
+            "equivalent": true,
+            "note": "SQL 未修改",
+            "risk_level": "none"
+          },
+          "validation": {
+            "errors": [],
+            "valid": true,
+            "warnings": [
+              "L1:P1 [AM04] Query produces an unknown number of result columns.",
+              "L1:P20 [LT12] Files must end with a single trailing newline.",
+              "查询没有 WHERE 或 LIMIT 条件，可能导致全表扫描"
+            ]
+          }
+        },
+        "diagnostics": {
+          "llm_issue_count": 2,
+          "semantic_equivalent": true,
+          "semantic_risk": "none",
+          "static_issue_count": 2,
+          "validation_valid": true
+        },
+        "error": null,
+        "intent": "sql_optimize",
+        "message_id": "message-sql_optimization",
+        "status": "completed",
+        "suggestions": [
+          "人工核对优化候选与业务语义",
+          "提供执行计划以进一步分析"
+        ]
+      },
+      "langgraph_response": {
+        "agent": "sql_optimization_agent",
+        "artifacts": [
+          {
+            "data": {
+              "changes": [],
+              "dialect": "mysql",
+              "execution_candidate": false,
+              "expected_benefit": "LLM 不可用，仅提供静态分析建议",
+              "issues": [
+                {
+                  "description": "使用 SELECT * 会读取不必要的字段，增加 IO 和网络传输开销",
+                  "location": "SELECT 子句",
+                  "severity": "medium",
+                  "suggestion": "明确列出需要的字段，避免读取不必要的数据",
+                  "type": "select_star"
+                },
+                {
+                  "description": "查询缺少 WHERE 过滤条件和 LIMIT，可能存在全表扫描风险",
+                  "location": "WHERE 子句",
+                  "severity": "high",
+                  "suggestion": "添加适当的过滤条件或 LIMIT，避免全表扫描",
+                  "type": "full_table_scan"
+                }
+              ],
+              "optimized_sql": "SELECT * FROM users",
+              "original_sql": "SELECT * FROM users",
+              "requires_validation": [
+                "所有优化建议需人工评估"
+              ],
+              "semantic_check": {
+                "differences": {},
+                "equivalent": true,
+                "note": "SQL 未修改",
+                "risk_level": "none"
+              },
+              "validation": {
+                "errors": [],
+                "valid": true,
+                "warnings": [
+                  "L1:P1 [AM04] Query produces an unknown number of result columns.",
+                  "L1:P20 [LT12] Files must end with a single trailing newline.",
+                  "查询没有 WHERE 或 LIMIT 条件，可能导致全表扫描"
+                ]
+              }
+            },
+            "type": "optimization_report"
+          }
+        ],
+        "content": "## SQL 优化分析报告\n\n**数据库方言**：mysql\n\n### 发现 2 个潜在问题\n\n🟡 **select_star**（medium）\n使用 SELECT * 会读取不必要的字段，增加 IO 和网络传输开销\n\n💡 明确列出需要的字段，避免读取不必要的数据\n\n🔴 **full_table_scan**（high）\n查询缺少 WHERE 过滤条件和 LIMIT，可能存在全表扫描风险\n\n💡 添加适当的过滤条件或 LIMIT，避免全表扫描\n\n\n### 预期收益\nLLM 不可用，仅提供静态分析建议\n\n### 需要实际执行验证\n\n- 所有优化建议需人工评估",
+        "context_update": {
+          "task": {
+            "agent": "sql_optimization_agent",
+            "dialect": "mysql",
+            "intent": "sql_optimize",
+            "sql": "SELECT * FROM users"
+          }
+        },
+        "data": {
+          "changes": [],
+          "dialect": "mysql",
+          "execution_candidate": false,
+          "expected_benefit": "LLM 不可用，仅提供静态分析建议",
+          "issues": [
+            {
+              "description": "使用 SELECT * 会读取不必要的字段，增加 IO 和网络传输开销",
+              "location": "SELECT 子句",
+              "severity": "medium",
+              "suggestion": "明确列出需要的字段，避免读取不必要的数据",
+              "type": "select_star"
+            },
+            {
+              "description": "查询缺少 WHERE 过滤条件和 LIMIT，可能存在全表扫描风险",
+              "location": "WHERE 子句",
+              "severity": "high",
+              "suggestion": "添加适当的过滤条件或 LIMIT，避免全表扫描",
+              "type": "full_table_scan"
+            }
+          ],
+          "optimized_sql": "SELECT * FROM users",
+          "original_sql": "SELECT * FROM users",
+          "requires_validation": [
+            "所有优化建议需人工评估"
+          ],
+          "semantic_check": {
+            "differences": {},
+            "equivalent": true,
+            "note": "SQL 未修改",
+            "risk_level": "none"
+          },
+          "validation": {
+            "errors": [],
+            "valid": true,
+            "warnings": [
+              "L1:P1 [AM04] Query produces an unknown number of result columns.",
+              "L1:P20 [LT12] Files must end with a single trailing newline.",
+              "查询没有 WHERE 或 LIMIT 条件，可能导致全表扫描"
+            ]
+          }
+        },
+        "diagnostics": {
+          "llm_issue_count": 2,
+          "semantic_equivalent": true,
+          "semantic_risk": "none",
+          "static_issue_count": 2,
+          "validation_valid": true
+        },
+        "error": null,
+        "intent": "sql_optimize",
+        "message_id": "message-sql_optimization",
+        "status": "completed",
+        "suggestions": [
+          "人工核对优化候选与业务语义",
+          "提供执行计划以进一步分析"
+        ]
+      },
+      "legacy_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [
+          "SELECT * FROM users"
+        ],
+        "recent_tables": [],
+        "task": {
+          "agent": "sql_optimization_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": "mysql",
+          "intent": "sql_optimize",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": "SELECT * FROM users",
+          "tables": []
+        },
+        "version": 1
+      },
+      "langgraph_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [
+          "SELECT * FROM users"
+        ],
+        "recent_tables": [],
+        "task": {
+          "agent": "sql_optimization_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": "mysql",
+          "intent": "sql_optimize",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": "SELECT * FROM users",
+          "tables": []
+        },
+        "version": 1
+      },
+      "passed": true
+    },
+    {
+      "scenario": "dialect_conversion",
+      "response_equal": true,
+      "intent_equal": true,
+      "sql_equal": true,
+      "artifacts_equal": true,
+      "error_equal": true,
+      "context_equal": true,
+      "legacy_response": {
+        "agent": "dialect_conversion_agent",
+        "artifacts": [
+          {
+            "data": {
+              "auto_resolved_issues": [],
+              "changes": [],
+              "compatibility_issues": [],
+              "compatibility_notes": [
+                "JSON：函数与索引能力取决于 MySQL 具体版本",
+                "WINDOW：窗口函数要求 MySQL 8.0+"
+              ],
+              "conversion_status": "converted",
+              "converted_sql": "SELECT\n  id\nFROM users",
+              "executable": false,
+              "llm": {
+                "attempted": false,
+                "error": null
+              },
+              "method": "sqlglot_ast",
+              "registry": {
+                "coverage": "常见兼容性规则，非目标数据库完整能力证明",
+                "source_baseline": "Hive 3.x 常用查询能力基线",
+                "target_baseline": "MySQL 8.x 常用能力基线",
+                "version": "phase2-v1"
+              },
+              "requires_validation": [
+                "在目标数据库核对语法、返回结果、NULL/时区及返回类型"
+              ],
+              "semantic_check": {
+                "differences": {},
+                "equivalence_proven": false,
+                "note": "关系语义特征一致，但这不构成查询结果等价证明，仍需目标库验证。",
+                "risk_level": "none",
+                "signature_consistent": true,
+                "source_signature": {
+                  "aggregations": [],
+                  "columns": [
+                    "id"
+                  ],
+                  "distinct": false,
+                  "filters": [],
+                  "group_by": [],
+                  "having": [],
+                  "joins": [],
+                  "limit": null,
+                  "order_by": [],
+                  "tables": [
+                    "users"
+                  ]
+                },
+                "target_signature": {
+                  "aggregations": [],
+                  "columns": [
+                    "id"
+                  ],
+                  "distinct": false,
+                  "filters": [],
+                  "group_by": [],
+                  "having": [],
+                  "joins": [],
+                  "limit": null,
+                  "order_by": [],
+                  "tables": [
+                    "users"
+                  ]
+                }
+              },
+              "source_dialect": "hive",
+              "source_sql": "SELECT id FROM users",
+              "target_dialect": "mysql",
+              "validation": {
+                "errors": [],
+                "execution_authorized": false,
+                "read_only": true,
+                "valid": true,
+                "warnings": [
+                  "L1:P1 [LT09] Select targets should be on a new line unless there is only one select target.",
+                  "L2:P1 [LT02] Expected indent of 4 spaces.",
+                  "L3:P11 [LT12] Files must end with a single trailing newline."
+                ]
+              }
+            },
+            "type": "dialect_conversion"
+          }
+        ],
+        "content": "## SQL 方言转换\n**hive → mysql**：转换完成（仍需目标库验证）\n\n### 兼容性说明\n- JSON：函数与索引能力取决于 MySQL 具体版本\n- WINDOW：窗口函数要求 MySQL 8.0+\n\n转换结果仅完成静态检查，不构成业务结果等价证明或直接执行授权。",
+        "context_update": {
+          "task": {
+            "agent": "dialect_conversion_agent",
+            "conversion_status": "converted",
+            "dialect": "mysql",
+            "intent": "sql_convert",
+            "source_dialect": "hive",
+            "sql": "SELECT\n  id\nFROM users",
+            "target_dialect": "mysql"
+          }
+        },
+        "data": {
+          "auto_resolved_issues": [],
+          "changes": [],
+          "compatibility_issues": [],
+          "compatibility_notes": [
+            "JSON：函数与索引能力取决于 MySQL 具体版本",
+            "WINDOW：窗口函数要求 MySQL 8.0+"
+          ],
+          "conversion_status": "converted",
+          "converted_sql": "SELECT\n  id\nFROM users",
+          "executable": false,
+          "llm": {
+            "attempted": false,
+            "error": null
+          },
+          "method": "sqlglot_ast",
+          "registry": {
+            "coverage": "常见兼容性规则，非目标数据库完整能力证明",
+            "source_baseline": "Hive 3.x 常用查询能力基线",
+            "target_baseline": "MySQL 8.x 常用能力基线",
+            "version": "phase2-v1"
+          },
+          "requires_validation": [
+            "在目标数据库核对语法、返回结果、NULL/时区及返回类型"
+          ],
+          "semantic_check": {
+            "differences": {},
+            "equivalence_proven": false,
+            "note": "关系语义特征一致，但这不构成查询结果等价证明，仍需目标库验证。",
+            "risk_level": "none",
+            "signature_consistent": true,
+            "source_signature": {
+              "aggregations": [],
+              "columns": [
+                "id"
+              ],
+              "distinct": false,
+              "filters": [],
+              "group_by": [],
+              "having": [],
+              "joins": [],
+              "limit": null,
+              "order_by": [],
+              "tables": [
+                "users"
+              ]
+            },
+            "target_signature": {
+              "aggregations": [],
+              "columns": [
+                "id"
+              ],
+              "distinct": false,
+              "filters": [],
+              "group_by": [],
+              "having": [],
+              "joins": [],
+              "limit": null,
+              "order_by": [],
+              "tables": [
+                "users"
+              ]
+            }
+          },
+          "source_dialect": "hive",
+          "source_sql": "SELECT id FROM users",
+          "target_dialect": "mysql",
+          "validation": {
+            "errors": [],
+            "execution_authorized": false,
+            "read_only": true,
+            "valid": true,
+            "warnings": [
+              "L1:P1 [LT09] Select targets should be on a new line unless there is only one select target.",
+              "L2:P1 [LT02] Expected indent of 4 spaces.",
+              "L3:P11 [LT12] Files must end with a single trailing newline."
+            ]
+          }
+        },
+        "diagnostics": {
+          "conversion_status": "converted",
+          "llm_attempted": false,
+          "registry_version": "phase2-v1",
+          "semantic_signature_consistent": true,
+          "source_issue_count": 0,
+          "unresolved_issue_count": 0,
+          "validation_valid": true
+        },
+        "error": null,
+        "intent": "sql_convert",
+        "message_id": "message-dialect_conversion",
+        "status": "completed",
+        "suggestions": [
+          "在目标数据库执行 EXPLAIN 并核对结果",
+          "继续优化转换后的 SQL"
+        ]
+      },
+      "langgraph_response": {
+        "agent": "dialect_conversion_agent",
+        "artifacts": [
+          {
+            "data": {
+              "auto_resolved_issues": [],
+              "changes": [],
+              "compatibility_issues": [],
+              "compatibility_notes": [
+                "JSON：函数与索引能力取决于 MySQL 具体版本",
+                "WINDOW：窗口函数要求 MySQL 8.0+"
+              ],
+              "conversion_status": "converted",
+              "converted_sql": "SELECT\n  id\nFROM users",
+              "executable": false,
+              "llm": {
+                "attempted": false,
+                "error": null
+              },
+              "method": "sqlglot_ast",
+              "registry": {
+                "coverage": "常见兼容性规则，非目标数据库完整能力证明",
+                "source_baseline": "Hive 3.x 常用查询能力基线",
+                "target_baseline": "MySQL 8.x 常用能力基线",
+                "version": "phase2-v1"
+              },
+              "requires_validation": [
+                "在目标数据库核对语法、返回结果、NULL/时区及返回类型"
+              ],
+              "semantic_check": {
+                "differences": {},
+                "equivalence_proven": false,
+                "note": "关系语义特征一致，但这不构成查询结果等价证明，仍需目标库验证。",
+                "risk_level": "none",
+                "signature_consistent": true,
+                "source_signature": {
+                  "aggregations": [],
+                  "columns": [
+                    "id"
+                  ],
+                  "distinct": false,
+                  "filters": [],
+                  "group_by": [],
+                  "having": [],
+                  "joins": [],
+                  "limit": null,
+                  "order_by": [],
+                  "tables": [
+                    "users"
+                  ]
+                },
+                "target_signature": {
+                  "aggregations": [],
+                  "columns": [
+                    "id"
+                  ],
+                  "distinct": false,
+                  "filters": [],
+                  "group_by": [],
+                  "having": [],
+                  "joins": [],
+                  "limit": null,
+                  "order_by": [],
+                  "tables": [
+                    "users"
+                  ]
+                }
+              },
+              "source_dialect": "hive",
+              "source_sql": "SELECT id FROM users",
+              "target_dialect": "mysql",
+              "validation": {
+                "errors": [],
+                "execution_authorized": false,
+                "read_only": true,
+                "valid": true,
+                "warnings": [
+                  "L1:P1 [LT09] Select targets should be on a new line unless there is only one select target.",
+                  "L2:P1 [LT02] Expected indent of 4 spaces.",
+                  "L3:P11 [LT12] Files must end with a single trailing newline."
+                ]
+              }
+            },
+            "type": "dialect_conversion"
+          }
+        ],
+        "content": "## SQL 方言转换\n**hive → mysql**：转换完成（仍需目标库验证）\n\n### 兼容性说明\n- JSON：函数与索引能力取决于 MySQL 具体版本\n- WINDOW：窗口函数要求 MySQL 8.0+\n\n转换结果仅完成静态检查，不构成业务结果等价证明或直接执行授权。",
+        "context_update": {
+          "task": {
+            "agent": "dialect_conversion_agent",
+            "conversion_status": "converted",
+            "dialect": "mysql",
+            "intent": "sql_convert",
+            "source_dialect": "hive",
+            "sql": "SELECT\n  id\nFROM users",
+            "target_dialect": "mysql"
+          }
+        },
+        "data": {
+          "auto_resolved_issues": [],
+          "changes": [],
+          "compatibility_issues": [],
+          "compatibility_notes": [
+            "JSON：函数与索引能力取决于 MySQL 具体版本",
+            "WINDOW：窗口函数要求 MySQL 8.0+"
+          ],
+          "conversion_status": "converted",
+          "converted_sql": "SELECT\n  id\nFROM users",
+          "executable": false,
+          "llm": {
+            "attempted": false,
+            "error": null
+          },
+          "method": "sqlglot_ast",
+          "registry": {
+            "coverage": "常见兼容性规则，非目标数据库完整能力证明",
+            "source_baseline": "Hive 3.x 常用查询能力基线",
+            "target_baseline": "MySQL 8.x 常用能力基线",
+            "version": "phase2-v1"
+          },
+          "requires_validation": [
+            "在目标数据库核对语法、返回结果、NULL/时区及返回类型"
+          ],
+          "semantic_check": {
+            "differences": {},
+            "equivalence_proven": false,
+            "note": "关系语义特征一致，但这不构成查询结果等价证明，仍需目标库验证。",
+            "risk_level": "none",
+            "signature_consistent": true,
+            "source_signature": {
+              "aggregations": [],
+              "columns": [
+                "id"
+              ],
+              "distinct": false,
+              "filters": [],
+              "group_by": [],
+              "having": [],
+              "joins": [],
+              "limit": null,
+              "order_by": [],
+              "tables": [
+                "users"
+              ]
+            },
+            "target_signature": {
+              "aggregations": [],
+              "columns": [
+                "id"
+              ],
+              "distinct": false,
+              "filters": [],
+              "group_by": [],
+              "having": [],
+              "joins": [],
+              "limit": null,
+              "order_by": [],
+              "tables": [
+                "users"
+              ]
+            }
+          },
+          "source_dialect": "hive",
+          "source_sql": "SELECT id FROM users",
+          "target_dialect": "mysql",
+          "validation": {
+            "errors": [],
+            "execution_authorized": false,
+            "read_only": true,
+            "valid": true,
+            "warnings": [
+              "L1:P1 [LT09] Select targets should be on a new line unless there is only one select target.",
+              "L2:P1 [LT02] Expected indent of 4 spaces.",
+              "L3:P11 [LT12] Files must end with a single trailing newline."
+            ]
+          }
+        },
+        "diagnostics": {
+          "conversion_status": "converted",
+          "llm_attempted": false,
+          "registry_version": "phase2-v1",
+          "semantic_signature_consistent": true,
+          "source_issue_count": 0,
+          "unresolved_issue_count": 0,
+          "validation_valid": true
+        },
+        "error": null,
+        "intent": "sql_convert",
+        "message_id": "message-dialect_conversion",
+        "status": "completed",
+        "suggestions": [
+          "在目标数据库执行 EXPLAIN 并核对结果",
+          "继续优化转换后的 SQL"
+        ]
+      },
+      "legacy_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [
+          "SELECT\n  id\nFROM users"
+        ],
+        "recent_tables": [],
+        "task": {
+          "agent": "dialect_conversion_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": "mysql",
+          "intent": "sql_convert",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": "SELECT\n  id\nFROM users",
+          "tables": []
+        },
+        "version": 1
+      },
+      "langgraph_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [
+          "SELECT\n  id\nFROM users"
+        ],
+        "recent_tables": [],
+        "task": {
+          "agent": "dialect_conversion_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": "mysql",
+          "intent": "sql_convert",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": "SELECT\n  id\nFROM users",
+          "tables": []
+        },
+        "version": 1
+      },
+      "passed": true
+    },
+    {
+      "scenario": "fallback",
+      "response_equal": true,
+      "intent_equal": true,
+      "sql_equal": true,
+      "artifacts_equal": true,
+      "error_equal": true,
+      "context_equal": true,
+      "legacy_response": {
+        "agent": "fallback_agent",
+        "artifacts": [],
+        "content": "我可以帮你查询数据库元数据、生成 SQL、优化 SQL 或转换 SQL 方言。请直接描述你的需求，例如：「当前数据库有哪些表？」或「查询最近 7 天订单数量」。",
+        "context_update": {},
+        "data": {},
+        "diagnostics": {},
+        "error": null,
+        "intent": "general_chat",
+        "message_id": "message-fallback",
+        "status": "completed",
+        "suggestions": []
+      },
+      "langgraph_response": {
+        "agent": "fallback_agent",
+        "artifacts": [],
+        "content": "我可以帮你查询数据库元数据、生成 SQL、优化 SQL 或转换 SQL 方言。请直接描述你的需求，例如：「当前数据库有哪些表？」或「查询最近 7 天订单数量」。",
+        "context_update": {},
+        "data": {},
+        "diagnostics": {},
+        "error": null,
+        "intent": "general_chat",
+        "message_id": "message-fallback",
+        "status": "completed",
+        "suggestions": []
+      },
+      "legacy_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [],
+        "recent_tables": [],
+        "task": {
+          "agent": null,
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": null,
+          "intent": null,
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": null,
+          "tables": []
+        },
+        "version": 1
+      },
+      "langgraph_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [],
+        "recent_tables": [],
+        "task": {
+          "agent": null,
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": null,
+          "intent": null,
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": null,
+          "tables": []
+        },
+        "version": 1
+      },
+      "passed": true
+    },
+    {
+      "scenario": "clarification",
+      "response_equal": true,
+      "intent_equal": true,
+      "sql_equal": true,
+      "artifacts_equal": true,
+      "error_equal": true,
+      "context_equal": true,
+      "legacy_response": {
+        "agent": "router",
+        "artifacts": [
+          {
+            "data": {
+              "question": "请明确要查询的表和字段。"
+            },
+            "type": "clarification"
+          }
+        ],
+        "content": "请明确要查询的表和字段。",
+        "context_update": {
+          "task": {
+            "last_route": {
+              "action": "clarify",
+              "agent": "router",
+              "clarification_question": "请明确要查询的表和字段。",
+              "confidence": 0.0,
+              "context_reference": {},
+              "diagnostics": {},
+              "intent": "clarify",
+              "need_clarification": true,
+              "parameters": {},
+              "reason": "",
+              "sub_tasks": []
+            }
+          }
+        },
+        "data": {},
+        "diagnostics": {},
+        "error": null,
+        "intent": "clarify",
+        "message_id": "message-clarification",
+        "status": "waiting_for_input",
+        "suggestions": []
+      },
+      "langgraph_response": {
+        "agent": "router",
+        "artifacts": [
+          {
+            "data": {
+              "question": "请明确要查询的表和字段。"
+            },
+            "type": "clarification"
+          }
+        ],
+        "content": "请明确要查询的表和字段。",
+        "context_update": {
+          "task": {
+            "last_route": {
+              "action": "clarify",
+              "agent": "router",
+              "clarification_question": "请明确要查询的表和字段。",
+              "confidence": 0.0,
+              "context_reference": {},
+              "diagnostics": {},
+              "intent": "clarify",
+              "need_clarification": true,
+              "parameters": {},
+              "reason": "",
+              "sub_tasks": []
+            }
+          }
+        },
+        "data": {},
+        "diagnostics": {},
+        "error": null,
+        "intent": "clarify",
+        "message_id": "message-clarification",
+        "status": "waiting_for_input",
+        "suggestions": []
+      },
+      "legacy_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [],
+        "recent_tables": [],
+        "task": {
+          "agent": null,
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": null,
+          "intent": null,
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": {
+            "action": "clarify",
+            "agent": "router",
+            "clarification_question": "请明确要查询的表和字段。",
+            "confidence": 0.0,
+            "context_reference": {},
+            "diagnostics": {},
+            "intent": "clarify",
+            "need_clarification": true,
+            "parameters": {},
+            "reason": "",
+            "sub_tasks": []
+          },
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": null,
+          "tables": []
+        },
+        "version": 1
+      },
+      "langgraph_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [],
+        "recent_tables": [],
+        "task": {
+          "agent": null,
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": null,
+          "intent": null,
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": {
+            "action": "clarify",
+            "agent": "router",
+            "clarification_question": "请明确要查询的表和字段。",
+            "confidence": 0.0,
+            "context_reference": {},
+            "diagnostics": {},
+            "intent": "clarify",
+            "need_clarification": true,
+            "parameters": {},
+            "reason": "",
+            "sub_tasks": []
+          },
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": null,
+          "tables": []
+        },
+        "version": 1
+      },
+      "passed": true
+    },
+    {
+      "scenario": "missing_agent_error",
+      "response_equal": true,
+      "intent_equal": true,
+      "sql_equal": true,
+      "artifacts_equal": true,
+      "error_equal": true,
+      "context_equal": true,
+      "legacy_response": {
+        "agent": "missing_agent",
+        "artifacts": [],
+        "content": "未找到可处理意图 unknown_intent 的 Agent（missing_agent）",
+        "context_update": {},
+        "data": {},
+        "diagnostics": {},
+        "error": "未找到可处理意图 unknown_intent 的 Agent（missing_agent）",
+        "intent": "unknown_intent",
+        "message_id": "message-missing_agent_error",
+        "status": "failed",
+        "suggestions": []
+      },
+      "langgraph_response": {
+        "agent": "missing_agent",
+        "artifacts": [],
+        "content": "未找到可处理意图 unknown_intent 的 Agent（missing_agent）",
+        "context_update": {},
+        "data": {},
+        "diagnostics": {},
+        "error": "未找到可处理意图 unknown_intent 的 Agent（missing_agent）",
+        "intent": "unknown_intent",
+        "message_id": "message-missing_agent_error",
+        "status": "failed",
+        "suggestions": []
+      },
+      "legacy_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [],
+        "recent_tables": [],
+        "task": {
+          "agent": null,
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": null,
+          "intent": null,
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": null,
+          "tables": []
+        },
+        "version": 1
+      },
+      "langgraph_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [],
+        "recent_tables": [],
+        "task": {
+          "agent": null,
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": null,
+          "intent": null,
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": null,
+          "tables": []
+        },
+        "version": 1
+      },
+      "passed": true
+    },
+    {
+      "scenario": "sequential_subtasks",
+      "response_equal": true,
+      "intent_equal": true,
+      "sql_equal": true,
+      "artifacts_equal": true,
+      "error_equal": true,
+      "context_equal": true,
+      "legacy_response": {
+        "agent": "dialect_conversion_agent",
+        "artifacts": [
+          {
+            "data": {
+              "auto_resolved_issues": [],
+              "changes": [],
+              "compatibility_issues": [],
+              "compatibility_notes": [
+                "NULLS_ORDER：窗口排序的 NULLS FIRST/LAST 默认行为可能与源方言不同"
+              ],
+              "completed_tasks": [
+                {
+                  "agent": "sql_generation_agent",
+                  "index": 0,
+                  "intent": "sql_generate",
+                  "status": "completed"
+                },
+                {
+                  "agent": "dialect_conversion_agent",
+                  "index": 1,
+                  "intent": "sql_convert",
+                  "status": "completed"
+                }
+              ],
+              "conversion_status": "converted",
+              "converted_sql": "SELECT\n  COUNT(*)\nFROM orders",
+              "executable": false,
+              "llm": {
+                "attempted": false,
+                "error": null
+              },
+              "method": "sqlglot_ast",
+              "registry": {
+                "coverage": "常见兼容性规则，非目标数据库完整能力证明",
+                "source_baseline": "MySQL 8.x 常用能力基线",
+                "target_baseline": "PostgreSQL 14+ 常用能力基线",
+                "version": "phase2-v1"
+              },
+              "requires_validation": [
+                "在目标数据库核对语法、返回结果、NULL/时区及返回类型"
+              ],
+              "semantic_check": {
+                "differences": {},
+                "equivalence_proven": false,
+                "note": "关系语义特征一致，但这不构成查询结果等价证明，仍需目标库验证。",
+                "risk_level": "none",
+                "signature_consistent": true,
+                "source_signature": {
+                  "aggregations": [
+                    "count(*)"
+                  ],
+                  "columns": [],
+                  "distinct": false,
+                  "filters": [],
+                  "group_by": [],
+                  "having": [],
+                  "joins": [],
+                  "limit": null,
+                  "order_by": [],
+                  "tables": [
+                    "orders"
+                  ]
+                },
+                "target_signature": {
+                  "aggregations": [
+                    "count(*)"
+                  ],
+                  "columns": [],
+                  "distinct": false,
+                  "filters": [],
+                  "group_by": [],
+                  "having": [],
+                  "joins": [],
+                  "limit": null,
+                  "order_by": [],
+                  "tables": [
+                    "orders"
+                  ]
+                }
+              },
+              "source_dialect": "mysql",
+              "source_sql": "SELECT COUNT(*) FROM orders",
+              "target_dialect": "postgresql",
+              "validation": {
+                "errors": [],
+                "execution_authorized": false,
+                "read_only": true,
+                "valid": true,
+                "warnings": [
+                  "L1:P1 [LT09] Select targets should be on a new line unless there is only one select target.",
+                  "L2:P1 [LT02] Expected indent of 4 spaces.",
+                  "L3:P12 [LT12] Files must end with a single trailing newline."
+                ]
+              }
+            },
+            "type": "dialect_conversion"
+          }
+        ],
+        "content": "已按顺序完成 2 个子任务：sql_generate(completed)；sql_convert(completed)。\n\n## SQL 方言转换\n**mysql → postgresql**：转换完成（仍需目标库验证）\n\n### 兼容性说明\n- NULLS_ORDER：窗口排序的 NULLS FIRST/LAST 默认行为可能与源方言不同\n\n转换结果仅完成静态检查，不构成业务结果等价证明或直接执行授权。",
+        "context_update": {
+          "task": {
+            "agent": "dialect_conversion_agent",
+            "conversion_status": "converted",
+            "dialect": "postgresql",
+            "intent": "sql_convert",
+            "source_dialect": "mysql",
+            "sql": "SELECT\n  COUNT(*)\nFROM orders",
+            "target_dialect": "postgresql"
+          }
+        },
+        "data": {
+          "auto_resolved_issues": [],
+          "changes": [],
+          "compatibility_issues": [],
+          "compatibility_notes": [
+            "NULLS_ORDER：窗口排序的 NULLS FIRST/LAST 默认行为可能与源方言不同"
+          ],
+          "completed_tasks": [
+            {
+              "agent": "sql_generation_agent",
+              "index": 0,
+              "intent": "sql_generate",
+              "status": "completed"
+            },
+            {
+              "agent": "dialect_conversion_agent",
+              "index": 1,
+              "intent": "sql_convert",
+              "status": "completed"
+            }
+          ],
+          "conversion_status": "converted",
+          "converted_sql": "SELECT\n  COUNT(*)\nFROM orders",
+          "executable": false,
+          "llm": {
+            "attempted": false,
+            "error": null
+          },
+          "method": "sqlglot_ast",
+          "registry": {
+            "coverage": "常见兼容性规则，非目标数据库完整能力证明",
+            "source_baseline": "MySQL 8.x 常用能力基线",
+            "target_baseline": "PostgreSQL 14+ 常用能力基线",
+            "version": "phase2-v1"
+          },
+          "requires_validation": [
+            "在目标数据库核对语法、返回结果、NULL/时区及返回类型"
+          ],
+          "semantic_check": {
+            "differences": {},
+            "equivalence_proven": false,
+            "note": "关系语义特征一致，但这不构成查询结果等价证明，仍需目标库验证。",
+            "risk_level": "none",
+            "signature_consistent": true,
+            "source_signature": {
+              "aggregations": [
+                "count(*)"
+              ],
+              "columns": [],
+              "distinct": false,
+              "filters": [],
+              "group_by": [],
+              "having": [],
+              "joins": [],
+              "limit": null,
+              "order_by": [],
+              "tables": [
+                "orders"
+              ]
+            },
+            "target_signature": {
+              "aggregations": [
+                "count(*)"
+              ],
+              "columns": [],
+              "distinct": false,
+              "filters": [],
+              "group_by": [],
+              "having": [],
+              "joins": [],
+              "limit": null,
+              "order_by": [],
+              "tables": [
+                "orders"
+              ]
+            }
+          },
+          "source_dialect": "mysql",
+          "source_sql": "SELECT COUNT(*) FROM orders",
+          "target_dialect": "postgresql",
+          "validation": {
+            "errors": [],
+            "execution_authorized": false,
+            "read_only": true,
+            "valid": true,
+            "warnings": [
+              "L1:P1 [LT09] Select targets should be on a new line unless there is only one select target.",
+              "L2:P1 [LT02] Expected indent of 4 spaces.",
+              "L3:P12 [LT12] Files must end with a single trailing newline."
+            ]
+          }
+        },
+        "diagnostics": {
+          "conversion_status": "converted",
+          "llm_attempted": false,
+          "registry_version": "phase2-v1",
+          "semantic_signature_consistent": true,
+          "source_issue_count": 0,
+          "unresolved_issue_count": 0,
+          "validation_valid": true
+        },
+        "error": null,
+        "intent": "sql_convert",
+        "message_id": "message-sequential_subtasks",
+        "status": "completed",
+        "suggestions": [
+          "在目标数据库执行 EXPLAIN 并核对结果",
+          "继续优化转换后的 SQL"
+        ]
+      },
+      "langgraph_response": {
+        "agent": "dialect_conversion_agent",
+        "artifacts": [
+          {
+            "data": {
+              "auto_resolved_issues": [],
+              "changes": [],
+              "compatibility_issues": [],
+              "compatibility_notes": [
+                "NULLS_ORDER：窗口排序的 NULLS FIRST/LAST 默认行为可能与源方言不同"
+              ],
+              "completed_tasks": [
+                {
+                  "agent": "sql_generation_agent",
+                  "index": 0,
+                  "intent": "sql_generate",
+                  "status": "completed"
+                },
+                {
+                  "agent": "dialect_conversion_agent",
+                  "index": 1,
+                  "intent": "sql_convert",
+                  "status": "completed"
+                }
+              ],
+              "conversion_status": "converted",
+              "converted_sql": "SELECT\n  COUNT(*)\nFROM orders",
+              "executable": false,
+              "llm": {
+                "attempted": false,
+                "error": null
+              },
+              "method": "sqlglot_ast",
+              "registry": {
+                "coverage": "常见兼容性规则，非目标数据库完整能力证明",
+                "source_baseline": "MySQL 8.x 常用能力基线",
+                "target_baseline": "PostgreSQL 14+ 常用能力基线",
+                "version": "phase2-v1"
+              },
+              "requires_validation": [
+                "在目标数据库核对语法、返回结果、NULL/时区及返回类型"
+              ],
+              "semantic_check": {
+                "differences": {},
+                "equivalence_proven": false,
+                "note": "关系语义特征一致，但这不构成查询结果等价证明，仍需目标库验证。",
+                "risk_level": "none",
+                "signature_consistent": true,
+                "source_signature": {
+                  "aggregations": [
+                    "count(*)"
+                  ],
+                  "columns": [],
+                  "distinct": false,
+                  "filters": [],
+                  "group_by": [],
+                  "having": [],
+                  "joins": [],
+                  "limit": null,
+                  "order_by": [],
+                  "tables": [
+                    "orders"
+                  ]
+                },
+                "target_signature": {
+                  "aggregations": [
+                    "count(*)"
+                  ],
+                  "columns": [],
+                  "distinct": false,
+                  "filters": [],
+                  "group_by": [],
+                  "having": [],
+                  "joins": [],
+                  "limit": null,
+                  "order_by": [],
+                  "tables": [
+                    "orders"
+                  ]
+                }
+              },
+              "source_dialect": "mysql",
+              "source_sql": "SELECT COUNT(*) FROM orders",
+              "target_dialect": "postgresql",
+              "validation": {
+                "errors": [],
+                "execution_authorized": false,
+                "read_only": true,
+                "valid": true,
+                "warnings": [
+                  "L1:P1 [LT09] Select targets should be on a new line unless there is only one select target.",
+                  "L2:P1 [LT02] Expected indent of 4 spaces.",
+                  "L3:P12 [LT12] Files must end with a single trailing newline."
+                ]
+              }
+            },
+            "type": "dialect_conversion"
+          }
+        ],
+        "content": "已按顺序完成 2 个子任务：sql_generate(completed)；sql_convert(completed)。\n\n## SQL 方言转换\n**mysql → postgresql**：转换完成（仍需目标库验证）\n\n### 兼容性说明\n- NULLS_ORDER：窗口排序的 NULLS FIRST/LAST 默认行为可能与源方言不同\n\n转换结果仅完成静态检查，不构成业务结果等价证明或直接执行授权。",
+        "context_update": {
+          "task": {
+            "agent": "dialect_conversion_agent",
+            "conversion_status": "converted",
+            "dialect": "postgresql",
+            "intent": "sql_convert",
+            "source_dialect": "mysql",
+            "sql": "SELECT\n  COUNT(*)\nFROM orders",
+            "target_dialect": "postgresql"
+          }
+        },
+        "data": {
+          "auto_resolved_issues": [],
+          "changes": [],
+          "compatibility_issues": [],
+          "compatibility_notes": [
+            "NULLS_ORDER：窗口排序的 NULLS FIRST/LAST 默认行为可能与源方言不同"
+          ],
+          "completed_tasks": [
+            {
+              "agent": "sql_generation_agent",
+              "index": 0,
+              "intent": "sql_generate",
+              "status": "completed"
+            },
+            {
+              "agent": "dialect_conversion_agent",
+              "index": 1,
+              "intent": "sql_convert",
+              "status": "completed"
+            }
+          ],
+          "conversion_status": "converted",
+          "converted_sql": "SELECT\n  COUNT(*)\nFROM orders",
+          "executable": false,
+          "llm": {
+            "attempted": false,
+            "error": null
+          },
+          "method": "sqlglot_ast",
+          "registry": {
+            "coverage": "常见兼容性规则，非目标数据库完整能力证明",
+            "source_baseline": "MySQL 8.x 常用能力基线",
+            "target_baseline": "PostgreSQL 14+ 常用能力基线",
+            "version": "phase2-v1"
+          },
+          "requires_validation": [
+            "在目标数据库核对语法、返回结果、NULL/时区及返回类型"
+          ],
+          "semantic_check": {
+            "differences": {},
+            "equivalence_proven": false,
+            "note": "关系语义特征一致，但这不构成查询结果等价证明，仍需目标库验证。",
+            "risk_level": "none",
+            "signature_consistent": true,
+            "source_signature": {
+              "aggregations": [
+                "count(*)"
+              ],
+              "columns": [],
+              "distinct": false,
+              "filters": [],
+              "group_by": [],
+              "having": [],
+              "joins": [],
+              "limit": null,
+              "order_by": [],
+              "tables": [
+                "orders"
+              ]
+            },
+            "target_signature": {
+              "aggregations": [
+                "count(*)"
+              ],
+              "columns": [],
+              "distinct": false,
+              "filters": [],
+              "group_by": [],
+              "having": [],
+              "joins": [],
+              "limit": null,
+              "order_by": [],
+              "tables": [
+                "orders"
+              ]
+            }
+          },
+          "source_dialect": "mysql",
+          "source_sql": "SELECT COUNT(*) FROM orders",
+          "target_dialect": "postgresql",
+          "validation": {
+            "errors": [],
+            "execution_authorized": false,
+            "read_only": true,
+            "valid": true,
+            "warnings": [
+              "L1:P1 [LT09] Select targets should be on a new line unless there is only one select target.",
+              "L2:P1 [LT02] Expected indent of 4 spaces.",
+              "L3:P12 [LT12] Files must end with a single trailing newline."
+            ]
+          }
+        },
+        "diagnostics": {
+          "conversion_status": "converted",
+          "llm_attempted": false,
+          "registry_version": "phase2-v1",
+          "semantic_signature_consistent": true,
+          "source_issue_count": 0,
+          "unresolved_issue_count": 0,
+          "validation_valid": true
+        },
+        "error": null,
+        "intent": "sql_convert",
+        "message_id": "message-sequential_subtasks",
+        "status": "completed",
+        "suggestions": [
+          "在目标数据库执行 EXPLAIN 并核对结果",
+          "继续优化转换后的 SQL"
+        ]
+      },
+      "legacy_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [
+          "SELECT\n  COUNT(*)\nFROM orders"
+        ],
+        "recent_tables": [],
+        "task": {
+          "agent": "dialect_conversion_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": "postgresql",
+          "intent": "sql_convert",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": "SELECT\n  COUNT(*)\nFROM orders",
+          "tables": []
+        },
+        "version": 1
+      },
+      "langgraph_context": {
+        "recent_columns": [],
+        "recent_message_ids": [],
+        "recent_sqls": [
+          "SELECT\n  COUNT(*)\nFROM orders"
+        ],
+        "recent_tables": [],
+        "task": {
+          "agent": "dialect_conversion_agent",
+          "columns": [],
+          "database_connection_id": null,
+          "database_name": null,
+          "dialect": "postgresql",
+          "intent": "sql_convert",
+          "last_execution_result": null,
+          "last_metadata_object": null,
+          "last_route": null,
+          "pending_parameters": {},
+          "requirement": null,
+          "sql": "SELECT\n  COUNT(*)\nFROM orders",
+          "tables": []
+        },
+        "version": 1
+      },
+      "passed": true
+    }
+  ]
+}

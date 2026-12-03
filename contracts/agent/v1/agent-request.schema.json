@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://datatalk.local/contracts/agent/v1/agent-request.schema.json",
+  "title": "DataTalk AgentRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "task", "user_query", "conversation_id", "message_id", "intent", "parameters", "context", "context_reference", "upstream_artifacts"],
+  "properties": {
+    "schema_version": {"const": "1.0.0"},
+    "task": {"$ref": "task-envelope.schema.json"},
+    "user_query": {"type": "string", "minLength": 1, "maxLength": 32768},
+    "conversation_id": {"$ref": "common.schema.json#/$defs/Id"},
+    "message_id": {"$ref": "common.schema.json#/$defs/Id"},
+    "intent": {"enum": ["metadata_qa", "sql_generate", "sql_optimize", "sql_convert", "general_chat", "clarify"]},
+    "parameters": {"type": "object"},
+    "context": {"type": "object"},
+    "context_reference": {"type": "object"},
+    "upstream_artifacts": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {"$ref": "common.schema.json#/$defs/Artifact"}
+    }
+  }
+}

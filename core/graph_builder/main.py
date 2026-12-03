@@ -4,6 +4,8 @@
 from typing import Optional, Dict, Any, Literal
 from loguru import logger
 
+from core.observability.instrumentation import measure_graph_pipeline
+
 from .models import SchemaExtractResult
 from .extractors import LiveDBExtractor, OfflineExtractor, OfflineJSONExtractor
 from .enrichment import generate_concepts, infer_relationships
@@ -85,6 +87,7 @@ class GraphBuilderPipeline:
         self.result = compile_join_sqls(self.result, dialect=self.dialect)
         return self
 
+    @measure_graph_pipeline
     def load(self, neo4j_client=None) -> Dict[str, int]:
         if not self.result:
             raise ValueError("请先执行 extract 操作")

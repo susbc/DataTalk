@@ -1,0 +1,18 @@
+# E0 isolated compatibility candidate; does not modify production requirements.txt.
+# Verified as an upgrade in a disposable clone of .venv, not as a clean-room lockfile.
+# The inherited langchain-classic package is removed only in that clone before installation.
+langgraph==0.6.11
+langgraph-checkpoint==2.1.2
+langgraph-checkpoint-postgres==2.0.25
+langgraph-sdk==0.2.15
+langchain==0.3.27
+langchain-core==0.3.83
+langchain-community==0.3.31
+langchain-openai==0.3.35
+langchain-text-splitters==0.3.11
+langsmith==0.3.45
+mcp==1.26.0
+a2a-sdk==0.2.16
+protobuf==4.21.12
+psycopg==3.3.9
+psycopg-pool==3.3.3

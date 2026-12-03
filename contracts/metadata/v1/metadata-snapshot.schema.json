@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://datatalk.local/contracts/metadata/v1/metadata-snapshot.schema.json",
+  "title": "DataTalk 权威元数据快照",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data_source_id", "snapshot_id", "capture_generation", "schema_version", "content_hash",
+    "captured_at", "source_updated_at", "observed_at", "snapshot_created_at",
+    "projected_at", "source", "is_complete", "parent_snapshot_id", "content"
+  ],
+  "properties": {
+    "data_source_id": {"type": "string", "minLength": 1, "maxLength": 191},
+    "snapshot_id": {"type": "string", "minLength": 1, "maxLength": 191},
+    "capture_generation": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+    "schema_version": {"const": "1.0"},
+    "content_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "captured_at": {"$ref": "#/$defs/timestamp"},
+    "source_updated_at": {"$ref": "#/$defs/nullableTimestamp"},
+    "observed_at": {"$ref": "#/$defs/timestamp"},
+    "snapshot_created_at": {"$ref": "#/$defs/timestamp"},
+    "projected_at": {"$ref": "#/$defs/nullableTimestamp"},
+    "source": {"type": "string", "minLength": 1, "maxLength": 64},
+    "is_complete": {"type": "boolean"},
+    "parent_snapshot_id": {"type": ["string", "null"], "maxLength": 191},
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["databases", "tables", "relationships", "concepts"],
+      "properties": {
+        "databases": {"type": "array", "items": {"type": "object"}},
+        "tables": {"type": "array", "items": {"type": "object"}},
+        "relationships": {"type": "array", "items": {"type": "object"}},
+        "concepts": {"type": "array", "items": {"type": "object"}}
+      }
+    }
+  },
+  "$defs": {
+    "timestamp": {"type": "number", "minimum": 0},
+    "nullableTimestamp": {"anyOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]}
+  }
+}

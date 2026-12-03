@@ -20,6 +20,9 @@ WORKBENCH_CSS = """
     :root {
         --dt-accent: #E0492F;
         --dt-accent-dark: #C23A24;
+        --dt-primary: #C23A24;
+        --dt-primary-hover: #A72F1E;
+        --dt-focus: #AA3626;
         --dt-ink: #20242B;
         --dt-muted: #6B7280;
         --dt-line: #E7E4DD;
@@ -28,11 +31,20 @@ WORKBENCH_CSS = """
         --dt-ok: #2E7D32;
         --dt-bad: #B91C1C;
         --dt-card: #FFFFFF;
+        --dt-user-panel: #F6E9E6;
+        --dt-user-line: #F0D8D2;
+        --dt-main-gutter: clamp(1rem, 4vw, 3.5rem);
     }
 
     /* ---------- 全局底色 ---------- */
     .stApp, [data-testid="stAppViewContainer"] {
         background-color: var(--dt-paper);
+    }
+    :is(.main, [data-testid="stMain"]) > :is(.block-container, [data-testid="stMainBlockContainer"]) {
+        padding: 4rem var(--dt-main-gutter) 2rem;
+    }
+    .main > .block-container:has(.stChatFloatingInputContainer) {
+        padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
     }
     [data-testid="stSidebar"] {
         background-color: var(--dt-card);
@@ -44,27 +56,31 @@ WORKBENCH_CSS = """
 
     /* ---------- 按钮基线 ---------- */
     .stButton > button {
-        transition: all .15s ease;
+        transition: background-color .15s ease, border-color .15s ease, color .15s ease;
         border-radius: 8px;
     }
     .stButton > button[kind="primary"] {
-        background-color: var(--dt-accent);
-        border-color: var(--dt-accent);
+        background-color: var(--dt-primary);
+        border-color: var(--dt-primary);
         color: #FFFFFF;
         font-weight: 600;
     }
-    .stButton > button[kind="primary"]:hover {
-        background-color: var(--dt-accent-dark);
-        border-color: var(--dt-accent-dark);
+    .stButton > button[kind="primary"]:not(:disabled):hover {
+        background-color: var(--dt-primary-hover);
+        border-color: var(--dt-primary-hover);
         color: #FFFFFF;
     }
     .stButton > button[kind="secondary"] {
         border-color: var(--dt-line);
         color: var(--dt-ink);
     }
-    .stButton > button:hover {
+    .stButton > button:not([kind="primary"]):not(:disabled):hover {
         border-color: var(--dt-accent);
         color: var(--dt-accent);
+    }
+    .stButton > button:focus-visible {
+        outline: 2px solid var(--dt-focus);
+        outline-offset: 2px;
     }
 
     /* ---------- 侧边栏三段式：顶部冻结 / 中部滚动 / 底部冻结 ---------- */
@@ -115,33 +131,69 @@ WORKBENCH_CSS = """
     [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.sb-zone-bot) > div > [data-testid="stVerticalBlock"] {
         position: relative; display: flex; flex-direction: column;
     }
-    /* 浮层卡片：白底圆角阴影，悬浮在用户块上方；弹出时覆盖侧栏内容（含顶部冻结区），
-       高度优先吃满用户块以上空间，超出内部滚动 */
-    [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.sb-zone-bot) [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap) {
+    /* 用户菜单以底部按钮为锚，矮窗口内只滚动菜单内容。 */
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot)) {
         position: absolute;
-        bottom: 58px; left: 4px; right: 4px;
+        bottom: calc(100% + 6px); inset-inline: 0;
         z-index: 1001;
-        margin: 0;
         background: var(--dt-card);
         border: 1px solid var(--dt-line);
-        border-radius: 12px;
-        box-shadow: 0 -4px 24px rgba(32,36,43,.10), 0 8px 28px rgba(32,36,43,.16);
-        max-height: calc(100vh - 130px);
+        border-radius: 14px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, .14);
+        max-height: calc(100vh - 6.5rem);
+        max-height: calc(100dvh - 6.5rem);
         overflow-y: auto;
-        padding: 8px 10px;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        padding: .55rem;
     }
-    /* 浮层内导航按钮：整行 hover 高亮 */
-    [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.sb-zone-bot) [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap) .stButton > button {
-        border-radius: 8px;
-        text-align: left;
-        padding: 4px 10px;
-        min-height: 0;
-        font-size: .88rem;
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        > div > [data-testid="stVerticalBlock"] {
+        gap: .2rem;
     }
-    [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.sb-zone-bot) [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap) .stButton > button:hover {
-        background: var(--dt-panel);
-        border-color: transparent !important;
-        color: var(--dt-ink) !important;
+    [data-testid="stSidebar"] .element-container:has(.dt-menu-wrap) { display: none; }
+    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"]:has(> :is(.dt-menu-status, .dt-menu-heading)) {
+        margin-bottom: 0;
+    }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        .stButton > button {
+        display: flex; justify-content: flex-start;
+        min-height: 36px; padding: .35rem .7rem;
+        border: 0; border-radius: 7px;
+        text-align: left; white-space: normal;
+    }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        .stButton > button p {
+        margin: 0; font-size: .875rem; line-height: 1.35;
+    }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        .stButton > button:hover {
+        background: var(--dt-panel); color: var(--dt-ink);
+    }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        .stButton > button:is([kind="primary"], [kind="primary"]:not(:disabled):hover) {
+        background: var(--dt-user-panel); color: var(--dt-ink); font-weight: 600;
+        box-shadow: inset 3px 0 var(--dt-focus);
+    }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        .stButton > button:focus-visible {
+        outline: 2px solid var(--dt-focus); outline-offset: -2px;
+    }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        [data-testid="stSelectbox"] label {
+        min-height: 0; margin-bottom: .2rem;
+    }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        :is([data-testid="stSelectbox"], [data-testid="stCheckbox"]) label p {
+        font-size: .8125rem; line-height: 1.4;
+    }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        [data-testid="stExpander"] {
+        margin-top: .35rem;
+    }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-menu-wrap):not(:has(.sb-zone-bot))
+        [data-testid="stExpander"] summary {
+        min-height: 36px; padding: .4rem .65rem;
     }
     [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.sb-zone-bot) [data-testid="element-container"]:has(.dt-user-btn),
     [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.sb-zone-bot) [data-testid="element-container"]:has(.dt-user-btn) + [data-testid="element-container"] {
@@ -225,10 +277,14 @@ WORKBENCH_CSS = """
         color: var(--dt-accent);
     }
     [data-testid="stSidebar"] .stButton > button[kind="primary"] {
-        background: var(--dt-accent);
+        background: var(--dt-primary);
         color: #FFFFFF;
         text-align: center;
-        border: 1px solid var(--dt-accent);
+        border: 1px solid var(--dt-primary);
+    }
+    [data-testid="stSidebar"] .stButton > button[kind="primary"]:not(:disabled):hover {
+        background: var(--dt-primary-hover);
+        border-color: var(--dt-primary-hover);
     }
 
     /* ---------- 会话列表：轻卡片 + 悬浮操作菜单 ---------- */
@@ -391,7 +447,7 @@ WORKBENCH_CSS = """
     }
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-overflow)
         + [data-testid="element-container"] .stButton > button:focus-visible {
-        outline: 1px solid var(--dt-line);
+        outline: 2px solid var(--dt-focus);
         outline-offset: 1px;
     }
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-overflow)
@@ -399,6 +455,13 @@ WORKBENCH_CSS = """
         margin: 0;
         line-height: 17px;
         transform: translateY(-3px);
+    }
+    @media (hover: none), (pointer: coarse) {
+        [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-overflow)
+            + [data-testid="element-container"] {
+            opacity: 1;
+            pointer-events: auto;
+        }
     }
     /* 独立浮层：绝对定位，不占会话行高度，也不使用原生展开组件。 */
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row)
@@ -487,10 +550,9 @@ WORKBENCH_CSS = """
     }
 
     /* 左下角用户入口：扁平行，不再使用厚重的描边卡片。 */
-    [data-testid="element-container"]:has(.dt-user-btn)
-        + [data-testid="element-container"] .stButton > button {
+    .element-container:has(.dt-user-btn) + .element-container .stButton > button {
         position: relative;
-        display: flex; align-items: center;
+        display: flex; align-items: center; justify-content: flex-start;
         padding: 0 6px 0 40px; min-height: 44px;
         background: transparent !important;
         border: none !important;
@@ -501,14 +563,12 @@ WORKBENCH_CSS = """
         font-size: .86rem;
         color: var(--dt-ink) !important;
     }
-    [data-testid="element-container"]:has(.dt-user-btn)
-        + [data-testid="element-container"] .stButton > button:hover {
+    .element-container:has(.dt-user-btn) + .element-container .stButton > button:hover {
         background: var(--dt-panel) !important;
         border: none !important;
         color: var(--dt-ink) !important;
     }
-    [data-testid="element-container"]:has(.dt-user-btn)
-        + [data-testid="element-container"] .stButton > button::before {
+    .element-container:has(.dt-user-btn) + .element-container .stButton > button::before {
         content: "数";
         position: absolute; left: 6px; top: 50%;
         transform: translateY(-50%);
@@ -519,30 +579,62 @@ WORKBENCH_CSS = """
     }
 
     /* ---------- 页头（全部页面统一，见 render_page_header） ---------- */
-    .dt-header {
-        display: flex; align-items: baseline; gap: 12px;
-        padding: 4px 0 12px 0; border-bottom: 1px solid var(--dt-line);
-        margin-bottom: 8px;
+    [data-testid="stMarkdownContainer"]:has(> :is(.dt-header, .dt-welcome, .dt-footer)) {
+        margin-bottom: 0;
     }
-    .dt-header-title { font-size: 1.35rem; font-weight: 700; color: var(--dt-ink); }
+    .dt-header {
+        display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px;
+        padding: 2px 0 12px; border-bottom: 1px solid var(--dt-line);
+    }
+    .dt-header-title {
+        margin: 0; padding: 0;
+        font-size: clamp(1.35rem, 2.2vw, 1.65rem); font-weight: 700;
+        line-height: 1.25; color: var(--dt-ink); overflow-wrap: anywhere;
+    }
     .dt-header-crumb { font-size: .85rem; color: var(--dt-muted); }
 
     /* ---------- 对话工作台 ---------- */
-    /* 主区按钮：不换行（示例问题等 chips） */
-    [data-testid="stMain"] .stButton > button {
-        white-space: nowrap;
+    :is(.main, [data-testid="stMain"]) .stButton > button {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    [data-testid="stHorizontalBlock"]:has(.dt-header):has([data-testid="stSelectbox"]) {
+        flex-wrap: wrap; align-items: start; gap: .6rem 1rem;
+        padding-bottom: .85rem; border-bottom: 1px solid var(--dt-line);
+    }
+    [data-testid="stHorizontalBlock"]:has(.dt-header):has([data-testid="stSelectbox"])
+        > :is([data-testid="column"], [data-testid="stColumn"]) {
+        width: auto;
+        min-width: 0;
+    }
+    [data-testid="stHorizontalBlock"]:has(.dt-header)
+        > :is([data-testid="column"], [data-testid="stColumn"]):first-child {
+        flex: 1 1 14rem;
+    }
+    [data-testid="stHorizontalBlock"]:has(.dt-header):has([data-testid="stSelectbox"])
+        > :is([data-testid="column"], [data-testid="stColumn"]):last-child {
+        flex: 0 1 16.5rem;
+    }
+    [data-testid="stHorizontalBlock"]:has(.dt-header):has([data-testid="stSelectbox"])
+        > :is([data-testid="column"], [data-testid="stColumn"]):last-child [data-testid="stVerticalBlock"] {
+        gap: .4rem;
+    }
+    [data-testid="stHorizontalBlock"]:has([data-testid="stSelectbox"]) .dt-header {
+        padding-bottom: 0;
+        border: 0;
     }
 
     /* 用户气泡：右对齐浅底圆角 */
     .dt-user-bubble {
-        background: #F6E9E6;
-        border: 1px solid #F0D8D2;
+        background: var(--dt-user-panel);
+        border: 1px solid var(--dt-user-line);
         border-radius: 12px 12px 4px 12px;
         padding: 10px 14px;
         max-width: 78%;
         margin-left: auto;
         color: var(--dt-ink);
         line-height: 1.6;
+        overflow-wrap: anywhere;
     }
 
     /* 助手卡片 */
@@ -553,7 +645,7 @@ WORKBENCH_CSS = """
     .dt-assistant-badge {
         display: inline-flex; align-items: center; justify-content: center;
         width: 26px; height: 26px; border-radius: 6px;
-        background: var(--dt-accent); color: #fff; font-size: 13px;
+        background: var(--dt-primary); color: #fff; font-size: 13px;
     }
     .dt-steps { color: var(--dt-ok); font-size: .82rem; margin: 2px 0 8px 34px; }
 
@@ -580,17 +672,37 @@ WORKBENCH_CSS = """
     .dt-result-ok { color: var(--dt-ok); font-weight: 600; }
     .dt-result-meta { color: var(--dt-muted); font-size: .82rem; }
 
-    /* 空会话欢迎卡 */
+    /* 空会话与示例问题共用窄栏，窄屏时示例可自然换行。 */
     .dt-welcome {
-        border: 1px dashed var(--dt-line);
-        border-radius: 12px;
-        background: var(--dt-card);
-        padding: 28px 32px;
-        margin: 10vh auto 24px auto;
-        max-width: 720px;
+        padding: 0 .5rem;
+        margin: clamp(1.5rem, 8vh, 5rem) auto 0;
+        max-width: 38rem;
+        text-align: center;
     }
-    .dt-welcome h3 { margin: 0 0 6px 0; color: var(--dt-ink); }
+    .dt-welcome h2 {
+        margin: 0 0 .5rem; padding: 0;
+        font-size: clamp(1.5rem, 2.7vw, 2.2rem);
+        line-height: 1.25; color: var(--dt-ink);
+    }
     .dt-welcome p { color: var(--dt-muted); margin: 0; }
+    :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(.dt-welcome)
+        + [data-testid="stHorizontalBlock"] {
+        flex-wrap: wrap; justify-content: center; gap: .5rem;
+        width: min(100%, 48rem); margin-inline: auto;
+    }
+    :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(.dt-welcome)
+        + [data-testid="stHorizontalBlock"] > :is([data-testid="column"], [data-testid="stColumn"]) {
+        flex: 0 1 8.75rem; width: 100%; min-width: 0;
+    }
+    :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(.dt-welcome)
+        + [data-testid="stHorizontalBlock"] .stButton > button {
+        min-height: 44px; padding: .4rem .35rem;
+        background: var(--dt-card);
+    }
+    :is([data-testid="element-container"], [data-testid="stElementContainer"]):has(.dt-welcome)
+        + [data-testid="stHorizontalBlock"] .stButton > button p {
+        font-size: .875rem; line-height: 1.35;
+    }
 
     /* ---------- 侧栏分组标签 / 状态行 ---------- */
     .dt-side-label {
@@ -604,18 +716,25 @@ WORKBENCH_CSS = """
         font-weight: 500;
         letter-spacing: .04em;
         line-height: 16px;
-        opacity: .78;
     }
-    .dt-dot {
-        display: inline-block; width: 8px; height: 8px;
-        border-radius: 50%; margin-right: 7px; vertical-align: 1px;
+    .dt-menu-status {
+        display: flex; align-items: center; gap: .45rem;
+        width: fit-content; max-width: 100%;
+        padding: .3rem .6rem; border-radius: 99px;
+        background: var(--dt-panel); color: var(--dt-ink);
+        font-size: .8125rem; font-weight: 600; line-height: 1.4;
+        overflow-wrap: anywhere;
     }
-    .dt-dot-ok { background: var(--dt-ok); }
-    .dt-dot-bad { background: var(--dt-bad); }
-    .dt-status-line {
-        font-size: .82rem; color: var(--dt-ink);
-        padding: 3px 0; line-height: 1.5;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    .dt-menu-status::before {
+        content: "";
+        flex: 0 0 7px; height: 7px; border-radius: 50%;
+        background: var(--dt-bad);
+    }
+    .dt-menu-status.is-ready::before { background: var(--dt-ok); }
+    .dt-menu-heading {
+        margin-top: .4rem; padding: .45rem .7rem .15rem;
+        border-top: 1px solid var(--dt-line);
+        color: var(--dt-muted); font-size: .75rem; font-weight: 600; line-height: 1.35;
     }
 
     /* ---------- 通用控件收敛 ---------- */
@@ -635,22 +754,71 @@ WORKBENCH_CSS = """
         color: var(--dt-ink) !important;
     }
 
-    /* 输入框 */
-    .stChatInput textarea {
-        border-radius: 10px !important;
-        border-color: var(--dt-line) !important;
+    /* Streamlit 1.29 的悬浮输入和 1.42 的底栏共用同一组间距。 */
+    .stChatFloatingInputContainer,
+    [data-testid="stBottom"] {
+        background: var(--dt-paper);
+    }
+    .stChatFloatingInputContainer,
+    [data-testid="stBottomBlockContainer"] {
+        padding-block: .5rem calc(.75rem + env(safe-area-inset-bottom, 0px));
+    }
+    [data-testid="stBottomBlockContainer"] { padding-inline: var(--dt-main-gutter); }
+    :is(.stChatInputContainer, div[data-testid="stChatInput"]) {
+        background: var(--dt-card);
+        border: 1px solid var(--dt-line);
+        border-radius: 12px;
+    }
+    :is(.stChatInputContainer, div[data-testid="stChatInput"]):focus-within {
+        outline: 2px solid var(--dt-focus);
+        outline-offset: 2px;
+    }
+    :is(.stChatInputContainer, div[data-testid="stChatInput"]) [data-baseweb="textarea"] {
+        background: transparent;
+        border: 0;
+    }
+    :is(.stChatInputContainer, div[data-testid="stChatInput"]) textarea {
+        min-height: 44px;
+        padding-inline-start: .75rem;
+        color: var(--dt-ink);
+        caret-color: var(--dt-ink);
+    }
+    :is(.stChatInputContainer, div[data-testid="stChatInput"]) textarea::placeholder {
+        color: var(--dt-muted);
+        opacity: 1;
+    }
+    [data-testid="stTextInput"] input::placeholder,
+    [data-testid="stTextArea"] textarea::placeholder {
+        color: var(--dt-muted);
+        -webkit-text-fill-color: var(--dt-muted);
+        opacity: 1;
+    }
+    :is(.stChatInputContainer, div[data-testid="stChatInput"]) button:not(:disabled) {
+        color: var(--dt-focus);
+    }
+    :is(.stChatInputContainer, div[data-testid="stChatInput"]) button:disabled {
+        color: var(--dt-muted);
+        opacity: .6;
     }
 
-    /* 页脚：居中弱化，跟在内容后（不钉底，避免盖住 chat_input） */
+    /* 管理页页脚跟在内容后。 */
     .dt-footer {
         text-align: center; color: var(--dt-muted);
-        font-size: .82rem; padding: 16px 0 8px 0;
+        font-size: .78rem; padding: 12px 0 4px;
         border-top: 1px solid var(--dt-line);
-        margin-top: 24px;
+        margin-top: 12px;
     }
 
-    /* 隐藏 Streamlit 默认页头留白 */
     [data-testid="stHeader"] { background: transparent; }
+    [data-testid="stDecoration"] { display: none; }
+    @media (max-width: 600px) {
+        [data-testid="stHorizontalBlock"]:has(.dt-header):has([data-testid="stSelectbox"])
+            > :is([data-testid="column"], [data-testid="stColumn"]):is(:first-child, :last-child) {
+            flex-basis: 100%;
+        }
+        .dt-welcome { margin-top: clamp(1.25rem, 6vh, 3rem); }
+        .dt-user-bubble { max-width: 92%; }
+    }
 </style>
 """
 
@@ -666,6 +834,11 @@ DARK_CSS = """
         --dt-paper: #131519;
         --dt-panel: #1E2128;
         --dt-card: #1C1F26;
+        --dt-focus: #F0977F;
+        --dt-user-panel: #352624;
+        --dt-user-line: #60443E;
+        --dt-ok: #81C88B;
+        --dt-bad: #FFA59C;
         color-scheme: dark;
     }
     .stApp, [data-testid="stAppViewContainer"] {
@@ -683,6 +856,7 @@ DARK_CSS = """
     }
     .stApp [data-testid="stCaptionContainer"],
     .stApp .stCaption { color: var(--dt-muted); }
+    .stApp :is(.dt-welcome p, .dt-header-crumb) { color: var(--dt-muted); }
     /* 按钮（非主操作） */
     .stApp .stButton > button:not([kind="primary"]) {
         background: transparent;
@@ -728,32 +902,6 @@ DARK_CSS = """
     [role="option"]:hover, [role="option"][aria-selected="true"], [role="option"][aria-selected="true"] > div {
         background-color: #2A2E37 !important;
     }
-    /* 对话输入框：白底容器是 .stChatInputContainer（textarea 是其子级，
-       data-testid="stChatInput" 直接挂在 textarea 上），连同占位符与发送按钮 */
-    .stApp .stChatInputContainer {
-        background-color: var(--dt-panel) !important;
-        border-color: var(--dt-line) !important;
-    }
-    /* 底部悬浮包装层（1.29 钉底输入框的白底外框） */
-    .stApp .stChatFloatingInputContainer {
-        background-color: var(--dt-paper) !important;
-        border-top: 1px solid var(--dt-line);
-    }
-    .stApp .stChatInputContainer textarea {
-        background-color: var(--dt-panel) !important;
-        color: var(--dt-ink) !important;
-        -webkit-text-fill-color: var(--dt-ink);
-    }
-    .stApp .stChatInputContainer textarea::placeholder {
-        color: var(--dt-muted) !important;
-        -webkit-text-fill-color: var(--dt-muted);
-    }
-    .stApp .stChatInputContainer button {
-        background-color: transparent !important;
-        border: none !important;
-        color: var(--dt-muted) !important;
-    }
-    .stApp .stChatInputContainer button:hover { color: var(--dt-accent) !important; }
     /* 当前会话：深色浅品牌底 + 强调条，与浅色模式结构一致 */
     .stApp [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row.is-active)
         + [data-testid="stHorizontalBlock"] {
@@ -802,7 +950,7 @@ def _escape(text: str) -> str:
 def render_page_header(title: str, crumb: str) -> None:
     """统一页头：页面标题 + 面包屑（全部导航页共用，与对话页同款）。"""
     st.markdown(
-        f'<div class="dt-header"><span class="dt-header-title">{_escape(title)}</span>'
+        f'<div class="dt-header"><div class="dt-header-title" role="heading" aria-level="1">{_escape(title)}</div>'
         f'<span class="dt-header-crumb">{_escape(crumb)}</span></div>',
         unsafe_allow_html=True,
     )
