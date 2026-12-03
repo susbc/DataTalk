@@ -78,7 +78,7 @@ BOM（Inno Setup 6 中文脚本要求）；`ArchitecturesAllowed=x64compatible`
 **Linux .AppImage**（Linux x86_64）：
 
 ```bash
-sudo apt-get install -y curl squashfs-tools libfuse2
+sudo apt-get install -y curl file squashfs-tools libfuse2
 bash packaging/linux/build-appimage.sh
 ```
 
@@ -240,10 +240,9 @@ appauthor=False)`（`appauthor=False` 防 Windows 双层 author 目录，三 OS 
 - **产物**：`text2sql-agent-<VERSION>-<os后缀>` artifact＝安装包 +
   `dist/text2sql-agent/` onedir（macOS 的 .app 与 dmg 内容重复，不单独上传），
   保留 14 天。标签触发时，发布任务将通过冒烟的安装包附到 GitHub Release。
-- **验证状态（如实）**：workflow 与三 OS 安装包脚本已入库；macOS 腿的构建 +
-  dmg + 冒烟脚本已在本机 PoC 产物上验证。**workflow 尚未在 GitHub 上运行过**
-  （packaging 分支未推送、未打 tag）；Windows/Linux 腿的首次 CI 运行与产物
-  冒烟待推送后核实。
+- **v1.1.0 验证记录**：[发布说明](https://github.com/susbc/text2sql_agent/releases/tag/v1.1.0)
+  记录各平台结果。Linux AppImage 修复后的构建及冒烟见
+  [Ubuntu 22.04 运行记录](https://github.com/susbc/text2sql_agent/actions/runs/47046501923)。
 
 ## 5. PoC 验证清单（macOS arm64，Python 3.12，PyInstaller 6.22.3）
 
