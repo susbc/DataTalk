@@ -4,6 +4,7 @@
 - 顶部吸顶区（滚动不丢失）：初始化系统 + 新建会话（主操作）
 - 品牌 Logo、新版提示横幅
 - 会话搜索 + 按时间分组的会话列表（悬浮菜单内两步确认删除）
+- 赞助与合作二维码入口
 - 底部左下角用户块：点击弹出菜单（类似 Kimi Code）——
   系统状态 / 功能导航（知识库管理 / 知识图谱构建 / 执行历史 / 系统信息）/ 关于
 """
@@ -26,6 +27,7 @@ project_root = Path(__file__).resolve().parent.parent
 # 侧栏默认展示无文字的轨道标志；点击放大后展示带「溯算编程」文字的徽标
 LOGO_PATH = project_root / "assets" / "logo_mark.png"
 LOGO_ZOOM_PATH = project_root / "assets" / "logo_badge.png"
+QR_ASSET_DIR = project_root / "assets" / "qr"
 
 NAV_ITEMS = [
     "SQL 对话", "知识库管理", "知识图谱构建", "数据库配置管理", "执行历史", "系统信息",
@@ -286,6 +288,58 @@ def _render_user_menu() -> None:
 """)
 
 
+@lru_cache(maxsize=4)
+def _qr_data_uri(filename: str) -> str:
+    encoded = base64.b64encode((QR_ASSET_DIR / filename).read_bytes()).decode("ascii")
+    return f"data:image/jpeg;base64,{encoded}"
+
+
+def _render_qr_links() -> None:
+    """用 HTML Popover 显示二维码，兼容项目固定的 Streamlit 1.29。"""
+    sections = (
+        ("sponsor", "赞助", (
+            ("wechat-payment.jpg", "微信收款码", "用微信扫一扫赞助"),
+            ("alipay-payment.jpg", "支付宝收款码", "用支付宝扫一扫赞助"),
+        )),
+        ("contact", "合作", (
+            ("wechat-contact.jpg", "作者微信二维码", "用微信扫一扫添加作者"),
+            ("qq-group.jpg", "QQ群二维码", "用 QQ 扫一扫加入群聊"),
+        )),
+    )
+    buttons = []
+    popovers = []
+    close_label = html.escape(_t("关闭弹窗"))
+    for section, label, codes in sections:
+        popover_id = f"dt-qr-{section}"
+        title = html.escape(_t(label))
+        buttons.append(f'<button type="button" popovertarget="{popover_id}">{title}</button>')
+
+        cards = []
+        for filename, name, instruction in codes:
+            image_class = ' class="dt-qr-qq"' if filename == "qq-group.jpg" else ""
+            caption = html.escape(_t(name))
+            cards.append(
+                '<figure class="dt-qr-card">'
+                f'<div class="dt-qr-image"><img{image_class} src="{_qr_data_uri(filename)}" '
+                f'alt="{caption}" loading="lazy"></div>'
+                f'<figcaption><strong>{caption}</strong>'
+                f'<small>{html.escape(_t(instruction))}</small></figcaption></figure>'
+            )
+        popovers.append(
+            f'<section class="dt-qr-popover" id="{popover_id}" popover="auto" '
+            f'role="dialog" aria-labelledby="{popover_id}-title">'
+            '<header class="dt-qr-header">'
+            f'<h2 id="{popover_id}-title">{title}</h2>'
+            f'<button type="button" popovertarget="{popover_id}" popovertargetaction="hide" '
+            f'aria-label="{close_label}">×</button></header>'
+            f'<div class="dt-qr-grid">{"".join(cards)}</div></section>'
+        )
+    st.markdown(
+        f'<div class="dt-qr-links">{"".join(buttons)}</div>{"".join(popovers)}',
+        unsafe_allow_html=True,
+    )
+
+
 def _render_user_block() -> None:
     """左下角用户块（整块可点击）：点击展开/收起弹窗菜单。"""
     menu_open = bool(st.session_state.get("user_menu_open"))
@@ -399,6 +453,7 @@ def render_sidebar() -> str:
         # ── 底部冻结区 ──
         with st.container():
             st.markdown('<div class="sb-zone-bot"></div>', unsafe_allow_html=True)
+            _render_qr_links()
             _render_user_block()
 
     return st.session_state.get("active_nav", DEFAULT_NAV)

@@ -200,6 +200,110 @@ WORKBENCH_CSS = """
         flex: none;
     }
 
+    /* ---------- 赞助与合作二维码 ---------- */
+    .dt-qr-links {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: .5rem;
+    }
+    .dt-qr-links button, .dt-qr-header button {
+        background: var(--dt-card);
+        color: var(--dt-ink);
+        border: 1px solid var(--dt-line);
+        border-radius: 8px;
+    }
+    .dt-qr-links button {
+        min-height: 2.25rem;
+        padding: .25rem;
+        font-size: .875rem;
+        overflow-wrap: anywhere;
+    }
+    :is(.dt-qr-links, .dt-qr-header) button:hover {
+        background: var(--dt-panel);
+        color: var(--dt-focus);
+    }
+    :is(.dt-qr-links, .dt-qr-header) button:focus-visible {
+        outline: 2px solid var(--dt-focus);
+        outline-offset: 2px;
+    }
+    .dt-qr-popover {
+        display: none;
+        position: fixed;
+        inset: 0;
+        width: min(34rem, calc(100% - 2rem));
+        max-height: calc(100% - 2rem);
+        margin: auto;
+        padding: 1.25rem;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        border: 1px solid var(--dt-line);
+        border-radius: 16px;
+        background: var(--dt-card);
+        color: var(--dt-ink);
+        box-shadow: 0 16px 48px rgba(0, 0, 0, .24);
+    }
+    .dt-qr-popover:popover-open { display: block; }
+    .dt-qr-popover::backdrop { background: rgba(20, 20, 25, .48); }
+    .dt-qr-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        margin-bottom: 1rem;
+    }
+    .dt-qr-header h2 { margin: 0; padding: 0; font-size: 1.25rem; }
+    .dt-qr-header button {
+        flex: 0 0 2.25rem;
+        height: 2.25rem;
+        padding: 0;
+        font-size: 1.25rem;
+        line-height: 1;
+    }
+    .dt-qr-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: .75rem;
+    }
+    .dt-qr-card {
+        margin: 0;
+        padding: .75rem;
+        background: var(--dt-paper);
+        border: 1px solid var(--dt-line);
+        border-radius: 12px;
+        text-align: center;
+    }
+    .dt-qr-image {
+        position: relative;
+        aspect-ratio: 1;
+        overflow: hidden;
+        border-radius: 8px;
+        background: #fff;
+    }
+    .dt-qr-image img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+    }
+    /* 保留 QQ 原图，显示时取二维码及周围留白。 */
+    .dt-qr-image img.dt-qr-qq {
+        position: absolute;
+        top: -75%;
+        left: -17.52%;
+        width: 135.05%;
+        max-width: none;
+        height: auto;
+    }
+    .dt-qr-card figcaption { margin-top: .5rem; }
+    .dt-qr-card figcaption strong, .dt-qr-card figcaption small { display: block; }
+    .dt-qr-card figcaption small { color: var(--dt-muted); font-size: .8125rem; }
+    @media (max-width: 480px) {
+        .dt-qr-grid { grid-template-columns: minmax(0, 14rem); justify-content: center; }
+    }
+    @supports not selector(:popover-open) {
+        .dt-qr-links { display: none; }
+    }
+
     /* ---------- 品牌区（小 logo + 数语 DataTalk 文字标） ---------- */
     .dt-brand {
         display: flex; align-items: center; gap: 10px;
