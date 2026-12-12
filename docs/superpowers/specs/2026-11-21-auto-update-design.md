@@ -12,7 +12,7 @@
 
 - 版本单一事实源＝根 `VERSION` 文件（1.0.0）；spec 读它写 plist，但**运行时无版本常量**，VERSION 也未打进 bundle。
 - 侧栏 `app/sidebar.py render_sidebar()` 是放更新横幅的合适位置。
-- GitHub Releases API：`GET https://api.github.com/repos/susbc/text2sql_agent/releases/latest`（未认证 60 次/小时，低频检查足够）。
+- GitHub Releases API：`GET https://api.github.com/repos/susbc/DataTalk/releases/latest`（未认证 60 次/小时，低频检查足够）。
 
 ## 3. 设计
 
@@ -31,7 +31,7 @@
 ### 3.3 配置（config.py + env.example）
 - `UPDATE_CHECK_ENABLED`（默认 true）
 - `UPDATE_CHECK_INTERVAL_HOURS`（默认 6）
-- `UPDATE_GITHUB_REPO`（默认 "susbc/text2sql_agent"）
+- `UPDATE_GITHUB_REPO`（默认 "susbc/DataTalk"）
 
 ### 3.4 UI（app/sidebar.py）
 - render_sidebar 读 get_cached_update()；若有新版且 `st.session_state.get("update_dismissed") != latest`：

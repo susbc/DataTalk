@@ -1,7 +1,7 @@
 """运行时版本常量与更新检查配置测试（自动更新 spec §3.1/§3.3）。
 
 APP_VERSION 读根 VERSION 文件（单一事实源），缺失/不可读回退 "0.0.0"；
-UPDATE_* 默认值：启用 True / 间隔 6 小时 / 仓库 susbc/text2sql_agent。
+UPDATE_* 默认值：启用 True / 间隔 6 小时 / 仓库 susbc/DataTalk。
 reload 副作用沿用 test_frozen_paths 模式：finally 中 reload(config) 恢复开发态。
 """
 import importlib
@@ -55,7 +55,7 @@ def test_update_config_defaults(monkeypatch):
             importlib.reload(config)
             assert config.UPDATE_CHECK_ENABLED is True
             assert config.UPDATE_CHECK_INTERVAL_HOURS == 6
-            assert config.UPDATE_GITHUB_REPO == "susbc/text2sql_agent"
+            assert config.UPDATE_GITHUB_REPO == "susbc/DataTalk"
     finally:
         importlib.reload(config)
 

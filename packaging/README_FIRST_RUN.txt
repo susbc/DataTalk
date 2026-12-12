@@ -37,7 +37,7 @@ v1 为自包含演示版：内置示例业务数据（8 张业务表、30 条示
 二、安装与首次启动（按操作系统）
 --------------------------------------------------------------------
 请在 GitHub Releases 的 Assets 中选择本机对应的安装包：
-  https://github.com/susbc/text2sql_agent/releases/latest
+  https://github.com/susbc/DataTalk/releases/latest
 发布页提供 SHA256SUMS，便于核对下载文件。GitHub Packages 中的 OCI 制品供自动化分发。
 
 【macOS】

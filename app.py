@@ -44,8 +44,8 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
     menu_items={
-        'Get Help': 'https://github.com/renguanjie/text2sql-agent',
-        'Report a bug': 'https://github.com/renguanjie/text2sql-agent/issues',
+        'Get Help': 'https://github.com/susbc/DataTalk',
+        'Report a bug': 'https://github.com/susbc/DataTalk/issues',
         'About': '# 数语 DataTalk\n数语 · AI 数据智能助手 · 基于本地知识库的 SQL 智能生成系统\n\n核心技术：BM25+FAISS 检索 + LangChain + SQLFluff'
     }
 )

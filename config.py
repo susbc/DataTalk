@@ -176,7 +176,7 @@ except Exception:
 # 不自动下载/替换/重启（自动更新 spec §3.3）。
 UPDATE_CHECK_ENABLED = parse_env_bool("UPDATE_CHECK_ENABLED", True)
 UPDATE_CHECK_INTERVAL_HOURS = parse_env_int("UPDATE_CHECK_INTERVAL_HOURS", 6)
-UPDATE_GITHUB_REPO = os.getenv("UPDATE_GITHUB_REPO", "susbc/text2sql_agent")
+UPDATE_GITHUB_REPO = os.getenv("UPDATE_GITHUB_REPO", "susbc/DataTalk")
 
 # ==================== 历史配置 ====================
 # 历史记录保留条数

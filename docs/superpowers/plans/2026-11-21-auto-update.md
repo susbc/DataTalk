@@ -34,10 +34,10 @@
 - Create: `tests/test_app_version.py`
 
 **Interfaces:**
-- Produces: `config.APP_VERSION`（读 PROJECT_ROOT/VERSION，回退 "0.0.0"）；`config.UPDATE_CHECK_ENABLED`(bool 默认 True)、`UPDATE_CHECK_INTERVAL_HOURS`(int 默认 6)、`UPDATE_GITHUB_REPO`(str 默认 "susbc/text2sql_agent")。
+- Produces: `config.APP_VERSION`（读 PROJECT_ROOT/VERSION，回退 "0.0.0"）；`config.UPDATE_CHECK_ENABLED`(bool 默认 True)、`UPDATE_CHECK_INTERVAL_HOURS`(int 默认 6)、`UPDATE_GITHUB_REPO`(str 默认 "susbc/DataTalk")。
 
 - [ ] **Step 1: 写测试（先失败）**：APP_VERSION==VERSION 文件内容（"1.0.0"）；缺失文件回退 "0.0.0"（monkeypatch）；UPDATE_* 默认值。
-- [ ] **Step 2: 实现**：config.APP_VERSION 读 VERSION（try/except→"0.0.0"）；UPDATE_CHECK_ENABLED=parse_env_bool(...,True)；UPDATE_CHECK_INTERVAL_HOURS=parse_env_int(...,6)；UPDATE_GITHUB_REPO=os.getenv(...,"susbc/text2sql_agent")。spec datas 追加 (str(PROJECT_ROOT/"VERSION"), ".")。env.example 加 UPDATE_* 注释段。
+- [ ] **Step 2: 实现**：config.APP_VERSION 读 VERSION（try/except→"0.0.0"）；UPDATE_CHECK_ENABLED=parse_env_bool(...,True)；UPDATE_CHECK_INTERVAL_HOURS=parse_env_int(...,6)；UPDATE_GITHUB_REPO=os.getenv(...,"susbc/DataTalk")。spec datas 追加 (str(PROJECT_ROOT/"VERSION"), ".")。env.example 加 UPDATE_* 注释段。
 - [ ] **Step 3: 测试通过 + 全量 + ruff + Commit**：`feat(update): 运行时版本常量 APP_VERSION + 更新检查配置 + bundle VERSION`
 
 ---

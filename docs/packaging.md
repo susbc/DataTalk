@@ -233,14 +233,14 @@ appauthor=False)`（`appauthor=False` 防 Windows 双层 author 目录，三 OS 
   Linux 验证 `.deb` 安装和 AppImage 启动。AppImage 在无 FUSE 环境回退到 `--appimage-extract-and-run`，
   SQLite 探针沿用成功的启动模式。CI 不接入 Ollama 或云端模型，NL 提问与 SQL 生成另行验证。
 - **分发**先保留 Actions Artifacts 14 天。完整矩阵通过后，发布任务向 GitHub Releases 添加安装包和
-  `SHA256SUMS`，并将相同文件推送到 GitHub Packages 的 `ghcr.io/susbc/text2sql_agent-installers:<标签>`，
+  `SHA256SUMS`，并将相同文件推送到 GitHub Packages 的 `ghcr.io/susbc/datatalk-installers:<标签>`，
   以 OCI manifest 核对文件摘要。用户下载入口以 GitHub Releases 为准。
 - **更新提醒**在应用启动时后台检查 GitHub Releases，默认每 6 小时复查。
   只有已上传的稳定新版存在本机系统及架构匹配的安装包时，侧栏才在下一次页面重绘时显示下载入口。
   可在 `.env` 中使用 `UPDATE_CHECK_INTERVAL_HOURS` 调整间隔或用 `UPDATE_CHECK_ENABLED=false` 关闭。
-- **v1.1.0 验证记录**：[发布说明](https://github.com/susbc/text2sql_agent/releases/tag/v1.1.0)
+- **v1.1.0 验证记录**：[发布说明](https://github.com/susbc/DataTalk/releases/tag/v1.1.0)
   记录各平台结果。Linux AppImage 修复后的构建及冒烟见
-  [Ubuntu 22.04 运行记录](https://github.com/susbc/text2sql_agent/actions/runs/47046501923)。
+  [Ubuntu 22.04 运行记录](https://github.com/susbc/DataTalk/actions/runs/47046501923)。
 
 ## 5. PoC 验证清单（macOS arm64，Python 3.12，PyInstaller 6.22.3）
 

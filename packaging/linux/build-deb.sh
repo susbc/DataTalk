@@ -83,7 +83,7 @@ Maintainer: DataTalk <susbc@users.noreply.github.com>
 Installed-Size: $installed_size
 Depends: libc6 (>= $glibc_floor)
 Recommends: xdg-utils
-Homepage: https://github.com/susbc/text2sql_agent
+Homepage: https://github.com/susbc/DataTalk
 Description: DataTalk natural-language SQL desktop application
  Generate and execute SQL from a browser-based workspace backed by a local launcher.
 EOF

@@ -14,7 +14,7 @@ import pytest
 import config
 from core import update_checker
 
-REPO = "susbc/text2sql_agent"
+REPO = "susbc/DataTalk"
 
 
 def _asset(name, tag="v1.2.0"):
@@ -28,7 +28,7 @@ def _asset(name, tag="v1.2.0"):
 
 _RELEASE_PAYLOAD = {
     "tag_name": "v1.2.0",
-    "html_url": "https://github.com/susbc/text2sql_agent/releases/tag/v1.2.0",
+    "html_url": "https://github.com/susbc/DataTalk/releases/tag/v1.2.0",
     "name": "v1.2.0",
     "published_at": "2026-11-21T00:00:00Z",
     "assets": [_asset("text2sql-agent-1.2.0-windows-x64-setup.exe")],
@@ -117,16 +117,16 @@ def _patch_urlopen(monkeypatch, *, payload=None, raw=None, exc=None):
 
 def test_fetch_latest_release_success(monkeypatch):
     _patch_urlopen(monkeypatch, payload=_RELEASE_PAYLOAD)
-    assert update_checker.fetch_latest_release("susbc/text2sql_agent") == _RELEASE_PAYLOAD
+    assert update_checker.fetch_latest_release("susbc/DataTalk") == _RELEASE_PAYLOAD
 
 
 def test_fetch_latest_release_request_shape(monkeypatch):
     """URL 正确、带 User-Agent（GitHub 必需）与 Accept 头、默认 timeout=5。"""
     opener = _patch_urlopen(monkeypatch, payload=_RELEASE_PAYLOAD)
-    update_checker.fetch_latest_release("susbc/text2sql_agent")
+    update_checker.fetch_latest_release("susbc/DataTalk")
     request = opener.call_args.args[0]
     assert isinstance(request, urllib.request.Request)
-    assert request.full_url == "https://api.github.com/repos/susbc/text2sql_agent/releases/latest"
+    assert request.full_url == "https://api.github.com/repos/susbc/DataTalk/releases/latest"
     assert request.get_header("User-agent")
     assert request.get_header("Accept") == "application/vnd.github+json"
     assert opener.call_args.kwargs["timeout"] == 5
@@ -134,7 +134,7 @@ def test_fetch_latest_release_request_shape(monkeypatch):
 
 def test_fetch_latest_release_custom_timeout(monkeypatch):
     opener = _patch_urlopen(monkeypatch, payload=_RELEASE_PAYLOAD)
-    update_checker.fetch_latest_release("susbc/text2sql_agent", timeout=2)
+    update_checker.fetch_latest_release("susbc/DataTalk", timeout=2)
     assert opener.call_args.kwargs["timeout"] == 2
 
 
@@ -158,7 +158,7 @@ def test_fetch_latest_release_custom_timeout(monkeypatch):
 def test_fetch_latest_release_degrades_to_none(monkeypatch, kwargs):
     """任何网络/解析错误都返回 None，绝不抛异常。"""
     _patch_urlopen(monkeypatch, **kwargs)
-    assert update_checker.fetch_latest_release("susbc/text2sql_agent") is None
+    assert update_checker.fetch_latest_release("susbc/DataTalk") is None
 
 
 # ==================== check_for_update ====================
@@ -255,18 +255,18 @@ def test_release_without_assets_does_not_trigger_update(monkeypatch):
 @pytest.mark.parametrize("tag", ["v1.0.0", "v0.9.9", "abc"])
 def test_check_for_update_not_newer(monkeypatch, tag):
     _patch_fetch(monkeypatch, {**_RELEASE_PAYLOAD, "tag_name": tag})
-    assert update_checker.check_for_update("1.0.0", "susbc/text2sql_agent") is None
+    assert update_checker.check_for_update("1.0.0", "susbc/DataTalk") is None
 
 
 def test_check_for_update_fetch_none(monkeypatch):
     _patch_fetch(monkeypatch, None)
-    assert update_checker.check_for_update("1.0.0", "susbc/text2sql_agent") is None
+    assert update_checker.check_for_update("1.0.0", "susbc/DataTalk") is None
 
 
 def test_check_for_update_empty_current(monkeypatch):
     """当前版本为空（VERSION 空文件）时不得误报新版。"""
     _patch_fetch(monkeypatch, _RELEASE_PAYLOAD)
-    assert update_checker.check_for_update("", "susbc/text2sql_agent") is None
+    assert update_checker.check_for_update("", "susbc/DataTalk") is None
 
 
 # ==================== 后台线程与缓存 ====================
@@ -335,7 +335,7 @@ def _run_loop_once(monkeypatch, *, check_result=None, check_exc=None, hours=6):
         raise _StopLoop()
 
     monkeypatch.setattr(config, "APP_VERSION", "1.0.0")
-    monkeypatch.setattr(config, "UPDATE_GITHUB_REPO", "susbc/text2sql_agent")
+    monkeypatch.setattr(config, "UPDATE_GITHUB_REPO", "susbc/DataTalk")
     monkeypatch.setattr(config, "UPDATE_CHECK_INTERVAL_HOURS", hours)
     monkeypatch.setattr(update_checker, "check_for_update", fake_check)
     monkeypatch.setattr(update_checker.time, "sleep", fake_sleep)
@@ -348,7 +348,7 @@ def test_loop_checks_immediately_then_sleeps(monkeypatch):
     """启动先检查一次再 sleep；结果写入线程安全缓存。"""
     sentinel = {"latest_version": "9.9.9", "url": "u", "name": "n"}
     events = _run_loop_once(monkeypatch, check_result=sentinel, hours=6)
-    assert events[0] == ("check", "1.0.0", "susbc/text2sql_agent")
+    assert events[0] == ("check", "1.0.0", "susbc/DataTalk")
     assert events[1] == ("sleep", 6 * 3600)
     assert update_checker.get_cached_update() == sentinel
 
@@ -415,7 +415,7 @@ def test_loop_sleep_overflow_degrades_gracefully(monkeypatch):
     """
     sentinel = {"latest_version": "9.9.9", "url": "u", "name": "n"}
     monkeypatch.setattr(config, "APP_VERSION", "1.0.0")
-    monkeypatch.setattr(config, "UPDATE_GITHUB_REPO", "susbc/text2sql_agent")
+    monkeypatch.setattr(config, "UPDATE_GITHUB_REPO", "susbc/DataTalk")
     monkeypatch.setattr(config, "UPDATE_CHECK_INTERVAL_HOURS", 6)
     monkeypatch.setattr(update_checker, "check_for_update", lambda current, repo: sentinel)
 
