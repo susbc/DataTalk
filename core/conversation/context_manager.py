@@ -35,6 +35,43 @@ CREATE INDEX IF NOT EXISTS conversation_contexts_idx_updated
 """
 
 
+_CONTEXT_COLUMNS = {"conversation_id", "version", "state"}
+
+
+def _context_columns(conn: sqlite3.Connection) -> set[str]:
+    columns = conn.execute("""
+        SELECT lower(c.name) FROM sqlite_master AS m
+        CROSS JOIN pragma_table_info(m.name) AS c
+        WHERE m.type = 'table' AND m.name = 'conversation_contexts' COLLATE NOCASE
+    """)
+    return {row[0] for row in columns}
+
+
+def has_context_schema(conn: sqlite3.Connection) -> bool:
+    """检查上下文表的基本结构，支持未创建时间索引的旧库，避免删除同名业务表数据。"""
+    return _CONTEXT_COLUMNS <= _context_columns(conn)
+
+
+def invalidate_context(conn: sqlite3.Connection, conversation_id: str, now: float) -> None:
+    """删除消息时清空无法追溯来源的任务，同时使其他窗口的旧版本失效。"""
+    columns = _context_columns(conn)
+    if not _CONTEXT_COLUMNS <= columns:
+        return
+    sql = "UPDATE conversation_contexts SET state = '{}', version = version + 1"
+    params = ()
+    if "updated_at" in columns:
+        sql += ", updated_at = ?"
+        params = (now,)
+    changed = conn.execute(sql + " WHERE conversation_id = ?", (*params, conversation_id))
+    if not changed.rowcount and {"created_at", "updated_at"} <= columns:
+        # 第一轮问答刚提交、任务尚未写入时，旧窗口持有的是版本 0。
+        conn.execute(
+            "INSERT INTO conversation_contexts (conversation_id, version, state, created_at, updated_at)"
+            " VALUES (?, 1, '{}', ?, ?)",
+            (conversation_id, now, now),
+        )
+
+
 @dataclass
 class TaskState:
     """当前活跃任务的可序列化状态。"""
@@ -136,9 +173,11 @@ class ContextConflictError(RuntimeError):
 class ConversationContextManager:
     """显式上下文管理器（线程安全 + 乐观锁版本控制）。"""
 
-    def __init__(self, db_path: str, max_recent_sqls: int = 5):
+    def __init__(self, db_path: str, max_recent_sqls: int = 5, *,
+                 require_conversation: bool = False):
         self._path = str(db_path)
         self._max_recent_sqls = max(1, int(max_recent_sqls))
+        self._require_conversation = require_conversation
         self._lock = threading.RLock()
         # 细粒度锁：避免不同会话互相阻塞
         self._session_locks: Dict[str, threading.RLock] = {}
@@ -169,11 +208,12 @@ class ConversationContextManager:
 
         未持久化的上下文 version 为 0，首次保存后变为 1，之后每次保存递增。
         """
+        # 工具与界面共用 UUID 格式。界面不读无主记录，也不凭 ID 格式清除它们。
+        query = "SELECT * FROM conversation_contexts WHERE conversation_id = ?"
+        if self._require_conversation:
+            query += " AND EXISTS (SELECT 1 FROM conversations WHERE id = conversation_contexts.conversation_id)"
         with self._session_lock(conversation_id), self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM conversation_contexts WHERE conversation_id = ?",
-                (conversation_id,),
-            ).fetchone()
+            row = conn.execute(query, (conversation_id,)).fetchone()
         if not row:
             return ConversationContext(conversation_id=conversation_id, version=0)
         state = self._parse_state(row["state"])
@@ -192,6 +232,7 @@ class ConversationContextManager:
         context: ConversationContext,
         *,
         expected_version: Optional[int] = None,
+        expected_reply_id: Optional[int] = None,
     ) -> ConversationContext:
         """保存上下文，使用乐观锁防止并发覆盖。
 
@@ -209,13 +250,32 @@ class ConversationContextManager:
         context.updated_at = now
 
         with self._session_lock(conversation_id), self._lock, self._connect() as conn:
+            # 在读取版本和会话状态前获得写锁，防止其他连接在检查与写入之间删除会话。
+            conn.execute("BEGIN IMMEDIATE")
+            if self._require_conversation and not conn.execute(
+                "SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)
+            ).fetchone():
+                raise ContextConflictError("会话不存在或已删除，无法保存上下文")
+            if expected_reply_id is not None:
+                reply = conn.execute(
+                    """SELECT m.id, m.role, c.database_id,
+                              CASE WHEN json_valid(m.meta) THEN coalesce(
+                                  json_extract(m.meta, '$.database_connection_id'),
+                                  json_extract(m.meta, '$.db_target')) END AS target
+                       FROM chat_messages m JOIN conversations c ON c.id = m.conversation_id
+                       WHERE m.conversation_id = ? ORDER BY m.id DESC LIMIT 1""",
+                    (conversation_id,),
+                ).fetchone()
+                if (not reply or reply["id"] != expected_reply_id or reply["role"] != "assistant"
+                        or (reply["target"] is not None and str(reply["target"]) != reply["database_id"])):
+                    raise ContextConflictError("回复或目标数据库已变更，无法覆盖上下文")
             row = conn.execute(
                 "SELECT version FROM conversation_contexts WHERE conversation_id = ?",
                 (conversation_id,),
             ).fetchone()
             current_version = int(row["version"]) if row else 0
 
-            if row and current_version != expected:
+            if current_version != expected:
                 raise ContextConflictError(
                     f"上下文版本冲突：conversation_id={conversation_id}, "
                     f"expected={expected}, actual={current_version}"
@@ -286,6 +346,7 @@ class ConversationContextManager:
         *,
         message_id: Optional[int] = None,
         expected_version: Optional[int] = None,
+        expected_reply_id: Optional[int] = None,
     ) -> ConversationContext:
         """根据 AgentResponse 更新上下文。
 
@@ -313,7 +374,9 @@ class ConversationContextManager:
         if message_id is not None:
             self._append_recent(context.recent_message_ids, message_id, 50)
 
-        return self.save_context(context, expected_version=context.version)
+        return self.save_context(
+            context, expected_version=context.version, expected_reply_id=expected_reply_id
+        )
 
     # ==================== 任务状态恢复 ====================
 

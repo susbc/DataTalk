@@ -201,6 +201,34 @@ def _generator(
     return generator
 
 
+def test_governed_live_query_reuses_the_same_bounded_scope_at_execution():
+    pipeline = _pipeline()
+    pipeline.process_prepared = Mock(wraps=pipeline.process_prepared)
+    pipeline.authorize_execution = Mock(wraps=pipeline.authorize_execution)
+    generator = _generator(pipeline=pipeline)
+    generator.live_manager = Mock()
+    generator.live_manager.execute.return_value = ([{"total": 10}], False)
+    generator._prepare_pipeline.return_value.update({
+        "detected_database_id": "live:mysql",
+        "schema_info": {"schema": "sales", "tables": [{"table_name": "customers"}]},
+        "visible_table_names": ["customers", "orders", "products"],
+    })
+
+    generated = generator.generate_sql("订单金额", auto_save_history=False)
+    assert generated["executable"]
+    assert generated["allowed_tables"] == ["customers", "orders"]
+    result = generator.execute_sql(
+        generated["sql"], execution_target="live:mysql",
+        allowed_tables=generated["allowed_tables"], allowed_schemas=generated["allowed_schemas"],
+        user_query=generated["user_query"], semantic_version=generated["semantic_version"],
+        content_sha256=generated["content_sha256"],
+    )
+    assert result["status"] == "success"
+    for stage in (pipeline.process_prepared, pipeline.authorize_execution):
+        assert stage.call_args.kwargs["allowed_tables"] == ("customers", "orders")
+        assert stage.call_args.kwargs["allowed_schemas"] == ("sales",)
+
+
 @contextmanager
 def capture_loguru(caplog):
     caplog.set_level(logging.DEBUG)

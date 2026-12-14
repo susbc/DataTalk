@@ -3,7 +3,6 @@ LangChain 链式处理模块
 实现 SQL 生成的完整链路（支持异步）
 """
 import asyncio
-import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -12,6 +11,7 @@ from loguru import logger
 
 from ..utils.log_sanitizer import log_safe_exception, text_fingerprint
 from .prompts import SemanticPromptBudgetError, get_prompt_templates
+from .sql_response import extract_sql, extract_thinking
 
 
 class SQLGenerationChain:
@@ -242,12 +242,13 @@ class SQLGenerationChain:
                 'error': 'LLM 服务调用失败，请检查模型配置后重试', 'raw_response': None
             }
 
-    def fix_sql(self, sql: str, error: str, schema_info: Dict) -> Dict[str, Any]:
+    def fix_sql(self, sql: str, error: str, schema_info: Dict, *,
+                dialect: Optional[str] = None) -> Dict[str, Any]:
         """修复 SQL（同步）"""
         try:
             formatted_schema = self._format_schema(schema_info)
             messages = self.prompt_templates.create_fix_messages(
-                sql=sql, error=error, schema_info=formatted_schema
+                sql=sql, error=error, schema_info=formatted_schema, dialect=dialect
             )
             logger.info(
                 f"调用 LLM 修复 SQL：sql_chars={len(sql)}, error_chars={len(error)}"
@@ -255,16 +256,19 @@ class SQLGenerationChain:
             response = self.llm.invoke(messages)
             fixed_sql = self._extract_sql(response.content)
             return self._process_fix_result(fixed_sql)
+        except SemanticPromptBudgetError as exc:
+            return {'sql': None, 'status': 'fix_failed', 'error': str(exc)}
         except Exception as e:
             log_safe_exception("sql_repair", e, fingerprint_source=sql)
             return {'sql': None, 'status': 'error', 'error': 'SQL 修复服务调用失败'}
 
-    async def fix_sql_async(self, sql: str, error: str, schema_info: Dict) -> Dict[str, Any]:
+    async def fix_sql_async(self, sql: str, error: str, schema_info: Dict, *,
+                            dialect: Optional[str] = None) -> Dict[str, Any]:
         """修复 SQL（异步）"""
         try:
             formatted_schema = self._format_schema(schema_info)
             messages = self.prompt_templates.create_fix_messages(
-                sql=sql, error=error, schema_info=formatted_schema
+                sql=sql, error=error, schema_info=formatted_schema, dialect=dialect
             )
             logger.info(
                 f"异步调用 LLM 修复 SQL：sql_chars={len(sql)}, error_chars={len(error)}"
@@ -272,6 +276,8 @@ class SQLGenerationChain:
             response = await self.llm.ainvoke(messages)
             fixed_sql = self._extract_sql(response.content)
             return self._process_fix_result(fixed_sql)
+        except SemanticPromptBudgetError as exc:
+            return {'sql': None, 'status': 'fix_failed', 'error': str(exc)}
         except Exception as e:
             log_safe_exception("sql_repair_async", e, fingerprint_source=sql)
             return {'sql': None, 'status': 'error', 'error': 'SQL 修复服务调用失败'}
@@ -364,48 +370,9 @@ class SQLGenerationChain:
         ]
         return self.prompt_templates.format_knowledge_info(matched_nodes)
 
-    def _extract_sql(self, text: str) -> Optional[str]:
-        """从文本中提取 SQL（支持 CoT 思维链格式）"""
-        if not text:
-            return None
+    _extract_sql = staticmethod(extract_sql)
 
-        if "INSUFFICIENT_INFO" in text.upper():
-            return "INSUFFICIENT_INFO"
-
-        # 优先提取 <sql> 标签
-        sql_tag_pattern = r"<sql>\s*(.*?)\s*</sql>"
-        matches = re.findall(sql_tag_pattern, text, re.DOTALL | re.IGNORECASE)
-        if matches:
-            return matches[0].strip().rstrip(';')
-
-        # 提取 SQL 代码块
-        code_block_pattern = r"```(?:sql)?\s*(.*?)\s*```"
-        matches = re.findall(code_block_pattern, text, re.DOTALL | re.IGNORECASE)
-        if matches:
-            return matches[0].strip().rstrip(';')
-
-        # 查找 SQL 关键字开头的位置；保留未使用代码块时的多行 SQL。
-        sql_keywords = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'WITH', 'CREATE']
-        keyword_pattern = rf"(?im)^\s*(?:{'|'.join(sql_keywords)})\b"
-        match = re.search(keyword_pattern, text)
-        if match:
-            return text[match.start():].strip().rstrip(';')
-
-        # 返回包含 SQL 关键字的完整文本
-        sql = text.strip().rstrip(';')
-        if any(kw in sql.upper() for kw in sql_keywords):
-            return sql
-        return None
-
-    def _extract_thinking(self, text: str) -> Optional[str]:
-        """从文本中提取思考过程（CoT 思维链）"""
-        if not text:
-            return None
-        thinking_tag_pattern = r"<thinking>\s*(.*?)\s*</thinking>"
-        matches = re.findall(thinking_tag_pattern, text, re.DOTALL | re.IGNORECASE)
-        if matches:
-            return matches[0].strip()
-        return None
+    _extract_thinking = staticmethod(extract_thinking)
 
     def _extract_matched_knowledge(self, knowledge_results: Optional[List[Tuple[Dict, float]]]) -> List[Dict]:
         """提取匹配的知识用于记录"""

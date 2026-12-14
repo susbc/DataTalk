@@ -245,8 +245,7 @@ class DialectConversionAgent(BaseAgent):
                 "task": {
                     "intent": agent_input.intent,
                     "agent": self.name,
-                    "sql": candidate_sql,
-                    "dialect": target,
+                    **({"sql": candidate_sql, "dialect": target} if fully_converted else {}),
                     "source_dialect": source,
                     "target_dialect": target,
                     "conversion_status": conversion_status,

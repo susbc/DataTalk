@@ -2064,8 +2064,14 @@ def test_semantic_overwrite_cleans_all_old_concepts_by_datasource_in_atomic_batc
 
     client = Neo4jClient("bolt://unused", "user", "password")
     client.driver = Mock()
-    captured: list[tuple[str, dict]] = []
-    client._execute_write_batch = Mock(side_effect=lambda writes: captured.extend(writes))
+    tx = Mock()
+    client.execute_write_transaction = lambda work: work(tx)
+    old = {"uid": "old", "labels": ["BusinessConcept"], "props": {
+        "name": "metric:sales:old_revenue", "datasource": "sales", "source": "git_semantic_model",
+    }, "edges": []}
+    deleted = Mock()
+    deleted.consume.return_value.counters.nodes_deleted = 1
+    tx.run.side_effect = [[], [], [], [old], deleted, Mock(), Mock()]
     payload = {
         "version": "2.0",
         "format": "text2sql_knowledge_graph",
@@ -2094,22 +2100,13 @@ def test_semantic_overwrite_cleans_all_old_concepts_by_datasource_in_atomic_batc
     result = client.import_knowledge_graph(payload, overwrite=True)
 
     assert "error" not in result
-    client._execute_write_batch.assert_called_once()
-    cleanup = [
-        (query, params)
-        for query, params in captured
-        if "MATCH (c:BusinessConcept)" in query and "DELETE c" in query
-    ]
-    assert len(cleanup) == 1
-    query, params = cleanup[0]
+    calls = tx.run.call_args_list
+    query, params = calls[3].args
     assert "c.datasource IN $datasources" in query
-    assert params == {"datasources": ["sales"]}
-    assert "renamed_revenue" not in str(params)
-    assert captured.index(cleanup[0]) < next(
-        index
-        for index, (statement, _) in enumerate(captured)
-        if "MERGE (n:BusinessConcept" in statement
-    )
+    assert params["datasources"] == ["sales"]
+    assert "DELETE n" in calls[4].args[0] and calls[4].args[1] == {"ids": ["old"]}
+    assert "CREATE (n:BusinessConcept)" in calls[-1].args[0]
+    assert calls[-1].args[1]["props"]["name"] == "metric:sales:renamed_revenue"
 
 
 def test_semantic_concept_cleanup_is_scoped_away_from_other_datasources():
@@ -2117,12 +2114,12 @@ def test_semantic_concept_cleanup_is_scoped_away_from_other_datasources():
     from core.knowledge.neo4j_client import Neo4jClient
 
     client = Neo4jClient("bolt://unused", "user", "password")
-    writes: list[tuple[str, dict]] = []
-    client._execute_write = Mock(
-        side_effect=lambda query, params=None: writes.append((query, params or {})) or []
-    )
+    tx = Mock()
+    tx.run.return_value = []
+    client.execute_write_transaction = lambda work: work(tx)
     client.clear_databases_from_import(
         {
+            "edges": [],
             "nodes": [
                 {
                     "label": "Database",
@@ -2137,14 +2134,11 @@ def test_semantic_concept_cleanup_is_scoped_away_from_other_datasources():
         }
     )
 
-    concept_query, params = next(
-        (query, params)
-        for query, params in writes
-        if "MATCH (c:BusinessConcept)" in query
-    )
-    assert params == {"datasources": ["sales"]}
+    concept_query, params = tx.run.call_args.args
+    assert params["datasources"] == ["sales"]
     assert "archive" not in str(params)
     assert "c.datasource IN $datasources" in concept_query
+    assert all("DELETE" not in call.args[0] for call in tx.run.call_args_list)
 
 
 def test_neo4j_connect_installs_unique_constraints_for_actual_import_keys(monkeypatch):

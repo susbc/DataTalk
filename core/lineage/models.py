@@ -244,7 +244,11 @@ class LineageDocument(BaseModel):
         return cls.model_validate(data)
 
     def to_dict(self) -> Dict[str, Any]:
-        return self.model_dump(mode="json")
+        # 导出的 SQL 血缘可能重新导入已有图谱，未提供的列属性不能补成显式的覆盖值。
+        data = self.model_dump(mode="json", exclude={"tables": {"__all__": {"columns"}}})
+        for row, table in zip(data["tables"], self.tables):
+            row["columns"] = [c.model_dump(mode="json", exclude_unset=True) for c in table.columns]
+        return data
 
     # ---------- 索引辅助 ----------
 

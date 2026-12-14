@@ -120,12 +120,12 @@ def current_governance_config(ctx=None) -> dict:
     return merged
 
 
-def apply_governance_config(updates: dict) -> tuple[bool, str]:
+def apply_governance_config(updates: dict, *, reload_active: bool = False) -> tuple[bool, str]:
     """把治理配置变更交给 `reload_governance` 事务式重载。"""
     ctx = st.session_state.get("app_context")
     if not ctx:
         return False, _t("系统未初始化，无法应用治理配置")
-    if not updates:
+    if not updates and not reload_active:
         return True, _t("配置未发生变化")
     try:
         with st.spinner(_t("正在重新加载语义治理配置...")):
@@ -138,6 +138,8 @@ def apply_governance_config(updates: dict) -> tuple[bool, str]:
         log_safe_exception("governance_config_reload", e)
         return False, _t("配置未生效，详情请查看 logs/app.log 中的错误编号")
     logger.info(f"语义治理配置已更新：{sorted(updates)}")
+    if not updates:
+        return True, _t("语义快照已重新加载")
     return True, _t("已应用 {n} 项治理配置变更").format(n=len(updates))
 
 
@@ -167,7 +169,7 @@ def _collect_desired() -> dict:
     return desired
 
 
-def _submit(current: dict, desired: dict, ctx=None) -> None:
+def _submit(current: dict, desired: dict, ctx=None, *, reload_active: bool = False) -> None:
     """前置校验 → 只提交变化项 → 就地反馈结果。
 
     刻意不调用 `st.rerun()`：重跑会让控件状态与结果反馈分离，且 Streamlit 的
@@ -177,7 +179,9 @@ def _submit(current: dict, desired: dict, ctx=None) -> None:
     if errors:
         st.error("；".join(errors))
         return
-    ok, message = apply_governance_config(diff_updates(current, desired))
+    ok, message = apply_governance_config(
+        diff_updates(current, desired), reload_active=reload_active,
+    )
     (st.success if ok else st.error)(message)
     if ok:
         # 控件在下一轮渲染前清掉，使其从新的 ctx.config 重新播种
@@ -199,16 +203,21 @@ def show_governance_settings() -> None:
 
     ctx = st.session_state.get("app_context")
     current = current_governance_config(ctx)
+    semantic_version = active_semantic_version(getattr(ctx, "semantic_registry", None))
+    view = ({**current, "sql_blocked_tables": tuple(current["sql_blocked_tables"] or ())}, semantic_version)
+    previous = st.session_state.get("_gov_view")
+    st.session_state["_gov_view"] = view
+    reseed = st.session_state.pop("_gov_reseed", False)
+    stale = not reseed and previous is not None and previous != view
 
     # 必须在实例化控件之前清理，否则会触发 Streamlit 的控件状态保护
-    if st.session_state.pop("_gov_reseed", False):
+    if reseed or stale:
         for key in list(st.session_state.keys()):
             if key.startswith("cfg_gov_"):
                 st.session_state.pop(key, None)
 
-    semantic_version = active_semantic_version(
-        getattr(ctx, "semantic_registry", None)
-    )
+    if stale:
+        st.warning(_t("治理配置已更新，请核对后重新提交。"))
     st.caption(describe_status(current, semantic_version))
     st.caption(
         _t("开关变更会事务式重建治理组件；语义快照由 `{path}` 自动编译，校验失败时保持原有配置不变。"
@@ -226,7 +235,7 @@ def show_governance_settings() -> None:
             key="cfg_gov_semantic_governance_enabled",
             help=_t("开启后执行前做表/字段/关联/指标/时间维度/策略的确定性校验"),
         )
-        st.text_input(
+        draft_datasource = st.text_input(
             _t("数据源"),
             value=str(current['semantic_datasource']),
             key="cfg_gov_semantic_datasource",
@@ -256,7 +265,7 @@ def show_governance_settings() -> None:
             help=_t("设计上限恒为 1；纠错输入只含结构化错误码与最小语义切片"),
         )
         if gov_enabled:
-            if semantic_version:
+            if semantic_version and draft_datasource.strip() == current["semantic_datasource"]:
                 st.info(_t("激活语义版本：{version}").format(version=semantic_version))
             else:
                 st.info(_t("语义快照尚未加载，保存时将编译并激活"))
@@ -357,10 +366,11 @@ def show_governance_settings() -> None:
     col_save, col_reset = st.columns([1, 1])
     with col_save:
         if st.button(_t("保存并重新加载治理配置"), use_container_width=True,
-                     type="primary", key="btn_save_gov"):
-            _submit(current, _collect_desired(), ctx)
+                     type="primary", key="btn_save_gov") and not stale:
+            # YAML 可以在面板外完成修订或回滚，即使控件没有变化也需重新读取。
+            _submit(current, _collect_desired(), ctx, reload_active=gov_enabled)
 
     with col_reset:
         if st.button(_t("↩恢复 .env 默认治理配置"), use_container_width=True,
-                     key="btn_reset_gov"):
+                     key="btn_reset_gov") and not stale:
             _submit(current, governance_defaults(), ctx)

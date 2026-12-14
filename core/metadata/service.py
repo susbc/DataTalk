@@ -3,7 +3,7 @@
 查询策略：
 1. 实际数据库支持元数据查询时，优先查询实际数据库（LiveDB）。
 2. Neo4j 负责表、字段、血缘和关联关系的图谱检索。
-3. SQLite 元数据缓存作为回退来源。
+3. 未指定目标时可回退到 SQLite 元数据缓存。
 4. 对每种来源标记 source、更新时间和完整性。
 5. 如果元数据不完整，明确告诉用户；查询失败不能伪装成查询结果。
 
@@ -45,7 +45,7 @@ class MetadataServiceError(RuntimeError):
 class MetadataService:
     """统一元数据服务。
 
-    显式活体库目标只读取对应连接，其他目标沿用 Neo4j 与 SQLite 元数据来源。
+    显式活体库目标只读取对应连接，指定知识库只读取该库在 Neo4j 中的元数据。
     """
 
     def __init__(
@@ -74,14 +74,15 @@ class MetadataService:
                 rows = self.neo4j_client.execute_query(
                     """
                     MATCH (d:Database)
-                    RETURN d.id AS id, d.database_id AS database_id, d.name AS name,
+                    RETURN coalesce(d.database_id, d.id) AS database_id, d.name AS name,
                            d.db_type AS db_type, d.description AS description
-                    ORDER BY d.name
-                    """
+                    ORDER BY d.name, database_id
+                    """,
+                    raise_on_error=True,
                 )
                 databases = [
                     DatabaseInfo(
-                        database_id=str(row.get("database_id") or row.get("id")),
+                        database_id=str(row["database_id"]),
                         name=row.get("name") or "",
                         db_type=row.get("db_type"),
                         description=row.get("description"),
@@ -95,7 +96,7 @@ class MetadataService:
                     message=f"Neo4j 知识图谱中共有 {len(databases)} 个数据库",
                 )
             except Exception as exc:
-                logger.warning(f"Neo4j 数据库列表查询失败：{exc}")
+                logger.warning("Neo4j 数据库列表查询失败 ({})", type(exc).__name__)
 
         return MetadataQueryResult(
             data=[],
@@ -112,7 +113,7 @@ class MetadataService:
     ) -> MetadataQueryResult:
         """列出表。
 
-        显式活体库目标使用真实连接；图谱目标优先使用 Neo4j，再回退 SQLite。
+        显式活体库目标使用真实连接，图谱目标只使用 Neo4j。
         必须明确区分「实际数据库表」与「图谱已导入表」。
         """
         # 1. 尝试真实数据库
@@ -127,13 +128,15 @@ class MetadataService:
                     rows = self.neo4j_client.execute_query(
                         """
                         MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t:Table)
-                        WHERE d.database_id = $database_id OR d.id = $database_id
+                        WHERE coalesce(d.database_id, d.id) = $database_id
+                        WITH DISTINCT t
                         RETURN t.id AS id, t.name AS name, t.comment AS comment,
                                t.description AS description, t.data_grain AS data_grain,
                                t.partition_keys AS partition_keys
-                        ORDER BY t.name
+                        ORDER BY t.name, t.id
                         """,
                         {"database_id": database_id},
+                        raise_on_error=True,
                     )
                 else:
                     rows = self.neo4j_client.execute_query(
@@ -142,8 +145,9 @@ class MetadataService:
                         RETURN t.id AS id, t.name AS name, t.comment AS comment,
                                t.description AS description, t.data_grain AS data_grain,
                                t.partition_keys AS partition_keys
-                        ORDER BY t.name
-                        """
+                        ORDER BY t.name, t.id
+                        """,
+                        raise_on_error=True,
                     )
                 tables = [
                     TableInfo(
@@ -167,19 +171,25 @@ class MetadataService:
                     message=f"Neo4j 知识图谱中已导入 {len(tables)} 张表",
                 )
             except Exception as exc:
-                logger.warning(f"Neo4j 表列表查询失败：{exc}")
+                logger.warning("Neo4j 表列表查询失败 ({})", type(exc).__name__)
 
-        # 3. SQLite 缓存回退
-        return self._sqlite_list_tables(database_id)
+        # 本地缓存没有知识库归属，不能为指定的图谱目标提供兜底数据。
+        if database_id is not None:
+            return MetadataQueryResult(
+                data=[],
+                source_info=now_source(MetadataSource.UNKNOWN, is_complete=False),
+                message="无法读取所选知识库的表列表",
+            )
+        return self._sqlite_list_tables()
 
     def count_tables(self, database_id: Optional[str] = None) -> MetadataQueryResult:
         """统计表数量，明确标注来源与完整性。"""
         result = self.list_tables(database_id)
-        count = len(result.data) if isinstance(result.data, list) else 0
+        count = len(result.data) if isinstance(result.data, list) else None
         return MetadataQueryResult(
             data=count,
             source_info=result.source_info,
-            message=f"{result.message}；统计数量：{count}",
+            message=f"{result.message}；统计数量：{count}" if result.source_info.is_complete else result.message,
         )
 
     def get_table_schema(
@@ -197,17 +207,26 @@ class MetadataService:
         # 2. Neo4j
         if self._neo4j_available():
             try:
+                # 在同一条查询中从选定节点读取列，避免按裸表 ID 再次匹配其他库的表。
                 table_rows = self.neo4j_client.execute_query(
                     """
                     MATCH (t:Table {name: $table_name})
-                    OPTIONAL MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t)
-                    WHERE $database_id IS NULL OR d.database_id = $database_id OR d.id = $database_id
+                    WHERE $database_id IS NULL OR EXISTS {
+                        MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t)
+                        WHERE coalesce(d.database_id, d.id) = $database_id
+                    }
+                    WITH t LIMIT 1
+                    OPTIONAL MATCH (t)-[:HAS_COLUMN|CONTAINS]->(c:Column)
+                    WITH DISTINCT t, c ORDER BY c.ordinal_position
                     RETURN t.id AS id, t.name AS name, t.comment AS comment,
                            t.description AS description, t.data_grain AS data_grain,
-                           t.partition_keys AS partition_keys
-                    LIMIT 1
+                           t.partition_keys AS partition_keys,
+                           collect(c{.id, .name, .data_type, .type, .comment, .description,
+                                     .is_primary_key, .is_nullable, .is_partition_key,
+                                     .ordinal_position}) AS columns
                     """,
                     {"table_name": table_name, "database_id": database_id},
+                    raise_on_error=True,
                 )
                 if table_rows:
                     row = table_rows[0]
@@ -220,7 +239,7 @@ class MetadataService:
                         partition_keys=list(row.get("partition_keys") or []),
                         source_info=now_source(MetadataSource.NEO4J, is_complete=True),
                     )
-                    columns = self._neo4j_table_columns(table.table_id)
+                    columns = self._neo4j_table_columns(row.get("columns") or [])
                     schema = TableSchema(
                         table=table,
                         columns=columns,
@@ -231,11 +250,22 @@ class MetadataService:
                         source_info=schema.source_info,
                         message=f"表 {table_name} 共有 {len(columns)} 个字段（来源：Neo4j 图谱）",
                     )
+                if database_id is not None:
+                    return MetadataQueryResult(
+                        data=None,
+                        source_info=now_source(MetadataSource.NEO4J, is_complete=False),
+                        message=f"所选知识库中未找到表 {table_name}",
+                    )
             except Exception as exc:
-                logger.warning(f"Neo4j 表结构查询失败：{exc}")
+                logger.warning("Neo4j 表结构查询失败 ({})", type(exc).__name__)
 
-        # 3. SQLite 缓存
-        return self._sqlite_table_schema(database_id, table_name)
+        if database_id is not None:
+            return MetadataQueryResult(
+                data=None,
+                source_info=now_source(MetadataSource.UNKNOWN, is_complete=False),
+                message="无法读取所选知识库的表结构",
+            )
+        return self._sqlite_table_schema(table_name)
 
     def search_tables(
         self, keyword: str, database_id: Optional[str] = None, limit: int = 10
@@ -265,7 +295,7 @@ class MetadataService:
                     message=f"Neo4j 图谱中匹配到 {len(tables)} 张表",
                 )
             except Exception as exc:
-                logger.warning(f"Neo4j 表搜索失败：{exc}")
+                logger.warning("Neo4j 表搜索失败 ({})", type(exc).__name__)
         return MetadataQueryResult(
             data=[],
             source_info=now_source(MetadataSource.UNKNOWN, is_complete=False),
@@ -273,26 +303,40 @@ class MetadataService:
         )
 
     def search_columns(
-        self, keyword: str, database_id: Optional[str] = None, limit: int = 20
+        self, keyword: str, database_id: Optional[str] = None, limit: int = 20,
+        *, allowed_tables: list[str] | None = None,
     ) -> MetadataQueryResult:
         """搜索包含指定字段的表。"""
         if isinstance(database_id, str) and database_id.startswith("live:"):
+            if allowed_tables is not None:
+                raise ValueError("受限表字段搜索不支持活体库")
             return self._search_live_columns(database_id, keyword, limit)
         if self._neo4j_available():
             try:
+                params = {"keyword": keyword, "database_id": database_id, "limit": int(limit)}
+                table_filter = ""
+                if allowed_tables is not None:
+                    table_filter = " AND t.name IN $allowed_tables"
+                    params["allowed_tables"] = allowed_tables
                 rows = self.neo4j_client.execute_query(
                     """
                     MATCH (c:Column)<-[:HAS_COLUMN|CONTAINS]-(t:Table)
-                    OPTIONAL MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t)
-                    WHERE ($database_id IS NULL OR d.database_id = $database_id OR d.id = $database_id)
+                    WHERE ($database_id IS NULL OR EXISTS {
+                        MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t)
+                        WHERE coalesce(d.database_id, d.id) = $database_id
+                    })
                       AND (toLower(c.name) CONTAINS toLower($keyword)
                            OR toLower(COALESCE(c.comment, '')) CONTAINS toLower($keyword))
+                    """ + table_filter + """
+                    WITH DISTINCT t, c
                     RETURN c.id AS id, c.name AS name, c.data_type AS data_type,
                            c.type AS type, c.comment AS comment, c.description AS description,
                            t.name AS table_name
+                    ORDER BY t.name, t.id, c.name, c.id
                     LIMIT $limit
                     """,
-                    {"keyword": keyword, "database_id": database_id, "limit": int(limit)},
+                    params,
+                    raise_on_error=True,
                 )
                 columns = [
                     ColumnInfo(
@@ -311,28 +355,35 @@ class MetadataService:
                     message=f"Neo4j 图谱中匹配到 {len(columns)} 个字段",
                 )
             except Exception as exc:
-                logger.warning(f"Neo4j 字段搜索失败：{exc}")
+                logger.warning("Neo4j 字段搜索失败 ({})", type(exc).__name__)
         return MetadataQueryResult(
             data=[],
             source_info=now_source(MetadataSource.UNKNOWN, is_complete=False),
             message="字段搜索失败或元数据来源不可用",
         )
 
-    def get_table_relations(self, table_name: str) -> MetadataQueryResult:
+    def get_table_relations(self, table_name: str, *, database_id: str | int | None = None) -> MetadataQueryResult:
         """查询表的关联关系（Neo4j CONNECTS）。"""
         if self._neo4j_available():
             try:
                 rows = self.neo4j_client.execute_query(
                     """
                     MATCH (t1:Table)-[r:CONNECTS]->(t2:Table)
-                    WHERE t1.name = $table_name OR t2.name = $table_name
+                    WHERE (t1.name = $table_name OR t2.name = $table_name)
+                      AND ($db IS NULL OR all(node IN [t1, t2] WHERE EXISTS {
+                          MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(node)
+                          WHERE coalesce(d.database_id, d.id) = $db
+                      }))
                     RETURN t1.name AS from_table, t2.name AS to_table,
                            r.relationship_type AS relationship_type,
                            r.join_type AS join_type, r.from_column AS from_column,
                            r.to_column AS to_column, r.weight AS weight,
                            r.extra_condition AS extra_condition
+                    ORDER BY t1.name, t2.name, r.from_column, r.to_column, r.join_type,
+                             r.relationship_type, r.weight, r.extra_condition
                     """,
-                    {"table_name": table_name},
+                    {"table_name": table_name, "db": database_id},
+                    raise_on_error=True,
                 )
                 relations = [
                     RelationInfo(
@@ -359,15 +410,32 @@ class MetadataService:
                     message=message,
                 )
             except Exception as exc:
-                logger.warning(f"Neo4j 表关系查询失败：{exc}")
+                logger.warning("Neo4j 表关系查询失败 ({})", type(exc).__name__)
         return MetadataQueryResult(
             data=[],
             source_info=now_source(MetadataSource.UNKNOWN, is_complete=False),
             message="表关系查询失败或 Neo4j 不可用",
         )
 
+    def permits_lineage_start(self, table_id: str, database_id: str, table_scopes: list[list[str]]) -> bool:
+        """在所选图谱验证起点的 ID 或表名。遍历查询仍须对路径上的所有节点重新校验。"""
+        if not self._neo4j_available():
+            return False
+        rows = self.neo4j_client.execute_query(
+            """
+            MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t:Table {id: $id})
+            WHERE coalesce(d.database_id, d.id) = $db
+              AND all(grants IN $scopes WHERE t.id IN grants OR t.name IN grants)
+            RETURN true AS allowed LIMIT 1
+            """,
+            {"id": table_id, "db": database_id, "scopes": table_scopes},
+            raise_on_error=True,
+        )
+        return bool(rows and rows[0].get("allowed") is True)
+
     def get_table_lineage(
-        self, table_id: str, direction: str = "upstream", depth: int = 3
+        self, table_id: str, direction: str = "upstream", depth: int = 3,
+        *, database_id: str | int | None = None, table_scopes: list[list[str]] | None = None,
     ) -> MetadataQueryResult:
         """查询表级血缘。"""
         if self._neo4j_available():
@@ -375,14 +443,13 @@ class MetadataService:
                 from core.lineage.queries import LineageQueryRepository
 
                 repo = LineageQueryRepository(self.neo4j_client)
-                if direction == "downstream":
-                    rows = repo.table_downstream(table_id, depth=depth)
-                else:
-                    rows = repo.table_upstream(table_id, depth=depth)
+                query = repo.table_downstream if direction == "downstream" else repo.table_upstream
+                rows = query(table_id, depth=depth, database_id=database_id, table_scopes=table_scopes)
                 tables = [
                     TableInfo(
                         table_id=row["id"],
                         name=row.get("name") or "",
+                        database_id=database_id,
                         comment=row.get("comment"),
                         source_info=now_source(MetadataSource.NEO4J, is_complete=False),
                     )
@@ -401,7 +468,7 @@ class MetadataService:
                     message=f"查询到 {len(tables)} 张{direction}表（深度 <= {depth}）",
                 )
             except Exception as exc:
-                logger.warning(f"Neo4j 血缘查询失败：{exc}")
+                logger.warning("Neo4j 血缘查询失败 ({})", type(exc).__name__)
         return MetadataQueryResult(
             data=LineageInfo(table_id=table_id, direction=direction, depth=depth),
             source_info=now_source(MetadataSource.UNKNOWN, is_complete=False),
@@ -414,22 +481,24 @@ class MetadataService:
             try:
                 rows = self.neo4j_client.execute_query(
                     """
-                    MATCH (d:Database)
+                    OPTIONAL MATCH (d:Database)
                     WITH count(DISTINCT d) AS databases
-                    MATCH (t:Table)
+                    OPTIONAL MATCH (t:Table)
                     WITH databases, count(DISTINCT t) AS tables
-                    MATCH (c:Column)
+                    OPTIONAL MATCH (c:Column)
                     WITH databases, tables, count(DISTINCT c) AS columns
                     OPTIONAL MATCH (:Table)-[r:CONNECTS]->(:Table)
                     RETURN databases, tables, columns, count(DISTINCT r) AS relationships
-                    """
+                    """,
+                    raise_on_error=True,
                 )
-                row = rows[0] if rows else {}
+                # 空图也应返回一条全零聚合记录。缺行或缺字段表示读取失败。
+                row, = rows
                 stats = GraphStats(
-                    databases=int(row.get("databases") or 0),
-                    tables=int(row.get("tables") or 0),
-                    columns=int(row.get("columns") or 0),
-                    relationships=int(row.get("relationships") or 0),
+                    databases=int(row["databases"]),
+                    tables=int(row["tables"]),
+                    columns=int(row["columns"]),
+                    relationships=int(row["relationships"]),
                     source_info=now_source(MetadataSource.NEO4J, is_complete=True),
                 )
                 return MetadataQueryResult(
@@ -438,7 +507,7 @@ class MetadataService:
                     message="Neo4j 知识图谱统计（不代表实际数据库全量对象数量）",
                 )
             except Exception as exc:
-                logger.warning(f"Neo4j 图谱统计失败：{exc}")
+                logger.warning("Neo4j 图谱统计失败 ({})", type(exc).__name__)
         return MetadataQueryResult(
             data=GraphStats(),
             source_info=now_source(MetadataSource.UNKNOWN, is_complete=False),
@@ -452,19 +521,8 @@ class MetadataService:
             self.neo4j_client and getattr(self.neo4j_client, "driver", None)
         )
 
-    def _neo4j_table_columns(self, table_id: str) -> List[ColumnInfo]:
-        rows = self.neo4j_client.execute_query(
-            """
-            MATCH (t:Table {id: $id})-[:HAS_COLUMN|CONTAINS]->(c:Column)
-            RETURN c.id AS id, c.name AS name, c.data_type AS data_type,
-                   c.type AS type, c.comment AS comment, c.description AS description,
-                   c.is_primary_key AS is_primary_key, c.is_nullable AS is_nullable,
-                   c.is_partition_key AS is_partition_key,
-                   c.ordinal_position AS ordinal_position
-            ORDER BY c.ordinal_position
-            """,
-            {"id": table_id},
-        )
+    @staticmethod
+    def _neo4j_table_columns(rows: list[dict]) -> List[ColumnInfo]:
         return [
             ColumnInfo(
                 column_id=str(row.get("id") or row.get("name")),
@@ -477,12 +535,12 @@ class MetadataService:
                 ordinal_position=row.get("ordinal_position"),
                 source_info=now_source(MetadataSource.NEO4J, is_complete=True),
             )
-            for row in rows or []
+            for row in rows
         ]
 
     # ==================== SQLite 缓存回退 ====================
 
-    def _sqlite_list_tables(self, database_id: Optional[str]) -> MetadataQueryResult:
+    def _sqlite_list_tables(self) -> MetadataQueryResult:
         if not self.db_client:
             return MetadataQueryResult(
                 data=[],
@@ -495,7 +553,6 @@ class MetadataService:
                 TableInfo(
                     table_id=str(t.get("table_name") or t.get("name")),
                     name=t.get("table_name") or t.get("name") or "",
-                    database_id=database_id,
                     comment=t.get("table_comment") or t.get("comment"),
                     source_info=now_source(MetadataSource.SQLITE_CACHE, is_complete=True),
                 )
@@ -511,16 +568,14 @@ class MetadataService:
                 message=f"SQLite 缓存中共有 {len(result)} 张表",
             )
         except Exception as exc:
-            logger.warning(f"SQLite 表列表查询失败：{exc}")
+            logger.warning("SQLite 表列表查询失败 ({})", type(exc).__name__)
             return MetadataQueryResult(
                 data=[],
-                source_info=now_source(MetadataSource.SQLITE_CACHE, is_complete=False),
+                source_info=now_source(MetadataSource.UNKNOWN, is_complete=False),
                 message="SQLite 缓存查询失败",
             )
 
-    def _sqlite_table_schema(
-        self, database_id: Optional[str], table_name: str
-    ) -> MetadataQueryResult:
+    def _sqlite_table_schema(self, table_name: str) -> MetadataQueryResult:
         if not self.db_client:
             return MetadataQueryResult(
                 data=None,
@@ -532,7 +587,6 @@ class MetadataService:
             table = TableInfo(
                 table_id=table_name,
                 name=table_name,
-                database_id=database_id,
                 source_info=now_source(MetadataSource.SQLITE_CACHE, is_complete=True),
             )
             column_infos = [
@@ -559,11 +613,11 @@ class MetadataService:
                 message=f"SQLite 缓存中表 {table_name} 共有 {len(column_infos)} 个字段",
             )
         except Exception as exc:
-            logger.warning(f"SQLite 表结构查询失败：{exc}")
+            logger.warning("SQLite 表结构查询失败 ({})", type(exc).__name__)
             return MetadataQueryResult(
                 data=None,
-                source_info=now_source(MetadataSource.SQLITE_CACHE, is_complete=False),
-                message=f"未找到表 {table_name} 的元数据",
+                source_info=now_source(MetadataSource.UNKNOWN, is_complete=False),
+                message="SQLite 缓存查询失败",
             )
 
     # ==================== LiveDB 接口 ====================
@@ -659,7 +713,7 @@ class MetadataService:
         except Exception as exc:
             logger.warning("活体库表列表查询失败 ({})", type(exc).__name__)
             return MetadataQueryResult(
-                data=[],
+                data=None,
                 source_info=now_source(MetadataSource.LIVE_DB, is_complete=False),
                 message=f"真实数据库连接查询失败：{type(exc).__name__}",
             )

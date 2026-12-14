@@ -6,6 +6,25 @@ import streamlit as st
 from app.user_prefs import apply_prefs_to_session
 
 
+def matches_chat_result(result: dict, scope: tuple | None) -> bool:
+    """范围元组尾部是最新执行标记，旧缓存缺少任一绑定时不能就地补认。"""
+    session_id = st.session_state.get("session_id")
+    return bool(
+        session_id and session_id == result.get("_session_id")
+        and scope and scope[-1] and scope == result.get("_scope")
+    )
+
+
+def prune_chat_results(store) -> None:
+    """同时清理已被其他窗口删除、替换或切库的结果及其 CSV。"""
+    cache = st.session_state.get("chat_exec_results")
+    if cache:
+        scopes = store.message_result_scopes(cache)
+        for message_id, result in list(cache.items()):
+            if not matches_chat_result(result, scopes.get(message_id)):
+                del cache[message_id]
+
+
 def init_session_state() -> None:
     # 界面偏好（语言 / 夜间模式）：本地持久化 → session_state
     apply_prefs_to_session(st)

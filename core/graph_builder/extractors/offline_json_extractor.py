@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from loguru import logger
 
-from .base import BaseExtractor
+from .base import BaseExtractor, max_database_id
 from ..models import (
     SchemaExtractResult, DatabaseIR, TableIR, ColumnIR,
     RelationshipIR, BusinessConceptIR
@@ -21,23 +21,11 @@ class OfflineJSONExtractor(BaseExtractor):
         super().__init__(**kwargs)
         self.json_path = json_path
         self.neo4j_client = neo4j_client
-        self._db_id_counter = self._load_max_database_id()
+        self._db_id_counter = 0
 
     def _load_max_database_id(self) -> int:
         """从 Neo4j 读取当前最大的 database_id，避免自动分配的 ID 与已有图谱冲突。"""
-        client = self.neo4j_client
-        if client and getattr(client, 'driver', None):
-            try:
-                result = client.execute_query(
-                    "MATCH (d:Database) RETURN COALESCE(MAX(d.database_id), 0) as max_id"
-                )
-                if result:
-                    max_id = int(result[0].get("max_id") or 0)
-                    logger.info(f"从 Neo4j 加载数据库 ID 计数器：{max_id}")
-                    return max_id
-            except Exception as e:
-                logger.warning(f"无法从 Neo4j 加载数据库 ID 计数器，使用默认值：{e}")
-        return 0
+        return max_database_id(self.neo4j_client)
 
     def _get_next_db_id(self) -> int:
         """获取下一个数据库 ID（自增，且始终大于已见 ID）。"""
@@ -54,14 +42,14 @@ class OfflineJSONExtractor(BaseExtractor):
 
         path = Path(self.json_path)
         if not path.exists():
-            logger.error(f"JSON 文件不存在：{self.json_path}")
+            logger.error("JSON 文件不存在")
             return result
 
         try:
             content = path.read_text(encoding="utf-8")
             data = json.loads(content)
         except json.JSONDecodeError as e:
-            logger.error(f"JSON 解析失败：{e}")
+            logger.error("JSON 解析失败，行 {}，列 {}", e.lineno, e.colno)
             return result
 
         # 解析元数据
@@ -70,14 +58,29 @@ class OfflineJSONExtractor(BaseExtractor):
 
         # 解析数据库，保留 JSON 中的 database_id/id，支持多数据库。
         # 未显式指定 ID 时从 Neo4j 现有最大 ID 续号，防止撞库归并。
-        database_id_by_name: Dict[str, int] = {}
-        database_name_by_id: Dict[int, str] = {}
-        for db_data in data.get("databases", []):
-            db_id = db_data.get("database_id") or db_data.get("id") or self._get_next_db_id()
-            db_id = int(db_id)
-            if db_id > self._db_id_counter:
-                self._db_id_counter = db_id
+        database_id_by_name: Dict[str, int | str] = {}
+        database_name_by_id: Dict[int | str, str] = {}
+        databases = data.get("databases", [])
+        # 先预留显式 ID，避免前面自动分配的库与后面已声明的库重名或合并。
+        declared_ids = []
+        for db_data in databases:
+            db_id = db_data.get("database_id")
+            if db_id is None:
+                db_id = db_data.get("id")
+            if db_id is not None:
+                if type(db_id) not in (int, str) or not str(db_id).strip():
+                    raise ValueError("数据库 ID 无效")
+                if isinstance(db_id, int) or db_id.isdecimal():
+                    self._db_id_counter = max(self._db_id_counter, int(db_id))
+            declared_ids.append(db_id)
+        if not databases or None in declared_ids:
+            self._db_id_counter = max(self._db_id_counter, self._load_max_database_id())
+        for db_data, db_id in zip(databases, declared_ids):
+            if db_id is None:
+                db_id = self._get_next_db_id()
             db_name = db_data.get("name", f"database_{db_id}")
+            if db_id in database_name_by_id or db_name in database_id_by_name:
+                raise ValueError("数据库 ID 或名称重复，请核对 JSON 中的数据库定义")
             db = DatabaseIR(
                 id=db_id,
                 database_id=db_id,
@@ -117,7 +120,7 @@ class OfflineJSONExtractor(BaseExtractor):
             tables_by_name.setdefault(table.name, []).append(table)
         for rel_data in data.get("relationships", []):
             rel = self._parse_relationship(
-                rel_data, tables_by_name, database_id_by_name, database_name_by_id
+                rel_data, tables_by_name
             )
             result.relationships.append(rel)
 
@@ -134,19 +137,20 @@ class OfflineJSONExtractor(BaseExtractor):
         return result
 
     def _parse_table(self, table_data: dict,
-                     database_id_by_name: Dict[str, int],
-                     database_name_by_id: Dict[int, str]) -> TableIR:
+                     database_id_by_name: Dict[str, int | str],
+                     database_name_by_id: Dict[int | str, str]) -> TableIR:
         """解析表数据"""
         database_id = table_data.get("database_id")
         database_name = table_data.get("database") or table_data.get("database_name")
-        if database_id is None and database_name:
+        if database_id is None and database_name is None and len(database_name_by_id) == 1:
+            database_id = next(iter(database_name_by_id))
+        if database_id is None:
             database_id = database_id_by_name.get(database_name)
-        if database_id is None:
-            database_id = next(iter(database_name_by_id), None)
-        if database_id is None:
-            database_id = self._get_next_db_id()
-        if not database_name:
-            database_name = database_name_by_id.get(database_id, "default")
+        if type(database_id) not in (int, str) or database_id not in database_name_by_id:
+            raise ValueError("无法确认表的所属数据库，请提供已声明的数据库名称或 ID")
+        if database_name is not None and database_name != database_name_by_id[database_id]:
+            raise ValueError("表的数据库名称与 ID 不一致")
+        database_name = database_name_by_id[database_id]
 
         columns = []
         for col_data in table_data.get("columns", []):
@@ -179,30 +183,23 @@ class OfflineJSONExtractor(BaseExtractor):
     def _resolve_relationship_database(
         table_name: str,
         database_name: Optional[str],
-        database_id: Optional[int],
+        database_id: Optional[int | str],
         tables_by_name: Dict[str, List[TableIR]],
-        database_id_by_name: Dict[str, int],
-        database_name_by_id: Dict[int, str],
-    ) -> tuple[str, Optional[int]]:
+    ) -> tuple[str, Optional[int | str]]:
         """补全关系端点的数据库信息，避免多数据库导入后关系无法匹配表。"""
-        if database_name:
-            return database_name, database_id or database_id_by_name.get(database_name)
-        if database_id is not None:
-            return database_name_by_id.get(database_id, "default"), database_id
-
-        matches = tables_by_name.get(table_name, [])
-        if len(matches) == 1:
-            return matches[0].database, matches[0].database_id
-        if len(matches) > 1:
-            raise ValueError(f"关系中的表名 {table_name!r} 不唯一，必须指定数据库")
-        return "default", None
+        matches = [
+            table for table in tables_by_name.get(table_name, [])
+            if (database_name is None or table.database == database_name)
+            and (database_id is None or (type(database_id) in (int, str) and table.database_id == database_id))
+        ]
+        if len(matches) != 1:
+            raise ValueError("无法唯一确认关系端点，请核对表名和所属数据库")
+        return matches[0].database, matches[0].database_id
 
     def _parse_relationship(
         self,
         rel_data: dict,
         tables_by_name: Dict[str, List[TableIR]],
-        database_id_by_name: Dict[str, int],
-        database_name_by_id: Dict[int, str],
     ) -> RelationshipIR:
         """解析关系数据"""
         from_database, from_database_id = self._resolve_relationship_database(
@@ -210,16 +207,12 @@ class OfflineJSONExtractor(BaseExtractor):
             rel_data.get("from_database"),
             rel_data.get("from_database_id"),
             tables_by_name,
-            database_id_by_name,
-            database_name_by_id,
         )
         to_database, to_database_id = self._resolve_relationship_database(
             rel_data.get("to_table"),
             rel_data.get("to_database"),
             rel_data.get("to_database_id"),
             tables_by_name,
-            database_id_by_name,
-            database_name_by_id,
         )
         return RelationshipIR(
             from_database=from_database,

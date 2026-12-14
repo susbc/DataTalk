@@ -1,6 +1,7 @@
 """独立数据库配置页面：命名连接的新增、测试与保存。"""
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, Dict
 
@@ -21,11 +22,17 @@ from core.utils.log_sanitizer import mask_sensitive
 
 _NEW = "new"
 _SELECTED_KEY = "database_config_selected"
+_LABELS_KEY = "database_config_labels"
 _TESTED_KEY = "database_config_tested"
+_VIEW_KEY = "database_config_view"
+_PASSWORD_BINDING = "database_config_password_binding"
+_PASSWORD_RESET = "database_config_password_reset"
 
 
 def _start_new() -> None:
     st.session_state[_SELECTED_KEY] = _NEW
+    st.session_state.pop(_TESTED_KEY, None)
+    st.session_state.pop(_PASSWORD_BINDING, None)
     for key in list(st.session_state.keys()):
         if key.startswith("database_config_new_"):
             del st.session_state[key]
@@ -36,19 +43,27 @@ def _safe_error(exc: Exception) -> str:
     return mask_sensitive(text)
 
 
-def _record_for_form(store: DatabaseConfigStore, selected: str):
-    if selected == _NEW:
-        return None
-    record = store.get(selected)
-    if record is None:
-        st.warning(_t("所选数据库配置已不存在，请重新选择"))
-    return record
+def _check_password_target(prefix: str) -> None:
+    """提交回调在控件重新渲染前运行，可清除上一目标残留的输入。"""
+    key = f"{prefix}_password"
+    password = st.session_state.get(key, "")
+    previous = st.session_state.pop(_PASSWORD_BINDING, None)
+    if not password:
+        return
+    destination = tuple(
+        st.session_state.get(f"{prefix}_{field}")
+        for field in ("dialect", "host", "port", "user", "database", "schema")
+    )
+    digest = hashlib.sha256(password.encode()).digest()
+    if previous and previous[0] == digest and previous[1] != destination:
+        st.session_state[key] = ""
+        st.session_state.pop(_TESTED_KEY, None)
+        st.session_state[_PASSWORD_RESET] = True
+    else:
+        st.session_state[_PASSWORD_BINDING] = (digest, destination)
 
 
 def _collect_form(record, prefix: str, dialect: str) -> Dict[str, Any]:
-    password = st.session_state.get(f"{prefix}_password", "")
-    if record and not password:
-        password = record.get("password", "")
     return normalize_connection({
         "id": record.get("id") if record else None,
         "name": st.session_state.get(f"{prefix}_name", ""),
@@ -56,10 +71,10 @@ def _collect_form(record, prefix: str, dialect: str) -> Dict[str, Any]:
         "host": st.session_state.get(f"{prefix}_host", ""),
         "port": st.session_state.get(f"{prefix}_port"),
         "user": st.session_state.get(f"{prefix}_user", ""),
-        "password": password,
+        "password": st.session_state.get(f"{prefix}_password", ""),
         "database": st.session_state.get(f"{prefix}_database", ""),
         "schema": st.session_state.get(f"{prefix}_schema", ""),
-    })
+    }, existing=record)
 
 
 def _render_feedback() -> None:
@@ -77,6 +92,8 @@ def render_database_settings(store: DatabaseConfigStore | None = None,
         pending = st.session_state.pop("database_config_pending", None)
         if pending:
             st.session_state[_SELECTED_KEY] = pending
+            st.session_state.pop(f"database_config_{pending}_password", None)
+            st.session_state.pop(_PASSWORD_BINDING, None)
         _render_feedback()
         try:
             records = store.list()
@@ -96,26 +113,34 @@ def render_database_settings(store: DatabaseConfigStore | None = None,
 
         # 直接使用展示标签作为控件值，避免测试环境把 format_func 的标签
         # 与原始 ID 混用；内部仍通过映射取得不可变连接 ID。
+        # 用户提交的是上次显示的标签，测试状态或名称变化后仍按原连接 ID 恢复。
         selected_value = pending or st.session_state.get(_SELECTED_KEY)
-        if selected_value in options:
-            st.session_state[_SELECTED_KEY] = option_label(selected_value)
+        selected_id = st.session_state.get(_LABELS_KEY, {}).get(selected_value, selected_value)
+        if selected_id:
+            st.session_state[_SELECTED_KEY] = option_label(selected_id if selected_id in options else _NEW)
         labels = {option_label(value): value for value in options}
+        st.session_state[_LABELS_KEY] = labels
         selected_label = st.selectbox(
             _t("数据库配置"), options=list(labels), key=_SELECTED_KEY,
         )
         selected = labels[selected_label]
         st.button(_t("＋ 新增数据库"), key="database_config_add",
                   on_click=_start_new, use_container_width=True)
-        try:
-            record = _record_for_form(store, selected)
-        except Exception as exc:
-            st.error(_t("读取数据库配置失败：{err}").format(err=_safe_error(exc)))
-            return
-        if selected != _NEW and record is None:
-            return
-
+        record = by_id.get(selected)
         source = record or {}
         prefix = f"database_config_{selected}"
+        version = store.revision(record) if record else None
+        previous_id, previous_version = st.session_state.get(_VIEW_KEY, (None, None))
+        stale = selected == previous_id and not pending and previous_version != version
+        st.session_state[_VIEW_KEY] = (selected, version)
+        if selected != previous_id or stale:
+            st.session_state.pop(_TESTED_KEY, None)
+            st.session_state.pop(_PASSWORD_BINDING, None)
+        if stale:
+            for key in list(st.session_state):
+                if key.startswith(prefix + "_"):
+                    del st.session_state[key]
+            st.error(_t("其他窗口已更改此连接。已重新加载，请核对后再操作。"))
         dialect_options = {dialect_label(value): value for value in CONFIG_DIALECTS}
         selected_dialect = st.selectbox(
             _t("数据库类型"), options=list(dialect_options),
@@ -165,7 +190,7 @@ def render_database_settings(store: DatabaseConfigStore | None = None,
             with col_password:
                 col_password.text_input(
                     _t("密码"), type="password", value="", key=f"{prefix}_password",
-                    placeholder=_t("留空沿用已保存密码") if record else "",
+                    placeholder=_t("连接参数不变时，留空沿用已保存密码") if record else "",
                 )
 
         if record:
@@ -178,45 +203,66 @@ def render_database_settings(store: DatabaseConfigStore | None = None,
         with col_test:
             test_clicked = col_test.form_submit_button(
                 _t("测试连接"), use_container_width=True,
+                on_click=_check_password_target, args=(prefix,),
             )
         with col_save:
             save_clicked = col_save.form_submit_button(
                 _t("保存配置"), type="primary", use_container_width=True,
+                on_click=_check_password_target, args=(prefix,),
             )
 
+        if st.session_state.pop(_PASSWORD_RESET, False):
+            st.warning(_t("连接参数已更改。已清空上次输入的密码，请核对目标并重新输入。"))
+            return
+        if stale or pending:
+            return
         if test_clicked:
+            st.session_state.pop(_TESTED_KEY, None)
+            refresh_status = False
             try:
                 candidate = _collect_form(record, prefix, dialect)
-                with st.spinner(_t("正在测试数据库连接...")):
-                    tester(candidate)
                 fingerprint = connection_fingerprint(candidate)
-                st.session_state[_TESTED_KEY] = {"fingerprint": fingerprint}
+                saved_target = record and connection_fingerprint(record) == fingerprint
+                with st.spinner(_t("正在测试数据库连接...")):
+                    try:
+                        tester(candidate)
+                    except Exception:
+                        if saved_target:
+                            refresh_status = store.invalidate_test(record)
+                        raise
                 # 已保存且未修改的配置立即记录测试状态；编辑中的配置须先保存。
-                if record and connection_fingerprint(record) == fingerprint:
-                    store.mark_tested(record["id"])
-                    st.success(_t("连接测试通过，可用于构建知识图谱"))
+                if saved_target:
+                    store.mark_tested(record["id"], expected_fingerprint=fingerprint, previous=record)
+                    refresh_status = not store.is_tested(record)
+                    feedback = ("success", _t("连接测试通过，可用于构建知识图谱"))
                 else:
-                    st.success(_t("连接测试通过，请保存配置后用于知识图谱构建"))
+                    if connection_fingerprint(candidate) != fingerprint:
+                        raise ValueError(_t("其他窗口已更改此连接。已重新加载，请核对后再操作。"))
+                    st.session_state[_TESTED_KEY] = {"id": selected, "fingerprint": fingerprint}
+                    feedback = ("success", _t("连接测试通过，请保存配置后用于知识图谱构建"))
             except Exception as exc:
-                st.session_state.pop(_TESTED_KEY, None)
-                st.error(_t("连接测试失败：{err}").format(err=_safe_error(exc)))
+                feedback = ("error", _t("连接测试失败：{err}").format(err=_safe_error(exc)))
+            st.session_state["database_config_flash"] = feedback
+            if refresh_status:
+                st.rerun()
+            _render_feedback()
 
         if save_clicked:
             try:
                 candidate = _collect_form(record, prefix, dialect)
                 fingerprint = connection_fingerprint(candidate)
-                tested = (
-                    st.session_state.get(_TESTED_KEY, {}).get("fingerprint")
-                    == fingerprint
-                )
+                tested = st.session_state.get(_TESTED_KEY) == {"id": selected, "fingerprint": fingerprint}
                 if selected == _NEW:
                     candidate.pop("id", None)
-                saved = store.save(candidate, tested=tested)
+                saved = store.save(
+                    candidate, tested=tested, expected_revision=version,
+                    expected_fingerprint=fingerprint if tested else None,
+                )
                 st.session_state[_TESTED_KEY] = {}
                 st.session_state["database_config_pending"] = saved["id"]
                 st.session_state["database_config_flash"] = (
                     "success",
-                    _t("配置已保存，可在活体数据库构建中选择") if tested
+                    _t("配置已保存，可在活体数据库构建中选择") if store.is_tested(saved)
                     else _t("配置已保存，请先通过连接测试"),
                 )
                 st.rerun()

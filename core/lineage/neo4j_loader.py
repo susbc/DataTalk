@@ -12,11 +12,13 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List
+from uuid import uuid4
 
 from loguru import logger
 
 from .knowledge_base import clear_lineage_edges_for_db
 from .models import LineageDocument, utc_now_iso
+from .validator import LineageValidator
 
 _HIVE_LAYERS = {
     "ODS": ("原始数据层", 1),
@@ -54,7 +56,7 @@ class LineageNeo4jLoader:
         for name, label in _CONSTRAINTS:
             self.client.execute_query(
                 f"CREATE CONSTRAINT {name} IF NOT EXISTS "
-                f"FOR (n:{label}) REQUIRE n.id IS UNIQUE"
+                f"FOR (n:{label}) REQUIRE n.id IS UNIQUE", raise_on_error=True,
             )
         for name, label, prop in (
             ("table_name_index", "Table", "name"),
@@ -64,7 +66,7 @@ class LineageNeo4jLoader:
         ):
             self.client.execute_query(
                 f"CREATE INDEX {name} IF NOT EXISTS "
-                f"FOR (n:{label}) ON (n.{prop})"
+                f"FOR (n:{label}) ON (n.{prop})", raise_on_error=True,
             )
 
     # ==================== 主入口 ====================
@@ -76,34 +78,100 @@ class LineageNeo4jLoader:
         target = self._normalize_target(target_database)
         if replace_existing and target is None:
             raise ValueError("覆盖血缘关系时必须指定目标知识库")
+        errors = LineageValidator().validate(doc, replace_existing=replace_existing)["errors"]
+        if errors:
+            raise ValueError("血缘文档包含重复 ID 或无效引用，或不满足覆盖条件，未写入。" + errors[0])
         self.ensure_constraints()
-        stats: Dict[str, int] = {"written": 0}
 
-        def collect(delta: Dict[str, int]) -> None:
-            stats["written"] += delta.get("written", 0)
+        def verify_revision(tx) -> None:
+            # 在同一事务内复核，任何冲突都会回滚之前的删除和全部新写入。
+            targets = list(tx.run("""
+                MATCH (d:Database)
+                WHERE coalesce(d.database_id, d.id) = $db
+                RETURN d.lineage_revision AS revision, d.snapshot_managed AS managed
+            """, {"db": target["id"]}))
+            if any(row.get("managed") for row in targets):
+                raise ValueError("目标知识库由快照管理，不能手动导入血缘。")
+            if [row["revision"] for row in targets] != [target["revision"]]:
+                raise ValueError("目标知识库或血缘关系已变更，请核对后重新导入。")
+            # MERGE 按全局 ID 匹配。若已有节点属于别的库，整批回滚，避免改写其属性。
+            conflicts = tx.run("""
+                MATCH (other:Database)-[:HAS_TABLE|CONTAINS]->(t:Table)
+                WHERE (coalesce(other.database_id, other.id) IS NULL OR coalesce(other.database_id, other.id) <> $db) AND (
+                    t.id IN $tables
+                    OR EXISTS {
+                        MATCH (t)-[:HAS_COLUMN|CONTAINS]->(c:Column) WHERE c.id IN $columns
+                    }
+                    OR EXISTS {
+                        MATCH (p:Process)-[:READS|WRITES]->(t)
+                        WHERE p.id IN $processes OR EXISTS {
+                            MATCH (p)-[:HAS_SQL_VERSION]->(v:SqlVersion) WHERE v.id IN $versions
+                        }
+                    }
+                )
+                RETURN 1 AS conflict LIMIT 1
+            """, {
+                "db": target["id"], "tables": list(doc.table_index()),
+                "columns": list(doc.column_index()), "processes": list(doc.process_index()),
+                "versions": list(doc.sql_version_index()),
+            })
+            if any(conflicts):
+                raise ValueError("血缘节点 ID 已用于其他知识库，请核对来源与目标后重试。")
 
-        with self.client.atomic_writes():
+            conflicts = tx.run("""
+                UNWIND $columns AS col
+                MATCH (t:Table)-[:HAS_COLUMN|CONTAINS]->(c:Column {id:col.id})
+                WHERE t.id IS NULL OR t.id <> col.table OR coalesce(c.snapshot_managed, false)
+                   OR (c.database_id IS NOT NULL AND c.database_id <> $db)
+                RETURN 1 AS conflict LIMIT 1
+                UNION ALL
+                UNWIND $versions AS version
+                MATCH (p:Process)-[:HAS_SQL_VERSION]->(:SqlVersion {id:version.id})
+                WHERE p.id IS NULL OR p.id <> version.process
+                RETURN 1 AS conflict LIMIT 1
+                UNION ALL
+                UNWIND $tables AS tid
+                MATCH (t:Table {id:tid})
+                WHERE coalesce(t.snapshot_managed, false)
+                   OR (t.database_id IS NOT NULL AND t.database_id <> $db)
+                RETURN 1 AS conflict LIMIT 1
+            """, {
+                "db": target["id"], "tables": list(doc.table_index()),
+                "columns": [{"id": c.id, "table": t.id} for t in doc.tables for c in t.columns],
+                "versions": [{"id": v.id, "process": v.process_id} for v in doc.sql_versions],
+            })
+            if any(conflicts):
+                raise ValueError("血缘节点已有其他归属或受快照管理，请核对来源与目标。")
+
+        options = {"validator": verify_revision} if target else {}
+        with self.client.atomic_writes(**options):
             if target is not None and replace_existing:
                 clear_lineage_edges_for_db(self.client, target["id"])
-            collect(self._load_layers(doc, target))
-            collect(self._load_nodes(doc))
-            collect(self._load_contains(doc, target))
-            collect(self._load_process_edges(doc))
-            collect(self._load_table_lineage(doc))
-            collect(self._load_column_lineage(doc))
-            collect(self._load_dependencies(doc))
-        logger.info(f"血缘装载完成：{stats}")
-        return stats
+            written = self._load_layers(doc, target)
+            written += self._load_nodes(doc)
+            written += self._load_contains(doc, target)
+            written += self._load_process_edges(doc)
+            written += self._load_table_lineage(doc)
+            written += self._load_column_lineage(doc)
+            written += self._load_dependencies(doc)
+        logger.info("血缘装载完成，处理 {} 行", written)
+        return {"written": written}
 
     @staticmethod
     def _normalize_target(target: Dict[str, Any] | None) -> Dict[str, Any] | None:
         if target is None:
             return None
-        db_id = str(target.get("id") or target.get("database_id") or "").strip()
-        if not db_id:
+        db_id = target.get("id")
+        if db_id is None:
+            db_id = target.get("database_id")
+        if db_id is None or not str(db_id).strip():
             raise ValueError("目标知识库 ID 不能为空")
         return {
             "id": db_id,
+            # 选择已有库时携带读取到的版本，旧图谱为 ""，明确新建为 None。
+            "guarded": "_lineage_revision" in target,
+            "expected_revision": target.get("_lineage_revision"),
+            "revision": uuid4().hex,
             "name": str(target.get("name") or db_id).strip(),
             "db_type": str(target.get("db_type") or "hive").lower(),
             "db_language": str(target.get("db_language") or "SQL"),
@@ -121,7 +189,7 @@ class LineageNeo4jLoader:
     # ---------- 1. Layer / Domain / Database ----------
 
     def _load_layers(self, doc: LineageDocument,
-                     target: Dict[str, Any] | None = None) -> Dict[str, int]:
+                     target: Dict[str, Any] | None = None) -> int:
         layer_rows = [{"id": n.id, "name": n.name, "name_cn": n.name_cn,
                        "level": n.level} for n in doc.layers]
         if target is not None:
@@ -137,17 +205,15 @@ class LineageNeo4jLoader:
                     })
                     known.add(layer_id)
         stats = self._unwind("""
-            UNWIND $rows AS row
             MERGE (n:Layer {id: row.id})
             SET n.name = row.name, n.name_cn = row.name_cn, n.level = row.level
         """, layer_rows)
         rows = [{"id": n.id, "name": n.name, "name_cn": n.name_cn}
                 for n in doc.domains]
-        stats.update(self._unwind("""
-            UNWIND $rows AS row
+        stats += self._unwind("""
             MERGE (n:Domain {id: row.id})
             SET n.name = row.name, n.name_cn = row.name_cn
-        """, rows))
+        """, rows)
         if target is not None:
             # 按现有节点实际主键 MERGE，补齐另一套 ID 而不新建重复节点。
             rows = [{
@@ -156,116 +222,92 @@ class LineageNeo4jLoader:
                 "environment": doc.metadata.environment,
             }]
             merge_key = target["_merge_property"]
-            stats.update(self._unwind(f"""
-                UNWIND $rows AS row
+            stats += self._unwind(f"""
                 MERGE (n:Database {{{merge_key}: row.id}})
+                ON CREATE SET n.lineage_revision = CASE
+                    WHEN row.expected_revision IS NULL THEN row.revision END
+                ON MATCH SET n.lineage_revision = CASE
+                    WHEN NOT row.guarded OR coalesce(n.lineage_revision, '') = row.expected_revision
+                    THEN row.revision ELSE n.lineage_revision END
                 SET n.id = coalesce(n.id, row.id),
                     n.database_id = coalesce(n.database_id, row.id),
                     n.name = row.name,
                     n.db_type = row.db_type, n.db_language = row.db_language,
                     n.catalog = row.catalog, n.environment = row.environment
-            """, rows))
+            """, rows)
         else:
             rows = [{"id": n.id, "catalog": n.catalog, "environment": n.environment,
                      "name": n.name} for n in doc.databases]
-            stats.update(self._unwind("""
-                UNWIND $rows AS row
+            stats += self._unwind("""
                 MERGE (n:Database {id: row.id})
                 SET n.catalog = row.catalog, n.environment = row.environment,
                     n.name = row.name
-            """, rows))
+            """, rows)
         return stats
 
     # ---------- 2. Table / Column / Process / SqlVersion ----------
 
-    def _load_nodes(self, doc: LineageDocument) -> Dict[str, int]:
+    def _load_nodes(self, doc: LineageDocument) -> int:
         now = utc_now_iso()
+        # SQL 解析得到的最小节点通常没有注释、类型或分区信息。不能用缺省值清空目录。
         trows = [{
-            "id": t.id, "qualified_name": t.qualified_name,
-            "catalog": t.catalog, "environment": t.environment,
-            "database": t.database, "name": t.name, "comment": t.comment,
-            "layer_id": t.layer_id, "domain_id": t.domain_id,
-            "table_type": t.table_type, "storage_format": t.storage_format,
-            "data_grain": t.data_grain,
-            "partition_keys": t.partition_keys,
-            "database_node_id": f"database:{t.catalog}:{t.environment}:{t.database}",
+            "id": t.id,
+            "props": t.model_dump(exclude={"columns", "id"}, exclude_defaults=True, exclude_none=True),
             "updated_at": now,
         } for t in doc.tables]
         stats = self._unwind("""
-            UNWIND $rows AS row
             MERGE (n:Table {id: row.id})
-            SET n.qualified_name = row.qualified_name, n.catalog = row.catalog,
-                n.environment = row.environment, n.database = row.database,
-                n.name = row.name, n.comment = row.comment,
-                n.layer_id = row.layer_id, n.domain_id = row.domain_id,
-                n.table_type = row.table_type,
-                n.storage_format = row.storage_format,
-                n.data_grain = row.data_grain,
-                n.partition_keys = row.partition_keys,
-                n.updated_at = row.updated_at
+            ON CREATE SET n.partition_keys = []
+            SET n += row.props, n.updated_at = row.updated_at
         """, trows)
 
         crows: List[Dict[str, Any]] = []
         for t in doc.tables:
             for c in t.columns:
                 crows.append({
-                    "id": c.id, "name": c.name, "comment": c.comment,
-                    "data_type": c.data_type,
-                    "ordinal_position": c.ordinal_position,
-                    "is_primary_key": c.is_primary_key,
-                    "is_partition_key": c.is_partition_key,
-                    "is_nullable": c.is_nullable,
-                    "semantic_type": c.semantic_type,
-                    "table_id": t.id,
+                    "id": c.id,
+                    "props": c.model_dump(exclude={"id"}, exclude_unset=True, exclude_none=True),
                 })
-        stats.update(self._unwind("""
-            UNWIND $rows AS row
+        stats += self._unwind("""
             MERGE (n:Column {id: row.id})
-            SET n.name = row.name, n.comment = row.comment,
-                n.data_type = row.data_type,
-                n.ordinal_position = row.ordinal_position,
-                n.is_primary_key = row.is_primary_key,
-                n.is_partition_key = row.is_partition_key,
-                n.is_nullable = row.is_nullable,
-                n.semantic_type = row.semantic_type
-        """, crows))
+            ON CREATE SET n.ordinal_position = 0, n.is_primary_key = false,
+                          n.is_partition_key = false, n.is_nullable = true
+            SET n += row.props
+        """, crows)
 
         prows = [{
             "id": p.id, "name": p.name, "platform": p.platform,
             "project_id": p.project_id, "task_id": p.task_id,
             "engine": p.engine, "owner": p.owner,
         } for p in doc.processes]
-        stats.update(self._unwind("""
-            UNWIND $rows AS row
+        stats += self._unwind("""
             MERGE (n:Process {id: row.id})
-            SET n.name = row.name, n.platform = row.platform,
+            SET n.name = coalesce(row.name, n.name), n.platform = row.platform,
                 n.project_id = row.project_id, n.task_id = row.task_id,
-                n.engine = row.engine, n.owner = row.owner
-        """, prows))
+                n.engine = row.engine, n.owner = coalesce(row.owner, n.owner)
+        """, prows)
 
         srows = [{
             "id": s.id, "process_id": s.process_id, "sql_hash": s.sql_hash,
             "sql_text": s.sql_text, "parser_version": s.parser_version,
             "parse_status": s.parse_status.value,
         } for s in doc.sql_versions]
-        stats.update(self._unwind("""
-            UNWIND $rows AS row
+        stats += self._unwind("""
             MERGE (n:SqlVersion {id: row.id})
             SET n.process_id = row.process_id, n.sql_hash = row.sql_hash,
-                n.sql_text = row.sql_text,
+                n.sql_text = coalesce(row.sql_text, n.sql_text),
                 n.parser_version = row.parser_version,
                 n.parse_status = row.parse_status
-        """, srows))
+        """, srows)
         return stats
 
     # ---------- 3. 包含关系 ----------
 
     def _load_contains(self, doc: LineageDocument,
-                       target: Dict[str, Any] | None = None) -> Dict[str, int]:
+                       target: Dict[str, Any] | None = None) -> int:
         if target is None:
             # 旧行为：parser 产出的最小表节点按物理库补齐 Database。
             stats = self._unwind("""
-                UNWIND $rows AS row
                 MERGE (d:Database {id: row.database_id})
                 ON CREATE SET d.catalog = row.catalog, d.environment = row.environment,
                               d.name = row.database
@@ -275,24 +317,26 @@ class LineageNeo4jLoader:
                 "database": t.database,
             } for t in doc.tables])
         else:
-            stats = {"written": 0}
+            stats = 0
 
+        # UNKNOWN 占位只保留为属性，不与库中恰好同名的其他层或域建立关系。
+        layers = {layer.id for layer in doc.layers}
+        domains = {domain.id for domain in doc.domains}
         rows = [{
-            "layer_id": t.layer_id or (self._hive_layer_id(t) if target else None),
-            "table_id": t.id,
-        } for t in doc.tables if t.layer_id or (target and self._hive_layer_id(t))]
-        stats = self._unwind("""
-            UNWIND $rows AS row
+            "layer_id": t.layer_id or self._hive_layer_id(t), "table_id": t.id,
+        } for t in doc.tables if t.layer_id in layers or (
+            not t.layer_id and target and self._hive_layer_id(t)
+        )]
+        stats += self._unwind("""
             MATCH (l:Layer {id: row.layer_id}), (t:Table {id: row.table_id})
             MERGE (l)-[r:CONTAINS]->(t)
         """, rows)
         rows = [{"domain_id": t.domain_id, "table_id": t.id}
-                for t in doc.tables if t.domain_id]
-        stats.update(self._unwind("""
-            UNWIND $rows AS row
+                for t in doc.tables if t.domain_id in domains]
+        stats += self._unwind("""
             MATCH (d:Domain {id: row.domain_id}), (t:Table {id: row.table_id})
             MERGE (d)-[r:CONTAINS]->(t)
-        """, rows))
+        """, rows)
         rows = [{
             "database_id": (
                 target["id"] if target is not None
@@ -300,25 +344,23 @@ class LineageNeo4jLoader:
             ),
             "table_id": t.id,
         } for t in doc.tables]
-        stats.update(self._unwind("""
-            UNWIND $rows AS row
+        stats += self._unwind("""
             MATCH (d:Database), (t:Table {id: row.table_id})
-            WHERE d.id = row.database_id OR d.database_id = row.database_id
+            WHERE coalesce(d.database_id, d.id) = row.database_id
             MERGE (d)-[r:CONTAINS]->(t)
-        """, rows))
+        """, rows)
         rows = [{"table_id": t.id, "column_id": c.id, "pos": c.ordinal_position}
                 for t in doc.tables for c in t.columns]
-        stats.update(self._unwind("""
-            UNWIND $rows AS row
+        stats += self._unwind("""
             MATCH (t:Table {id: row.table_id}), (c:Column {id: row.column_id})
             MERGE (t)-[r:CONTAINS]->(c)
             SET r.ordinal_position = row.pos
-        """, rows))
+        """, rows)
         return stats
 
     # ---------- 4. Process 读写关系 ----------
 
-    def _load_process_edges(self, doc: LineageDocument) -> Dict[str, int]:
+    def _load_process_edges(self, doc: LineageDocument) -> int:
         reads = set()
         writes = {}
         for e in doc.table_lineage:
@@ -326,29 +368,26 @@ class LineageNeo4jLoader:
                 reads.add((e.process_id, e.source_table_id))
                 writes[(e.process_id, e.target_table_id)] = e.sql_version_id
         stats = self._unwind("""
-            UNWIND $rows AS row
             MATCH (p:Process {id: row.process_id}), (t:Table {id: row.table_id})
             MERGE (p)-[r:READS]->(t)
         """, [{"process_id": p, "table_id": t} for p, t in sorted(reads)])
-        stats.update(self._unwind("""
-            UNWIND $rows AS row
+        stats += self._unwind("""
             MATCH (p:Process {id: row.process_id}), (t:Table {id: row.table_id})
             MERGE (p)-[r:WRITES]->(t)
             SET r.sql_version_id = row.sql_version_id
         """, [{"process_id": p, "table_id": t, "sql_version_id": sv}
-              for (p, t), sv in sorted(writes.items())]))
-        stats.update(self._unwind("""
-            UNWIND $rows AS row
+              for (p, t), sv in sorted(writes.items())])
+        stats += self._unwind("""
             MATCH (p:Process {id: row.process_id}),
                   (s:SqlVersion {id: row.sql_version_id})
             MERGE (p)-[r:HAS_SQL_VERSION]->(s)
         """, [{"process_id": s.process_id, "sql_version_id": s.id}
-              for s in doc.sql_versions]))
+              for s in doc.sql_versions])
         return stats
 
     # ---------- 5-7. 血缘与依赖 ----------
 
-    def _load_table_lineage(self, doc: LineageDocument) -> Dict[str, int]:
+    def _load_table_lineage(self, doc: LineageDocument) -> int:
         rows = [{
             "id": e.id, "source": e.source_table_id,
             "target": e.target_table_id, "process_id": e.process_id,
@@ -358,7 +397,6 @@ class LineageNeo4jLoader:
             "created_at": utc_now_iso(),
         } for e in doc.table_lineage]
         return self._unwind("""
-            UNWIND $rows AS row
             MATCH (s:Table {id: row.source}), (t:Table {id: row.target})
             MERGE (s)-[r:DERIVES_TO {id: row.id}]->(t)
             SET r.process_id = row.process_id,
@@ -369,11 +407,11 @@ class LineageNeo4jLoader:
                 r.created_at = row.created_at
         """, rows)
 
-    def _load_column_lineage(self, doc: LineageDocument) -> Dict[str, int]:
+    def _load_column_lineage(self, doc: LineageDocument) -> int:
         rows: List[Dict[str, Any]] = []
         for e in doc.column_lineage:
             # 多源字段拆成多条边，共用 lineage_group_id（§7.5）
-            sources = e.source_column_ids or [None]
+            sources = e.source_column_ids
             for idx, sid in enumerate(sources):
                 rows.append({
                     "id": f"{e.id}#{idx}" if len(sources) > 1 else e.id,
@@ -390,7 +428,6 @@ class LineageNeo4jLoader:
                     "created_at": utc_now_iso(),
                 })
         return self._unwind("""
-            UNWIND $rows AS row
             MATCH (s:Column {id: row.source}), (t:Column {id: row.target})
             MERGE (s)-[r:DERIVES_TO {id: row.id}]->(t)
             SET r.lineage_group_id = row.lineage_group_id,
@@ -405,7 +442,7 @@ class LineageNeo4jLoader:
                 r.created_at = row.created_at
         """, rows)
 
-    def _load_dependencies(self, doc: LineageDocument) -> Dict[str, int]:
+    def _load_dependencies(self, doc: LineageDocument) -> int:
         rows = [{
             "id": e.id, "source": e.source_column_id,
             "target": e.target_table_id, "dtype": e.dependency_type.value,
@@ -414,7 +451,6 @@ class LineageNeo4jLoader:
             "created_at": utc_now_iso(),
         } for e in doc.dependency_lineage]
         return self._unwind("""
-            UNWIND $rows AS row
             MATCH (s:Column {id: row.source}), (t:Table {id: row.target})
             MERGE (s)-[r:DEPENDS_ON {id: row.id}]->(t)
             SET r.dependency_type = row.dtype, r.expression = row.expression,
@@ -424,16 +460,15 @@ class LineageNeo4jLoader:
 
     # ==================== 批次工具 ====================
 
-    def _unwind(self, cypher: str, rows: List[Dict[str, Any]]) -> Dict[str, int]:
-        """分批 UNWIND；返回 {写入行数} 统计（空批次直接返回 0）。"""
+    def _unwind(self, cypher: str, rows: List[Dict[str, Any]]) -> int:
+        """按输入行编号核对 MATCH 结果，避免漏写和重复命中互相抵消。"""
         if not rows:
-            return {"written": 0}
-        written = 0
-        # 真实客户端在 atomic_writes 中通过 _execute_write 收集写入；
-        # 测试/轻量客户端没有该方法时保持 execute_query 接口兼容。
-        writer = getattr(self.client, "_execute_write", self.client.execute_query)
+            return 0
+        query = (
+            "UNWIND range(0, size($rows) - 1) AS idx WITH idx, $rows[idx] AS row "
+            + cypher
+            + " RETURN count(*) AS lineage_rows, count(DISTINCT idx) AS lineage_inputs"
+        )
         for i in range(0, len(rows), _BATCH):
-            chunk = rows[i:i + _BATCH]
-            writer(cypher, {"rows": chunk})
-            written += len(chunk)
-        return {"written": written}
+            self.client._execute_write(query, {"rows": rows[i:i + _BATCH]})
+        return len(rows)

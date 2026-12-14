@@ -21,8 +21,8 @@ SQLite 数据库客户端（应用存储唯一后端，替代已移除的 MySQL 
 - :memory:（StaticPool 单共享连接）：per-client RLock 序列化全部 DB 访问，防并发死锁；
   文件库 NullPool 保持并发 checkout 不受影响。
 - database 属性＝"main"（SQLite 真实 schema 名；spec §5.3 allowed_schemas 按 main 处理）。
-- get_table_schema/get_column_schema 改查 sqlite_master + PRAGMA table_info，仅返回
-  业务表（排除 6 应用表，**大小写归一**——SQLite 标识符 ASCII 大小写不敏感），
+- get_table_schema/get_column_schema 共用 sqlite_master + pragma_table_info，仅返回
+  业务表（排除应用表，**大小写归一**——SQLite 标识符 ASCII 大小写不敏感），
   供安全边界（Task 4）；返回键形与迁移前客户端对齐。
 - ON UPDATE CURRENT_TIMESTAMP 已去除：所有应用 UPDATE 显式置 updated_at（行为不变）。
 """
@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional
 
 from loguru import logger
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 from sqlalchemy.exc import OperationalError as SQLAlchemyOperationalError
 from sqlalchemy.pool import NullPool, StaticPool
@@ -45,7 +46,9 @@ from sqlglot import exp, parse_one
 
 from ..config_validation import validate_history_max_records
 from ..sql.preflight import ExplainDeadlineExceeded, run_with_wall_clock_deadline
+from ..sqlite_tables import HISTORY_TABLES, SQLITE_APP_TABLES
 from ..utils.log_sanitizer import log_safe_exception, text_fingerprint
+from ..utils.result_columns import unique_column_names
 from .proof import (
     GovernedHistoryFinalization,
     GovernedHistorySave,
@@ -65,12 +68,6 @@ _HISTORY_GOVERNANCE_COLUMNS = (
 _GOVERNED_FEW_SHOT_INDEX = "sql_generation_history_idx_governed_few_shot"
 _DUPLICATE_SCHEMA_MARKERS = ("duplicate column name", "already exists")
 
-_APP_TABLES = frozenset(
-    (
-        "knowledge_metadata", "table_schema", "column_schema",
-        "sql_generation_history", "retrieval_terms", "user_feedback",
-    )
-)
 _BUSINESS_TABLES = frozenset(
     (
         "users", "transaction_record", "user_account", "risk_blacklist",
@@ -83,7 +80,7 @@ _DEFAULT_QUERY_TIMEOUT_MS = 10_000
 # 种子完成标记（PRAGMA user_version）：已初始化库跳过重种子；全 wipe 库按状态门重新收敛。
 _SEED_VERSION = 1
 
-# 应用表幂等建表语句：逐字镜像 data/seed_history.sql 的 canonical DDL（Task 1 report §3）。
+# 应用表以 data/seed_history.sql 为基础，历史表额外区分活体库和本地知识库来源。
 # sql_dialect 新行默认 'sqlite'；索引名按表命名空间化。
 # 表与索引分两阶段执行（先建表→列迁移→再建索引）：MySQL 的 CREATE TABLE IF NOT EXISTS
 # 对已存在旧表整体 no-op（内联 INDEX 子句不执行），SQLite 独立 CREATE INDEX 若先于
@@ -111,7 +108,9 @@ _APP_TABLE_DDL = (
         feedback_score INTEGER,
         feedback_comment TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        is_live_target INTEGER,
+        target_database_id TEXT
     )
     """,
     """
@@ -256,6 +255,24 @@ def _split_sql_script(script: str) -> List[str]:
     return statements
 
 
+HISTORY_SNAPSHOT_FIELDS = (
+    "id", "session_id", "user_query", "generated_sql", "sql_dialect", "is_live_target",
+    "target_database_id", "validation_status", "validation_error", "execution_status",
+    "execution_error", "created_at",
+)
+
+
+def delete_history_snapshot(client: "SQLiteClient", record: Dict) -> bool:
+    """仅当页面看到的记录、来源和状态仍一致时删除，允许旧记录的字段为 NULL。"""
+    if not all(field in record for field in HISTORY_SNAPSHOT_FIELDS):
+        return False
+    where = " AND ".join(f"{field} IS :{field}" for field in HISTORY_SNAPSHOT_FIELDS)
+    return client.execute_update(
+        f"DELETE FROM sql_generation_history WHERE {where}",
+        {field: record[field] for field in HISTORY_SNAPSHOT_FIELDS},
+    ) == 1
+
+
 class SQLiteClient:
     """SQLite 数据库客户端 - 沿用迁移前历史客户端公开接口（SQLAlchemy-SQLite 引擎）"""
 
@@ -302,7 +319,8 @@ class SQLiteClient:
                 else:
                     path = Path(self.path).expanduser().resolve()
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    db_url = f"sqlite:///{path}"
+                    # 文件名中的问号属于路径，不能当作 URL 查询参数截掉。
+                    db_url = URL.create("sqlite", database=str(path))
                     poolclass = NullPool
                 self.engine = create_engine(
                     db_url,
@@ -368,11 +386,11 @@ class SQLiteClient:
         全在要么全缺），不触发本守卫，失败收敛不受影响。
 
         状态门（大小写归一）：
-        - seed_history.sql：history 表缺/空 → 加载（原子成功后 50 行）。中途失败整体
+        - seed_history.sql：history 表缺/空 → 加载（最多保留上限和 50 行中的较小值）。中途失败整体
           回滚 → 重试时仍空 → 重种子，必收敛（修复存在性门永不重种子的缺陷）。
         - seed_business.sql：8 业务表全缺 → 加载；部分已存在则整体跳过（避免 PK 冲突）。
         完成标记（PRAGMA user_version）：两维度均满足且种子文件齐备 → 置标记；
-        已标记库快速跳过，但**全 wipe**（history 空且业务表全缺）按状态门重新收敛。
+        已标记库快速跳过，但**全 wipe**（应用表和业务表均已删除）按状态门重新收敛。
         标记亦防止已初始化库被刻意清空 history 后重放旧种子。
         """
         normalized = {name.lower() for name in existing_tables}
@@ -380,9 +398,11 @@ class SQLiteClient:
         business_present = bool(normalized & _BUSINESS_TABLES)
         version_rows = self.execute_query("PRAGMA user_version", raise_on_error=True)
         version = version_rows[0].get("user_version", 0) if version_rows else 0
-        if version >= _SEED_VERSION and (history_rows > 0 or business_present):
+        if version >= _SEED_VERSION and (history_rows > 0 or normalized):
             return
-        external_tables = normalized - _APP_TABLES
+        # 仅历史客户端自己创建的表可作为播种依据。外部库可能恰好也含有
+        # conversations 等同名表，不能因此将其判为未初始化的演示库。
+        external_tables = normalized.difference(HISTORY_TABLES)
         if external_tables:
             logger.info(
                 "检测到外部既有库（含非应用表），跳过演示种子以防污染：external_table_count={}",
@@ -399,6 +419,7 @@ class SQLiteClient:
                 history_seed,
                 stage="sqlite_seed_history",
                 populated=lambda: self._history_count() > 0,
+                history=True,
             )
             history_ready = True
         if not business_ready and business_seed.is_file():
@@ -428,7 +449,7 @@ class SQLiteClient:
         )
         return bool({row["name"].lower() for row in rows} & _BUSINESS_TABLES)
 
-    def _execute_seed_file(self, seed_path: Path, *, stage: str, populated) -> None:
+    def _execute_seed_file(self, seed_path: Path, *, stage: str, populated, history: bool = False) -> None:
         """事务内逐句执行种子脚本：中途失败整体回滚（含 DDL），重试 pristine 重种子。
 
         并发首 init：原子加载下 PK 冲突只能来自并发赢家的**完整**提交——校验目标
@@ -441,9 +462,14 @@ class SQLiteClient:
         statements = _split_sql_script(script)
         try:
             with self.get_connection() as conn:
+                # 只裁剪本事务新建的示例，不能影响启动期间其他窗口写入的记录。
+                if history and conn.exec_driver_sql("SELECT 1 FROM sql_generation_history LIMIT 1").first():
+                    return
                 for statement in statements:
                     # exec_driver_sql 直达 DBAPI：不做 :name 绑定参数解析（种子字面量安全）。
                     conn.exec_driver_sql(statement)
+                if history:
+                    self._prune_history(conn)
         except SQLAlchemyIntegrityError as exc:
             if not populated():
                 raise
@@ -453,14 +479,19 @@ class SQLiteClient:
         logger.info("种子初始化完成：stage={}", stage)
 
     def _migrate_history_schema(self) -> None:
-        """Idempotently add governed-history identity columns to an existing table."""
+        """幂等补齐历史表的治理身份和查询来源。"""
         column_rows = self.execute_query(
             "PRAGMA table_info(sql_generation_history)", raise_on_error=True
         )
         existing_columns = {
             row.get("name") for row in column_rows if row.get("name")
         }
-        for column_name, definition in _HISTORY_GOVERNANCE_COLUMNS:
+        # 仅迁移应用历史表。旧行缺少可靠来源信息，保持 NULL，不按 SQL 或方言推断。
+        history_fields = {"session_id", "user_query", "generated_sql", "sql_dialect"}
+        columns = _HISTORY_GOVERNANCE_COLUMNS
+        if history_fields <= existing_columns:
+            columns += (("is_live_target", "INTEGER"), ("target_database_id", "TEXT"))
+        for column_name, definition in columns:
             if column_name not in existing_columns:
                 self._apply_history_schema_change(
                     "ALTER TABLE sql_generation_history "
@@ -589,8 +620,10 @@ class SQLiteClient:
         """
         try:
             with self.get_connection() as conn:
-                result = conn.execute(text(query), params or {})
-                return [dict(row._mapping) for row in result]
+                # 由 SQLite 区分真实参数和 JSON、文本中的冒号，避免改写字面量。
+                result = conn.exec_driver_sql(query, params or {})
+                columns = unique_column_names(result.keys())
+                return [dict(zip(columns, row)) for row in result]
         except Exception as exc:
             log_safe_exception("sqlite_query", exc, fingerprint_source=query)
             if raise_on_error:
@@ -631,8 +664,10 @@ class SQLiteClient:
             )
             watchdog.start()
             try:
-                result = conn.execute(text(query), params or {})
-                rows = result.mappings().fetchmany(max_rows + 1)
+                result = conn.exec_driver_sql(query, params or {})
+                # 按位置取值。映射按列名读取会丢失 JOIN 中的同名列。
+                columns = unique_column_names(result.keys())
+                rows = result.fetchmany(max_rows + 1)
             except SQLAlchemyOperationalError as exc:
                 # 精确匹配真实取消消息（探针证实恰为 "interrupted"）；
                 # 含 'interrupt' 的真实 SQL 错误（interrupt_log/interrupt()）不得误转超时。
@@ -648,7 +683,7 @@ class SQLiteClient:
                 watchdog.cancel()
                 dbapi_connection.set_progress_handler(None, 0)
             truncated = len(rows) > max_rows
-            return [dict(row) for row in rows[:max_rows]], truncated
+            return [dict(zip(columns, row)) for row in rows[:max_rows]], truncated
 
     def _resolve_query_timeout_ms(self, timeout_ms: Optional[int]) -> int:
         """显式 timeout_ms 优先；缺省惰性读取 config.SQL_QUERY_TIMEOUT_MS。"""
@@ -677,7 +712,7 @@ class SQLiteClient:
         if not isinstance(statement, exp.Select):
             raise ValueError("仅支持 SELECT 预检")
 
-        explain_sql = f"EXPLAIN QUERY PLAN {statement.sql(dialect='sqlite')}"
+        explain_sql = f"EXPLAIN QUERY PLAN {query}"
         if self.engine is None:
             raise RuntimeError("SQLite 未连接")
 
@@ -687,7 +722,7 @@ class SQLiteClient:
                 try:
                     if cancelled.is_set():
                         raise ExplainDeadlineExceeded("EXPLAIN deadline exceeded")
-                    result = conn.execute(text(explain_sql))
+                    result = conn.exec_driver_sql(explain_sql)
                     rows = [dict(row._mapping) for row in result]
                     if cancelled.is_set():
                         raise ExplainDeadlineExceeded("EXPLAIN deadline exceeded")
@@ -819,6 +854,9 @@ class SQLiteClient:
                         validation_status: str = "pending",
                         validation_error: Optional[str] = None,
                         *,
+                        live_dialect: Optional[str] = None,
+                        target_database_id: str | int | None = None,
+                        sql_dialect: str = "sqlite",
                         semantic_datasource: Optional[str] = None,
                         semantic_dialect: Optional[str] = None,
                         semantic_version: Optional[str] = None,
@@ -835,6 +873,9 @@ class SQLiteClient:
             retrieval_query: 检索查询
             validation_status: 验证状态
             validation_error: 验证错误
+            live_dialect: 活体库目标方言，仅记录方言，不存储连接名称或凭据
+            target_database_id: 本地知识库标识，未选择知识库时为 None
+            sql_dialect: 本地查询使用的生成方言
 
         Returns:
             Optional[int]: 插入的记录 ID
@@ -859,10 +900,12 @@ class SQLiteClient:
 
         query = """
         INSERT INTO sql_generation_history
-        (session_id, user_query, generated_sql, matched_knowledge, retrieval_query,
+        (session_id, user_query, generated_sql, sql_dialect, is_live_target, target_database_id,
+         matched_knowledge, retrieval_query,
          validation_status, validation_error, semantic_datasource, semantic_dialect,
          semantic_version, semantic_content_sha256, governance_validated)
-        VALUES (:session_id, :user_query, :generated_sql, :matched_knowledge, :retrieval_query,
+        VALUES (:session_id, :user_query, :generated_sql, :sql_dialect, :is_live_target, :target_database_id,
+         :matched_knowledge, :retrieval_query,
          :validation_status, :validation_error, :semantic_datasource, :semantic_dialect,
          :semantic_version, :semantic_content_sha256, :governance_validated)
         """
@@ -870,6 +913,9 @@ class SQLiteClient:
             "session_id": session_id,
             "user_query": user_query,
             "generated_sql": generated_sql,
+            "sql_dialect": live_dialect or sql_dialect,
+            "is_live_target": live_dialect is not None,
+            "target_database_id": None if live_dialect is not None else target_database_id,
             "matched_knowledge": json.dumps(matched_knowledge, ensure_ascii=False) if matched_knowledge else None,
             "retrieval_query": retrieval_query,
             "validation_status": validation_status,
@@ -885,8 +931,8 @@ class SQLiteClient:
             with self.get_connection() as conn:
                 result = conn.execute(text(query), params)
                 history_id = result.lastrowid
-                logger.info(f"保存 SQL 历史记录，ID={history_id}")
-            self._prune_history()
+                self._prune_history(conn, history_id)
+            logger.info(f"保存 SQL 历史记录，ID={history_id}")
             return history_id
         except Exception as exc:
             log_safe_exception(
@@ -927,10 +973,10 @@ class SQLiteClient:
         }
         query = """
         INSERT INTO sql_generation_history
-        (session_id, user_query, generated_sql, matched_knowledge, retrieval_query,
+        (session_id, user_query, generated_sql, sql_dialect, matched_knowledge, retrieval_query,
          validation_status, validation_error, semantic_datasource, semantic_dialect,
          semantic_version, semantic_content_sha256, governance_validated)
-        VALUES (:session_id, :user_query, :generated_sql, :matched_knowledge, :retrieval_query,
+        VALUES (:session_id, :user_query, :generated_sql, :semantic_dialect, :matched_knowledge, :retrieval_query,
          :validation_status, :validation_error, :semantic_datasource, :semantic_dialect,
          :semantic_version, :semantic_content_sha256, :governance_validated)
         """
@@ -938,8 +984,8 @@ class SQLiteClient:
             with self.get_connection() as conn:
                 result = conn.execute(text(query), params)
                 history_id = result.lastrowid
-                logger.info("保存受治理 SQL 历史记录，ID={}", history_id)
-            self._prune_history()
+                self._prune_history(conn, history_id)
+            logger.info("保存受治理 SQL 历史记录，ID={}", history_id)
             return history_id
         except Exception as exc:
             log_safe_exception(
@@ -1042,22 +1088,26 @@ class SQLiteClient:
         ):
             raise ValueError("semantic history identity is invalid")
 
-    def _prune_history(self) -> None:
-        """保留最新的有限条历史，避免数据表无限增长。
+    def delete_history(self, history_id: int, *, expected_sql: str | None) -> bool:
+        """原子核对 ID 和页面上的 SQL。生成失败的旧记录可能为 NULL。"""
+        return self.execute_update(
+            "DELETE FROM sql_generation_history WHERE id = :id AND generated_sql IS :sql",
+            {"id": history_id, "sql": expected_sql},
+        ) == 1
 
-        MySQL 多表 DELETE → SQLite 子查询（LIMIT 可用于子查询）；
-        user_feedback 外键 ON DELETE CASCADE 随 PRAGMA foreign_keys=ON 自动级联。
-        """
-        self.execute_update(
-            """
+    def _prune_history(self, conn, history_id: int | None = None) -> None:
+        """普通写入为本次记录保留一个位置以防时钟回拨，批量播种按时间保留。"""
+        conn.execute(
+            text("""
             DELETE FROM sql_generation_history
-            WHERE id NOT IN (
+            WHERE id IN (
                 SELECT id FROM sql_generation_history
+                WHERE id IS NOT :history_id
                 ORDER BY created_at DESC, id DESC
-                LIMIT :history_limit
+                LIMIT -1 OFFSET :history_limit
             )
-            """,
-            {"history_limit": self.history_max_records},
+            """),
+            {"history_id": history_id, "history_limit": self.history_max_records - int(history_id is not None)},
         )
 
     def update_sql_execution(self, history_id: int, execution_status: str,
@@ -1155,7 +1205,7 @@ class SQLiteClient:
         conditions = []
         params = {}
 
-        if session_id:
+        if session_id is not None:
             conditions.append("session_id = :session_id")
             params["session_id"] = session_id
 
@@ -1165,12 +1215,21 @@ class SQLiteClient:
 
         where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
 
+        # 统计与分页共用一个读取快照，避免并发增删造成总数与列表不符。
         query = f"""
-        SELECT id, session_id, user_query, generated_sql, validation_status,
-               execution_status, execution_error, execution_result, created_at
-        FROM sql_generation_history
+        WITH totals AS (
+            SELECT COUNT(*) AS total_records,
+                   COUNT(CASE WHEN execution_status = 'success' THEN 1 END) AS successful_records,
+                   COUNT(CASE WHEN COALESCE(execution_status, 'pending') = 'pending'
+                              AND validation_status = 'success' THEN 1 END) AS pending_records
+            FROM sql_generation_history {where_clause}
+        )
+        SELECT id, session_id, user_query, generated_sql, sql_dialect, is_live_target, target_database_id,
+               validation_status, validation_error,
+               execution_status, execution_error, execution_result, created_at, totals.*
+        FROM sql_generation_history CROSS JOIN totals
         {where_clause}
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT :limit OFFSET :offset
         """
         params["limit"] = limit
@@ -1183,6 +1242,7 @@ class SQLiteClient:
         limit: int = 100,
         *,
         dialect: Optional[str] = None,
+        target_database_id: str | int | None = None,
         semantic_datasource: Optional[str] = None,
         semantic_dialect: Optional[str] = None,
         semantic_version: Optional[str] = None,
@@ -1194,6 +1254,7 @@ class SQLiteClient:
 
         Args:
             limit: 限制数量
+            target_database_id: 仅普通路径使用。None 匹配未指定知识库的本地历史。
             dialect: 按 sql_dialect 过滤（spec §5.4）：legacy 路径传当前生成方言，
                 迁移旧行（mysql）不注入 SQLite 提示；None 保持旧行为（不过滤）。
                 治理路径沿用 governance_validated + semantic_* 身份过滤，不传本参数。
@@ -1243,17 +1304,31 @@ class SQLiteClient:
                     "governance_validated": True,
                 }
             )
+        else:
+            # 旧记录缺少目标标记，只兼容未指定知识库的本地检索。
+            conditions.extend((
+                "COALESCE(governance_validated, 0) = 0",
+                "semantic_datasource IS NULL",
+                "semantic_dialect IS NULL",
+                "semantic_version IS NULL",
+                "semantic_content_sha256 IS NULL",
+            ))
+            if target_database_id is None:
+                conditions.extend(("COALESCE(is_live_target, 0) = 0", "target_database_id IS NULL"))
+            else:
+                conditions.extend(("is_live_target = 0", "target_database_id = :target_database_id"))
+                params["target_database_id"] = str(target_database_id)
         if dialect is not None:
             conditions.append("sql_dialect = :dialect")
             params["dialect"] = dialect
         where_clause = " AND ".join(conditions)
         query = f"""
-        SELECT id, user_query, generated_sql, validation_status, execution_status,
+        SELECT id, user_query, generated_sql, validation_status, execution_status, target_database_id,
                semantic_datasource, semantic_dialect, semantic_version,
                semantic_content_sha256, governance_validated
         FROM sql_generation_history
         WHERE {where_clause}
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT :limit
         """
         return self.execute_query(query, params)
@@ -1272,98 +1347,54 @@ class SQLiteClient:
         results = self.execute_query(query, {"history_id": history_id})
         return results[0] if results else None
 
-    def get_table_schema(self, table_name: Optional[str] = None) -> List[Dict]:
-        """
-        获取表结构信息（仅业务表，排除 6 应用表——spec §5.3 安全边界）。
-
-        MySQL 版查 table_schema/column_schema 注册表；SQLite 单文件库改查
-        sqlite_master + PRAGMA table_info（注册表已退化、全 0 行）。返回键形与
-        MySQL 对齐：table_name/table_comment/properties/database_name/created_at/
-        updated_at/columns（逗号拼接列名，按 ordinal 序，对应 GROUP_CONCAT ORDER BY cs.id）。
-        SQLite 无表/列注释来源：table_comment 恒 ""、properties/时间戳恒 None。
-
-        Args:
-            table_name: 表名过滤
-
-        Returns:
-            List[Dict]: 表结构信息
-        """
+    def get_schema_snapshot(self, table_name: Optional[str] = None) -> Dict[str, List[Dict]]:
+        """在同一条 SQLite 查询中读取业务表和字段，按表名与字段序号排序。"""
+        # CROSS JOIN 让 sqlite_master 先筛选表，再由 SQLite 内部展开对应的 PRAGMA。
+        # 表名作为表值函数参数传入，带引号等特殊字符的标识符也无需拼接。
+        params = {f"app_{i}": name for i, name in enumerate(sorted(SQLITE_APP_TABLES))}
+        placeholders = ", ".join(f":{key}" for key in params)
+        params["table_name"] = table_name
         rows = self.execute_query(
-            "SELECT name FROM sqlite_master "
-            "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            f"""
+            SELECT m.name AS table_name, c.cid AS id, c.name AS column_name,
+                   c.type AS column_type, c."notnull" AS is_not_null,
+                   c.pk AS pk, c.dflt_value AS default_value
+            FROM main.sqlite_master AS m
+            CROSS JOIN pragma_table_info(m.name, 'main') AS c
+            WHERE m.type = 'table' AND lower(m.name) NOT GLOB 'sqlite_*'
+              AND lower(m.name) NOT IN ({placeholders})
+              AND (:table_name IS NULL OR m.name = :table_name COLLATE NOCASE)
+            ORDER BY m.name, c.cid
+            """,
+            params,
         )
-        # SQLite 表标识符 ASCII 大小写不敏感：排除/查找均归一化，
-        # 杜绝大写 SQL_GENERATION_HISTORY 绕过应用表边界。
-        names = [row["name"] for row in rows if row["name"].lower() not in _APP_TABLES]
-        if table_name:
-            wanted = table_name.lower()
-            names = [name for name in names if name.lower() == wanted]
-        schemas = []
-        for name in names:
-            columns = self._pragma_table_info(name)
-            schemas.append(
-                {
-                    "id": None,
-                    "table_name": name,
-                    "table_comment": "",
-                    "properties": None,
-                    "database_name": self.database,
-                    "created_at": None,
-                    "updated_at": None,
-                    "columns": ",".join(column["name"] for column in columns),
-                }
+        names_by_table: Dict[str, List[str]] = {}
+        for column in rows:
+            names_by_table.setdefault(column["table_name"], []).append(column["column_name"])
+            column.update(
+                table_id=None, is_nullable=int(not column.pop("is_not_null")),
+                is_primary_key=int(bool(column.pop("pk"))), column_comment="",
+                created_at=None, updated_at=None,
             )
-        return schemas
+        tables = [
+            {
+                "id": None, "table_name": name, "table_comment": "", "properties": None,
+                "database_name": self.database, "created_at": None, "updated_at": None,
+                "columns": ",".join(names),
+            }
+            for name, names in names_by_table.items()
+        ]
+        return {"tables": tables, "columns": rows, "relationships": []}
+
+    def get_table_schema(self, table_name: Optional[str] = None) -> List[Dict]:
+        """返回业务表，保留历史客户端的列名拼接格式。"""
+        return self.get_schema_snapshot(table_name or None)["tables"]
 
     def get_column_schema(self, table_name: str) -> List[Dict]:
-        """
-        获取字段信息（仅业务表；应用表/不存在表返回 []，与 get_table_schema 边界一致，
-        大小写归一——大写应用表名同样被排除）。
-
-        PRAGMA table_info → MySQL 注册表键形：column_name/column_type/is_nullable/
-        is_primary_key/column_comment/default_value/table_name（canonical 存储名）；
-        id 取列 ordinal（cid），table_id/时间戳无注册表对应物恒 None。
-        按 cid 序（对应 MySQL ORDER BY cs.id）。
-
-        Args:
-            table_name: 表名
-
-        Returns:
-            List[Dict]: 字段信息
-        """
-        if not table_name or table_name.lower() in _APP_TABLES:
+        """按 SQLite 标识符规则查找业务表，返回规范表名及按列序排列的字段。"""
+        if not table_name:
             return []
-        # COLLATE NOCASE：大小写不敏感查找（SQLite 标识符语义）；返回 canonical 存储名。
-        exists = self.execute_query(
-            "SELECT name FROM sqlite_master "
-            "WHERE type='table' AND name = :name COLLATE NOCASE",
-            {"name": table_name},
-        )
-        if not exists:
-            return []
-        actual_name = exists[0]["name"]
-        columns = self._pragma_table_info(actual_name)
-        return [
-            {
-                "id": column["cid"],
-                "table_id": None,
-                "column_name": column["name"],
-                "column_type": column["type"],
-                "is_nullable": 0 if column["notnull"] else 1,
-                "is_primary_key": 1 if column["pk"] else 0,
-                "column_comment": "",
-                "default_value": column["dflt_value"],
-                "created_at": None,
-                "updated_at": None,
-                "table_name": actual_name,
-            }
-            for column in columns
-        ]
-
-    def _pragma_table_info(self, table_name: str) -> List[Dict]:
-        """PRAGMA table_info（表名来自 sqlite_master 校验后的标识符，双引号转义）。"""
-        quoted = table_name.replace('"', '""')
-        return self.execute_query(f'PRAGMA table_info("{quoted}")')
+        return self.get_schema_snapshot(table_name)["columns"]
 
     def get_statistics(self) -> Dict:
         """
@@ -1371,7 +1402,7 @@ class SQLiteClient:
 
         total_history/success_rate/avg_feedback_score：单合并查询（减少往返）。
         total_tables/total_columns：派生自 sqlite_master 真实业务表（复用
-        get_table_schema 边界：排除 6 应用表 + sqlite_% 内部表，大小写归一）——
+        get_schema_snapshot 边界：排除应用表及 SQLite 内部表，大小写归一）——
         迁移后注册表 table_schema/column_schema 已退化（0 行），不再是计数来源，
         否则 UI 显示"表数:0"而实有 8 业务表 102 列（Task 9 FIX-1）。
 
@@ -1390,16 +1421,12 @@ class SQLiteClient:
         results = self.execute_query(query)
         if results:
             row = results[0]
-            schemas = self.get_table_schema()
-            total_columns = sum(
-                len([name for name in schema["columns"].split(",") if name])
-                for schema in schemas
-            )
+            snapshot = self.get_schema_snapshot()
             return {
                 'total_history': row.get('total_history', 0),
                 'success_rate': row.get('success_rate'),
                 'avg_feedback_score': row.get('avg_feedback_score'),
-                'total_tables': len(schemas),
-                'total_columns': total_columns,
+                'total_tables': len(snapshot['tables']),
+                'total_columns': len(snapshot['columns']),
             }
         return {}

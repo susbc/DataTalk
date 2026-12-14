@@ -1,0 +1,53 @@
+name: tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [desktop, extended]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            packaging/constraints.txt
+            docs/e3/e3-candidate-installed-lock.txt
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev
+          if [ "${{ matrix.profile }}" = desktop ]; then
+            python -m pip install -r requirements.txt -c packaging/constraints.txt ruff==0.15.20
+          else
+            python -m pip install -r docs/e3/e3-candidate-installed-lock.txt
+          fi
+          python -m pip check
+      - name: Lint
+        if: matrix.profile == 'desktop'
+        run: python -m ruff check app app.py config.py core tests scripts packaging launcher.py
+      - name: Run desktop tests
+        if: matrix.profile == 'desktop'
+        run: >-
+          python -m pytest -q tests
+          --ignore=tests/e1 --ignore=tests/e2 --ignore=tests/e3 --ignore=tests/e5
+          --ignore=tests/e4_1/test_e4_1_6_real_neo4j.py
+      - name: Run extended tests
+        if: matrix.profile == 'extended'
+        run: >-
+          python -m pytest -q tests
+          --ignore=tests/e3/test_e3_4_real_neo4j.py --ignore=tests/e4_1/test_e4_1_6_real_neo4j.py

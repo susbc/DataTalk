@@ -31,9 +31,11 @@ from .relationship_predicates import (
     parse_relationship_predicate,
 )
 from .storage import (
+    FileIdentity,
     SemanticStorageError,
     VerifiedRead,
     atomic_write_bytes,
+    lexical_absolute,
     read_bytes_no_follow,
     remove_file_no_follow,
     semantic_transaction_lock,
@@ -131,17 +133,20 @@ class SemanticCompiler:
         )
 
         # Reject every pre-existing unsafe destination before creating the lock root.
-        self._validated_write_paths(candidate, output_root)
+        destinations = self._validated_write_paths(candidate, output_root)
+        if any(lexical_absolute(path) == source_read.path for path in destinations):
+            raise SemanticCompileError("语义源文件不能作为编译输出")
         try:
             with semantic_transaction_lock(output_root):
                 # Hold one process/thread lock across the complete storage transaction.
+                self._verify_read(source_read)
                 plan = self._prepare_write(candidate, output_root)
                 self._verify_plan_reads(plan)
                 snapshot = plan.existing_snapshot or candidate
                 artifact_read = plan.artifact_read
                 if plan.existing_snapshot is None:
                     self._write_json_atomically(
-                        snapshot.model_dump(mode="json"), plan.artifact
+                        snapshot.model_dump(mode="json"), plan.artifact, require_new=True,
                     )
                     artifact_read = self._read_verified(plan.artifact)
                 self._verify_plan_reads(plan, artifact_read=artifact_read)
@@ -152,12 +157,24 @@ class SemanticCompiler:
                     snapshot,
                     artifact_read,
                 )
+                self._verify_read(source_read)
+                # A failed replace may mean another writer now owns the path.
+                # Only roll back the exact manifest installed by this transaction.
+                published = self._write_json_atomically(
+                    plan.manifest, plan.manifest_path,
+                    expected_file=plan.manifest_read.file_identity if plan.manifest_read else None,
+                    require_new=plan.manifest_read is None,
+                )
                 try:
-                    self._write_json_atomically(plan.manifest, plan.manifest_path)
+                    active = self._read_verified(plan.manifest_path)
+                    self._verify_read(source_read)
                     self._verify_read(activation_read)
+                    self._verify_read(active)
                 except SemanticCompileError:
-                    self._restore_manifest(plan)
+                    self._restore_manifest(plan, published)
                     raise
+                if active.file_identity != published or active.content != self._json_bytes(plan.manifest):
+                    raise SemanticCompileError("语义清单在激活期间已被替换")
                 return snapshot
         except SemanticStorageError as exc:
             raise SemanticCompileError(str(exc)) from None
@@ -742,12 +759,14 @@ class SemanticCompiler:
         return current_read
 
     @staticmethod
-    def _restore_manifest(plan: _WritePlan) -> None:
+    def _restore_manifest(plan: _WritePlan, published: FileIdentity) -> None:
         try:
             if plan.manifest_read is None:
-                remove_file_no_follow(plan.manifest_path)
+                remove_file_no_follow(plan.manifest_path, expected_file=published)
                 return
-            atomic_write_bytes(plan.manifest_path, plan.manifest_read.content)
+            atomic_write_bytes(
+                plan.manifest_path, plan.manifest_read.content, expected_file=published,
+            )
             restored = read_bytes_no_follow(plan.manifest_path)
             if (
                 restored.content != plan.manifest_read.content
@@ -845,14 +864,23 @@ class SemanticCompiler:
         )
 
     @staticmethod
-    def _write_json_atomically(payload: Any, destination: Path) -> None:
-        encoded = (
+    def _json_bytes(payload: Any) -> bytes:
+        return (
             json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2).encode(
                 "utf-8"
             )
             + b"\n"
         )
+
+    @staticmethod
+    def _write_json_atomically(
+        payload: Any, destination: Path, *,
+        expected_file: FileIdentity | None = None, require_new: bool = False,
+    ) -> FileIdentity:
         try:
-            atomic_write_bytes(destination, encoded)
+            return atomic_write_bytes(
+                destination, SemanticCompiler._json_bytes(payload),
+                expected_file=expected_file, require_new=require_new,
+            )
         except SemanticStorageError as exc:
             raise SemanticCompileError(str(exc)) from None

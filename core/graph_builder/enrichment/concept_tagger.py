@@ -1,6 +1,7 @@
 """
 业务概念生成器
 """
+from collections import Counter
 from typing import List
 from loguru import logger
 import json
@@ -28,7 +29,11 @@ class ConceptTagger:
         if not result.tables:
             return []
 
-        schema_info = "\n".join([f"- {t.name}: {[c.name for c in t.columns[:5]]}" for t in result.tables])
+        counts = Counter(t.name for t in result.tables)
+        tables = {t.name: t for t in result.tables if counts[t.name] == 1}
+        if not tables:
+            return []
+        schema_info = "\n".join([f"- {t.name}: {[c.name for c in t.columns[:5]]}" for t in tables.values()])
         prompt = PROMPT.format(schema_info=schema_info)
 
         try:
@@ -38,8 +43,6 @@ class ConceptTagger:
             else:
                 content = str(self.llm(prompt))
 
-            logger.info(f"LLM 响应内容：{content[:200]}...")
-
             # 提取 JSON 内容（处理可能的 markdown 包裹）
             json_match = re.search(r'\{[\s\S]*\}', content)
             if json_match:
@@ -47,12 +50,12 @@ class ConceptTagger:
 
             if not content.strip():
                 logger.warning("LLM 返回空内容，使用降级方案")
-                return self._fallback(result)
+                return self._fallback(tables.values())
 
             data = json.loads(content)
             concepts = []
             for table_name, info in data.items():
-                if isinstance(info, dict):
+                if table_name in tables and isinstance(info, dict):
                     concept = BusinessConceptIR(
                         name=info.get("concept", table_name),
                         tags=info.get("tags", []),
@@ -61,17 +64,14 @@ class ConceptTagger:
                     concepts.append(concept)
             return concepts
 
-        except json.JSONDecodeError as e:
-            logger.error(f"JSON 解析失败：{e}, 原始响应：{content[:500]}")
-            return self._fallback(result)
-        except Exception as e:
-            logger.error(f"LLM 生成概念失败：{e}")
-            return self._fallback(result)
+        except Exception as exc:
+            logger.warning("模型生成概念失败 ({})", type(exc).__name__)
+            return self._fallback(tables.values())
 
-    def _fallback(self, result: SchemaExtractResult) -> List[BusinessConceptIR]:
+    def _fallback(self, tables) -> List[BusinessConceptIR]:
         """降级方案：为每个表创建基本概念"""
         concepts = []
-        for table in result.tables:
+        for table in tables:
             concept = BusinessConceptIR(
                 name=table.name,
                 description=table.description or f"{table.name} 表",

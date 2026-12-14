@@ -19,6 +19,7 @@ import streamlit as st
 
 from app.bootstrap import initialize_system
 from app.i18n import SUPPORTED_LANGS, _t, current_lang, set_lang
+from app.state import prune_chat_results
 from app.user_prefs import save_prefs
 from config import APP_VERSION, NEO4J_ENABLED
 from core.update_checker import get_cached_update, start_update_checker
@@ -77,6 +78,7 @@ def _render_init_button() -> None:
                      use_container_width=True):
             if st.session_state.get("app_context"):
                 st.session_state.app_context.reset()
+            st.session_state.pop("chat_exec_results", None)
             for key in ["initialized", "app_context"]:
                 if key in st.session_state:
                     del st.session_state[key]
@@ -152,6 +154,7 @@ def _request_delete(cid: str) -> None:
 def _delete_conversation(store, cid: str, confirm_key: str) -> None:
     """删除会话并清理相关 UI 状态；存储层负责实际持久化。"""
     store.delete_conversation(cid)
+    prune_chat_results(store)
     if st.session_state.get("current_conversation_id") == cid:
         st.session_state.current_conversation_id = None
     st.session_state.pop(confirm_key, None)
@@ -375,6 +378,7 @@ def _on_new_conversation() -> None:
     store = getattr(ctx, "conversation_store", None) if ctx else None
     if store is not None:
         st.session_state.current_conversation_id = store.create_conversation()
+        prune_chat_results(store)
     else:
         st.session_state.pending_new_conversation = True
     st.session_state.active_nav = DEFAULT_NAV

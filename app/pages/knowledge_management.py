@@ -2,6 +2,7 @@
 
 Neo4j 图谱的统计、JSON 导出/导入与清除；SQLite 元数据模式下显示提示。
 """
+import hashlib
 import json
 
 import streamlit as st
@@ -10,6 +11,7 @@ from app.i18n import _t
 from app.styles import render_page_header
 from app.ui_icons import icon_header
 from config import NEO4J_ENABLED, UPLOAD_MAX_BYTES
+from core.knowledge.graph_scope import GraphConflict
 from core.utils.upload_limits import UploadValidationError, read_uploaded_text
 
 
@@ -137,6 +139,14 @@ def get_knowledge_graph_template() -> dict:
     }
 
 
+def _import_key(neo4j, content: str, preview: dict | list[dict]) -> str:
+    """绑定上传内容、连接与本次预览，避免复用其他文件的覆盖确认。"""
+    digest = hashlib.sha256(content.encode("utf-8"))
+    target = [neo4j.uri, neo4j.user, neo4j.database, preview]
+    digest.update(json.dumps(target, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+    return digest.hexdigest()
+
+
 def show_knowledge_management() -> None:
     render_page_header(_t("知识库管理"), _t("知识库"))
 
@@ -149,13 +159,15 @@ def show_knowledge_management() -> None:
     neo4j = ctx.neo4j_client
 
     # 统计
+    counts = None
     try:
         stats = neo4j.execute_query("""
         MATCH (n)
         OPTIONAL MATCH (n)-[r]-()
         RETURN count(DISTINCT n) as nodes, count(DISTINCT r) as relationships
-        """)
+        """, raise_on_error=True)
         if stats:
+            counts = stats[0]
             st.caption(
                 _t("节点：{n} ｜ 关系：{r}").format(
                     n=stats[0].get('nodes', 0),
@@ -165,6 +177,7 @@ def show_knowledge_management() -> None:
     except Exception:
         st.caption(_t("无法获取知识库统计"))
 
+    st.caption(_t("JSON 导出包含数据库、表、字段、业务概念及它们之间的关系。清空图谱前，请另行备份处理过程、SQL 版本等其他节点。"))
     # 导出 / 下载模板：紧凑小按钮，不撑满整行
     col1, col2, _ = st.columns([1, 1, 4])
     with col1:
@@ -181,6 +194,8 @@ def show_knowledge_management() -> None:
                             mime="application/json",
                             use_container_width=True,
                         )
+                    else:
+                        st.error(_t("图谱读取或校验失败，未生成导出文件。请核对连接、节点归属和导入限制。"))
     with col2:
         st.download_button(
             label=_t("下载模板"),
@@ -215,6 +230,9 @@ def show_knowledge_management() -> None:
         except UploadValidationError as e:
             import_data = None
             st.error(str(e))
+        except (RecursionError, ValueError):
+            import_data = None
+            st.error(_t("JSON 嵌套过深或数值超出可读取范围。"))
 
         if import_data is None:
             st.warning(_t("格式异常，是否下载模板后按模板调整？"))
@@ -226,7 +244,16 @@ def show_knowledge_management() -> None:
                     st.write(f"- {error}")
             else:
                 database_refs = validation.get("database_refs", [])
-                existing_databases = neo4j.get_existing_import_databases(import_data)
+                try:
+                    preview = neo4j.preview_knowledge_graph(import_data)
+                except GraphConflict as error:
+                    st.error(_t(str(error)))
+                    return
+                except Exception:
+                    st.error(_t("无法核对现有知识库，已暂停导入。请检查连接后重试。"))
+                    return
+                import_key = _import_key(neo4j, content, preview)
+                existing_databases = preview["databases"]
                 if database_refs:
                     st.caption(_t("导入文件包含数据库：{names}").format(
                         names="、".join(
@@ -234,24 +261,26 @@ def show_knowledge_management() -> None:
                             for db in database_refs
                         )))
 
-                if existing_databases:
-                    st.warning(_t(
-                        "检测到导入文件中的数据库图谱已存在：{names}。"
-                        "请确认是否覆盖这些数据库的现有图谱。"
-                    ).format(names="、".join(
-                        str(db.get("name") or db.get("database_id"))
-                        for db in existing_databases
-                    )))
+                if preview["nodes"]:
+                    if existing_databases:
+                        st.warning(_t(
+                            "检测到导入文件中的数据库图谱已存在：{names}。"
+                            "请确认是否覆盖这些数据库的现有图谱。"
+                        ).format(names="、".join(
+                            str(db.get("name") or db.get("database_id"))
+                            for db in existing_databases
+                        )))
+                    st.warning(_t("将替换 {nodes} 个节点和 {relationships} 条关系，其中包含 {concepts} 个业务概念。").format(**preview))
                     confirm_import = st.checkbox(
-                        _t("确认覆盖已存在数据库图谱"),
-                        key="confirm_overwrite_import_kg",
+                        _t("确认覆盖以上内容"),
+                        key=f"confirm_overwrite_import_kg_{import_key}",
                     )
                     import_clicked = st.button(
                         _t("覆盖并导入"),
                         type="primary",
                         use_container_width=True,
                         disabled=not confirm_import,
-                        key="overwrite_import_kg_btn",
+                        key=f"overwrite_import_kg_btn_{import_key}",
                     )
                     overwrite = True
                 else:
@@ -260,18 +289,18 @@ def show_knowledge_management() -> None:
                         _t("直接导入"),
                         type="primary",
                         use_container_width=True,
-                        key="direct_import_kg_btn",
+                        key=f"direct_import_kg_btn_{import_key}",
                     )
                     overwrite = False
 
-                if import_clicked:
+                if import_clicked and (not overwrite or confirm_import):
                     with st.spinner(_t("正在导入知识库...")):
                         result = neo4j.import_knowledge_graph(
-                            import_data, overwrite=overwrite
+                            import_data, overwrite=overwrite, expected_preview=preview,
                         )
                         if "error" in result:
                             st.error(_t("导入失败：{err}").format(
-                                err=result['error']))
+                                err=_t(result['error'])))
                         else:
                             st.success(
                                 _t("导入完成：{n} 个节点，{r} 个关系").format(
@@ -285,27 +314,53 @@ def show_knowledge_management() -> None:
     # 清除
     st.markdown(icon_header(_t("清除知识库"), "shield-check", level=4),
                 unsafe_allow_html=True)
+    if not counts or not counts["nodes"]:
+        return
+    _show_clear_controls(neo4j, counts)
+
+
+def _show_clear_controls(neo4j, counts: dict) -> None:
+    generation = st.session_state.get("_clear_generation", 0)
+    target = _import_key(neo4j, f"clear-{generation}", counts)
+    preview_key = "_clear_graph_preview"
+    st.caption(_t("清除目标为当前 Neo4j 数据库 {database} 中的全部内容。").format(database=neo4j.database))
     col_clear1, col_clear2 = st.columns([3, 1])
     with col_clear1:
         clear_confirm = st.checkbox(
             _t("确认清除"),
-            key="confirm_clear_kg",
+            key=f"confirm_clear_kg_{target}",
             help=_t("勾选后点击清除按钮将删除所有知识图谱数据"),
         )
+    ready = st.session_state.get(preview_key, {}).get("target") == target
+    if not clear_confirm:
+        st.session_state.pop(preview_key, None)
+    elif not ready:
+        try:
+            preview = neo4j.preview_knowledge_graph()
+        except Exception:
+            st.error(_t("无法核对清除范围，请稍后重试。"))
+            return
+        if any(preview[key] != counts[key] for key in ("nodes", "relationships")):
+            st.error(_t("图谱内容与预览不一致，请重新核对后确认。"))
+            return
+        st.session_state[preview_key] = {"target": target, "preview": preview}
     with col_clear2:
         clear_btn = st.button(
             _t("清除知识库"),
+            key=f"clear_kg_{target}",
             use_container_width=True,
             type="secondary",
             disabled=not clear_confirm,
         )
 
-    if clear_btn:
+    if clear_btn and clear_confirm and ready:
         if st.session_state.initialized:
             with st.spinner(_t("正在清除知识库...")):
-                result = neo4j.clear_knowledge_graph()
+                expected = st.session_state.pop(preview_key)["preview"]
+                st.session_state["_clear_generation"] = generation + 1
+                result = neo4j.clear_knowledge_graph(expected_preview=expected)
                 if "error" in result:
-                    st.error(_t("清除失败：{err}").format(err=result['error']))
+                    st.error(_t("清除失败：{err}").format(err=_t(result['error'])))
                 else:
                     st.success(
                         _t("已删除 {n} 个节点，{r} 个关系").format(
@@ -323,7 +378,6 @@ def _reset_and_reinit() -> None:
     for key in ["initialized", "app_context"]:
         if key in st.session_state:
             del st.session_state[key]
-    if "confirm_clear_kg" in st.session_state:
-        del st.session_state.confirm_clear_kg
+    st.session_state.pop("_clear_graph_preview", None)
     st.success(_t("知识库已更新，系统将重新初始化..."))
     st.rerun()

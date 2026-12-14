@@ -22,6 +22,19 @@ class OperationRecord:
     remote_task_id: str
     request_sha256: str
     run_id: str
+    owner: str
+
+    @classmethod
+    def bind(cls, identity: DelegationIdentity, request_hash: str) -> OperationRecord:
+        return cls(
+            identity.tenant_id, identity.task_id, remote_task_id(identity.tenant_id, identity.task_id),
+            request_hash, identity.run_id, identity.owner,
+        )
+
+    @property
+    def storage_digest(self) -> str:
+        """仅操作表使用复合摘要，协议和 Task 中仍保留原始请求摘要。"""
+        return hashlib.sha256(f"datatalk-operation-v1:{self.owner}:{self.request_sha256}".encode()).hexdigest()
 
 
 def remote_task_id(tenant_id: str, operation_id: str) -> str:
@@ -53,6 +66,8 @@ def task_binding(task: Any) -> dict[str, Any]:
 
 def validate_task_binding(task: Any, record: OperationRecord) -> None:
     binding = task_binding(task)
+    if binding.get("owner_sha256") != record.owner:
+        raise A2AAuthenticationError("任务委派已变更或缺少绑定，请新建任务")
     if (
         task.id != record.remote_task_id
         or binding.get("idempotency_key") != record.operation_id
@@ -76,19 +91,18 @@ class InMemoryOperationStore:
             if previous is not None:
                 self._validate(previous, identity, request_hash)
                 return previous, False
-            record = OperationRecord(
-                identity.tenant_id, identity.task_id,
-                remote_task_id(identity.tenant_id, identity.task_id), request_hash, identity.run_id,
-            )
+            record = OperationRecord.bind(identity, request_hash)
             self._records[key] = record
             return record, True
 
     @staticmethod
     def _validate(record: OperationRecord, identity: DelegationIdentity, request_hash: str) -> None:
-        if record.request_sha256 != request_hash:
-            raise A2AContractError("同一幂等操作的请求摘要发生变化")
         if record.run_id != identity.run_id:
             raise A2AAuthenticationError("同一幂等操作不得跨 Run 重放")
+        if record.owner != identity.owner:
+            raise A2AAuthenticationError("同一幂等操作不得跨委派重放")
+        if record.request_sha256 != request_hash:
+            raise A2AContractError("同一幂等操作的请求摘要发生变化")
 
     async def close(self) -> None:
         return None
@@ -134,13 +148,10 @@ class SQLOperationStore(InMemoryOperationStore):
         from sqlalchemy.exc import IntegrityError
 
         await self._ensure_initialized()
-        record = OperationRecord(
-            identity.tenant_id, identity.task_id,
-            remote_task_id(identity.tenant_id, identity.task_id), request_hash, identity.run_id,
-        )
+        record = OperationRecord.bind(identity, request_hash)
         values = {
             "tenant_id": record.tenant_id, "operation_id": record.operation_id,
-            "remote_task_id": record.remote_task_id, "request_sha256": record.request_sha256,
+            "remote_task_id": record.remote_task_id, "request_sha256": record.storage_digest,
             "run_id": record.run_id, "created_at": datetime.now(timezone.utc),
         }
         try:
@@ -154,12 +165,10 @@ class SQLOperationStore(InMemoryOperationStore):
                 self.table.c.tenant_id == identity.tenant_id,
                 self.table.c.operation_id == identity.task_id,
             ))).mappings().one()
-        existing = OperationRecord(
-            previous["tenant_id"], previous["operation_id"], previous["remote_task_id"],
-            previous["request_sha256"], previous["run_id"],
-        )
-        self._validate(existing, identity, request_hash)
-        return existing, False
+        # 无授权绑定的旧行不能证明当前所有者。拒绝接管，避免迁移时重复执行。
+        if any(previous[key] != values[key] for key in ("remote_task_id", "run_id", "request_sha256")):
+            raise A2AAuthenticationError("任务请求或委派绑定不匹配，请新建任务")
+        return record, False
 
     async def close(self) -> None:
         await self.engine.dispose()

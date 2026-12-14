@@ -262,3 +262,40 @@ def test_reload_embedding_rejects_key_provider_without_key():
         context.reload_embedding(
             embedding_provider=EMB_KEY_PROVIDER, embedding_api_key=""
         )
+
+
+@pytest.mark.parametrize(
+    "method,updates",
+    [
+        ("llm", {"llm_provider": "deepseek"}),
+        ("llm", {"llm_base_url": "https://new.invalid/v1"}),
+        ("embedding", {"embedding_provider": "dashscope"}),
+        ("embedding", {"embedding_api_base": "https://new.invalid/v1"}),
+    ],
+)
+def test_partial_reload_cannot_implicitly_reuse_another_targets_key(method, updates):
+    original = {f"{method}_provider": "openai", f"{method}_api_key": SECRET}
+    context = _prepared_context(original)
+    with pytest.raises(ApplicationConfigurationError, match=f"{method.upper()}_API_KEY"):
+        getattr(context, f"reload_{method}")(**updates)
+    assert context.config == original
+
+
+def test_dashscope_keeps_keys_request_local(monkeypatch):
+    import dashscope
+    from core import embedding_factory
+
+    calls = []
+
+    def fake_call(**kwargs):
+        calls.append(kwargs["api_key"])
+        return SimpleNamespace(status_code=200, output={"embeddings": [{"embedding": [1, 2]}]})
+
+    monkeypatch.setattr(dashscope, "api_key", "sdk-global")
+    monkeypatch.setattr(embedding_factory._DashScopeTextEmbedding, "call", fake_call)
+    first = embedding_factory.EmbeddingFactory(provider="dashscope", api_key="session-one")
+    second = embedding_factory.EmbeddingFactory(provider="dashscope", api_key="session-two")
+    first.get_embedding("a")
+    second.get_embeddings_batch(["b"])
+    assert calls == ["session-one", "session-two"]
+    assert dashscope.api_key == "sdk-global"

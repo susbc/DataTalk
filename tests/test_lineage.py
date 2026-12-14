@@ -498,7 +498,7 @@ class _RecordingClient:
         self.atomic_entered = False
         self.atomic_depth = 0
 
-    def execute_query(self, cypher, params=None):
+    def execute_query(self, cypher, params=None, *, raise_on_error=False):
         self.queries.append((cypher, params))
         self.query_atomic.append(self.atomic_depth > 0)
         return self.results.pop(0) if self.results else []
@@ -507,7 +507,8 @@ class _RecordingClient:
         return self.execute_query(cypher, params)
 
     @contextmanager
-    def atomic_writes(self):
+    def atomic_writes(self, *, validator=None):
+        self.validator = validator
         self.atomic_entered = True
         self.atomic_depth += 1
         try:
@@ -649,6 +650,55 @@ class TestLineageLoader:
         with pytest.raises(ValueError, match="目标知识库"):
             LineageNeo4jLoader(client).load(doc, replace_existing=True)
 
+    def test_collision_with_other_database_aborts_even_without_ui_revision(self, client):
+        doc = LineageDocument.from_dict(json.loads(lineage_template_json()))
+        LineageNeo4jLoader(client).load(doc, {"id": "sales"})
+        revision = next(p["rows"][0]["revision"] for q, p in client.queries if "MERGE (n:Database" in q)
+
+        class MixedOwners:
+            def run(self, query, params):
+                assert params["db"] == "sales"
+                if "AS revision" in query:
+                    return [{"revision": revision}]
+                assert set(params["tables"]) == set(doc.table_index())
+                assert set(params["columns"]) == set(doc.column_index())
+                assert set(params["processes"]) == set(doc.process_index())
+                assert set(params["versions"]) == set(doc.sql_version_index())
+                return [{"conflict": 1}]
+
+        with pytest.raises(ValueError, match="其他知识库"):
+            client.validator(MixedOwners())
+
+    def test_unknown_lineage_endpoint_fails_before_writes(self, client):
+        doc = LineageDocument.from_dict(json.loads(lineage_template_json()))
+        doc.table_lineage[0].source_table_id = "not-in-document"
+        with pytest.raises(ValueError, match="无效引用"):
+            LineageNeo4jLoader(client).load(doc, {"id": "sales"}, replace_existing=True)
+        assert not client.queries
+
+    @pytest.mark.parametrize("expected", [None, "", "earlier"])
+    def test_revision_conflict_aborts_atomic_batch(self, client, expected):
+        doc = LineageDocument.from_dict(json.loads(lineage_template_json()))
+        target = {"id": "kb:sales", "name": "订单", "_lineage_revision": expected}
+
+        class ChangedTransaction:
+            def run(self, query, params):
+                assert params == {"db": "kb:sales"}
+                return [{"revision": "changed"}]
+
+        @contextmanager
+        def atomic_writes(*, validator):
+            yield
+            validator(ChangedTransaction())
+            pytest.fail("未拦截失效版本")
+
+        client.atomic_writes = atomic_writes
+        with pytest.raises(ValueError, match="已变更"):
+            LineageNeo4jLoader(client).load(doc, target, replace_existing=expected is not None)
+        query, params = next((q, p) for q, p in client.queries if "MERGE (n:Database" in q)
+        assert "ON MATCH SET n.lineage_revision" in query
+        assert params["rows"][0]["expected_revision"] == expected
+
 
 # ==================== 查询仓库 ====================
 
@@ -681,7 +731,7 @@ class TestLineageQueries:
             ["order"], database_id="kb:warehouse")
         query, params = client.queries[-1]
         assert "$db IS NULL OR EXISTS" in query
-        assert "d.database_id = $db OR d.id = $db" in query
+        assert "coalesce(d.database_id, d.id) = $db" in query
         assert params == {
             "terms": ["order"], "limit": 8, "db": "kb:warehouse"}
 
@@ -697,18 +747,31 @@ class TestLineageQueries:
         assert bases[0]["_merge_property"] == "database_id"
         assert "coalesce(d.database_id, d.id)" in client.queries[0][0]
 
+    def test_mixed_identifiers_and_legacy_numeric_id_are_preserved(self):
+        client = _RecordingClient()
+        client.results = [[{
+            "database_id": 0, "node_id": "other", "legacy_database_id": 0,
+            "name": "旧版库", "db_type": "mysql", "db_language": "SQL", "description": "",
+        }]]
+        target = list_knowledge_bases(client)[0]
+        assert target["_merge_property"] == "database_id"
+        assert target["_lineage_revision"] == ""
+        assert LineageNeo4jLoader._normalize_target(target)["id"] == 0
+
     def test_count_and_clear_lineage_edges(self):
         client = _RecordingClient()
         client.results = [[{"count": 7}]]
         assert count_lineage_edges_for_db(client, "kb:warehouse") == 7
         query, params = client.queries[-1]
         assert "count(DISTINCT r)" in query
+        assert "none(endpoint IN [n, m]" in query
         assert params == {"db": "kb:warehouse"}
 
         clear_lineage_edges_for_db(client, "kb:warehouse")
         query, params = client.queries[-1]
         assert "WITH DISTINCT r" in query
         assert "DELETE r" in query
+        assert "coalesce(d.database_id, d.id) = $db" in query
         assert "CONNECTS" not in query
         assert params == {"db": "kb:warehouse"}
 
@@ -748,13 +811,13 @@ class _FakeRepo:
         return [r for r in self.rows.values()
                 if any(t in r["name"] or t in (r["comment"] or "") for t in terms)]
 
-    def table_columns(self, table_id):
+    def table_columns(self, table_id, database_id=None):
         return self.cols if table_id in self.rows else []
 
-    def table_join_keys(self, table_id):
+    def table_join_keys(self, table_id, database_id=None):
         return self.join_keys if table_id in self.rows else []
 
-    def column_lineage_for_table(self, table_id, limit=20):
+    def column_lineage_for_table(self, table_id, limit=20, database_id=None):
         return self.rules if table_id in self.rows else []
 
 

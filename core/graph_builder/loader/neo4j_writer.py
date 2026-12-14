@@ -13,9 +13,39 @@ from ..models import SchemaExtractResult
 
 
 class Neo4jGraphBuilder:
-    def __init__(self, neo4j_client):
+    def __init__(self, neo4j_client, *, verify_counts: bool = False):
         self.client = neo4j_client
+        self.verify_counts = verify_counts
         logger.info("Neo4j 图谱装载器初始化完成")
+
+    def _write(self, query, params, expected: int) -> None:
+        rows = self.client._execute_write(query, params)
+        # 普通流水线可立即读取事务结果。快照投影仍使用自己的事务末尾校验。
+        if self.verify_counts and (len(rows) != 1 or rows[0]["count"] != expected):
+            raise RuntimeError("Neo4j 装载数量与本批次不一致，已停止写入")
+
+    def reserve_targets(self, databases: List) -> None:
+        """先锁定本批次数据库，拒绝重新分配已占用的 ID 或改写跨库共享节点。"""
+        self._write("""
+            UNWIND $targets AS target
+            MERGE (d:Database {database_id: target.database_id})
+            ON CREATE SET d.name = target.name, d.created_at = datetime()
+            SET d.database_id = d.database_id
+            WITH d, target
+            WHERE d.name = target.name AND NOT coalesce(d.snapshot_managed, false)
+              AND NOT EXISTS {
+                MATCH (other:Database) WHERE other <> d
+                  AND coalesce(other.database_id, other.id) = target.database_id
+              }
+              AND NOT EXISTS {
+                MATCH (other:Database)-[:HAS_TABLE|CONTAINS]->(t:Table)
+                WHERE other <> d AND (t.database_id = target.database_id OR EXISTS {
+                    MATCH (t)-[:HAS_COLUMN|CONTAINS]->(c:Column)
+                    WHERE c.database_id = target.database_id
+                })
+              }
+            RETURN count(d) AS count
+        """, {"targets": [{"database_id": db.database_id, "name": db.name} for db in databases]}, len(databases))
 
     def build(self, result: SchemaExtractResult) -> Dict[str, int]:
         """
@@ -48,7 +78,7 @@ class Neo4jGraphBuilder:
             metrics.observe("datatalk_graph_build_duration_seconds",
                             time.perf_counter() - started, operation="build",
                             layer="write_prepare", status=status)
-        logger.info(f"图谱构建完成：{stats}")
+        logger.info(f"图谱写入准备完成：{stats}")
         return stats
 
     def batch_upsert_databases(self, databases: List) -> int:
@@ -87,7 +117,7 @@ class Neo4jGraphBuilder:
         """
 
         params = {"databases": [db.model_dump() for db in databases]}
-        self.client._execute_write(cypher, params)
+        self._write(cypher, params, len(databases))
         logger.info(f"装载 {len(databases)} 个数据库节点")
         return len(databases)
 
@@ -115,7 +145,7 @@ class Neo4jGraphBuilder:
         """
 
         params = {"concepts": [c.model_dump() for c in concepts]}
-        self.client._execute_write(cypher, params)
+        self._write(cypher, params, len(concepts))
         logger.info(f"装载 {len(concepts)} 个业务概念节点")
         return len(concepts)
 
@@ -137,9 +167,7 @@ class Neo4jGraphBuilder:
 
         cypher = """
         UNWIND $tables AS tbl
-        // 确保数据库节点存在（使用 database_id 作为键）
-        MERGE (d:Database {database_id: tbl.database_id})
-        ON CREATE SET d.name = tbl.database, d.created_at = datetime()
+        MATCH (d:Database {database_id: tbl.database_id})
 
         // 创建或更新表节点（使用 name + database_id 作为唯一键）
         MERGE (t:Table {name: tbl.name, database_id: tbl.database_id})
@@ -157,7 +185,7 @@ class Neo4jGraphBuilder:
         """
 
         params = {"tables": [t.model_dump() for t in tables]}
-        self.client._execute_write(cypher, params)
+        self._write(cypher, params, len(tables))
         logger.info(f"装载 {len(tables)} 个表节点")
         return len(tables)
 
@@ -194,8 +222,7 @@ class Neo4jGraphBuilder:
 
         cypher = """
         UNWIND $columns AS col
-        // 确保表节点存在
-        MERGE (t:Table {name: col.table_name, database_id: col.database_id})
+        MATCH (t:Table {name: col.table_name, database_id: col.database_id})
 
         // 创建或更新字段节点
         MERGE (c:Column {
@@ -219,7 +246,7 @@ class Neo4jGraphBuilder:
         """
 
         params = {"columns": all_columns}
-        self.client._execute_write(cypher, params)
+        self._write(cypher, params, len(all_columns))
         logger.info(f"装载 {len(all_columns)} 个字段节点")
         return len(all_columns)
 
@@ -241,22 +268,12 @@ class Neo4jGraphBuilder:
         if not relationships:
             return 0
 
-        # 每个端点确定性匹配唯一一张表：优先按 database_id 精确匹配，
-        # 未指定时取 database_id 最小的一张同名表，避免跨库串挂或一对多扩散
+        if any(r.from_database_id is None or r.to_database_id is None for r in relationships):
+            raise ValueError("关系端点缺少所属库标识")
         cypher = """
         UNWIND $relationships AS rel
-        CALL {
-            WITH rel
-            MATCH (from:Table {name: rel.from_table})
-            WHERE rel.from_database_id IS NULL OR from.database_id = rel.from_database_id
-            RETURN from ORDER BY from.database_id LIMIT 1
-        }
-        CALL {
-            WITH rel
-            MATCH (to:Table {name: rel.to_table})
-            WHERE rel.to_database_id IS NULL OR to.database_id = rel.to_database_id
-            RETURN to ORDER BY to.database_id LIMIT 1
-        }
+        MATCH (from:Table {name: rel.from_table, database_id: rel.from_database_id})
+        MATCH (to:Table {name: rel.to_table, database_id: rel.to_database_id})
 
         // 创建或更新关系
         MERGE (from)-[r:CONNECTS {
@@ -276,38 +293,32 @@ class Neo4jGraphBuilder:
         """
 
         params = {"relationships": [r.model_dump() for r in relationships]}
-        self.client._execute_write(cypher, params)
+        self._write(cypher, params, len(relationships))
         logger.info(f"装载 {len(relationships)} 个关系边")
         return len(relationships)
 
-    def link_concepts_to_tables(self, concepts: List) -> int:
-        """
-        建立业务概念与表的关联
-
-        关系：BusinessConcept-[:MAPPED_TO]->Table
-        """
-        if not concepts:
-            return 0
-
-        count = 0
+    def link_concepts_to_tables(self, concepts: List, tables: List) -> int:
+        """只允许概念关联本批次内可唯一定位的表。"""
+        by_name = {}
+        for table in tables:
+            by_name.setdefault(table.name, []).append(table)
+        links = []
         for concept in concepts:
-            for table_name in concept.mapped_tables:
-                cypher = """
-                MATCH (c:BusinessConcept {name: $concept_name})
-                MATCH (t:Table {name: $table_name})
-                WITH c, t
-                ORDER BY t.database_id
-                LIMIT 1
+            for name in concept.mapped_tables:
+                matches = by_name.get(name, [])
+                if len(matches) != 1:
+                    raise ValueError("概念引用的表不存在或跨库重名，请核对映射")
+                table = matches[0]
+                links.append({"concept": concept.name, "name": name, "database_id": table.database_id})
+        if links:
+            self._write("""
+                UNWIND $links AS link
+                MATCH (c:BusinessConcept {name: link.concept})
+                MATCH (t:Table {name: link.name, database_id: link.database_id})
                 MERGE (c)-[:MAPPED_TO]->(t)
-                """
-                self.client._execute_write(cypher, {
-                    "concept_name": concept.name,
-                    "table_name": table_name
-                })
-                count += 1
-
-        logger.info(f"建立 {count} 个概念 - 表关联")
-        return count
+                RETURN count(t) AS count
+            """, {"links": links}, len(links))
+        return len(links)
 
     def get_graph_stats(self) -> Dict[str, int]:
         """获取图谱统计信息"""

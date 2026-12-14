@@ -86,9 +86,16 @@ class StaticAuthorizationPolicy:
         if not identity.user.permits(spec.scope) or not identity.service.permits(spec.scope):
             raise ToolFailure(PERMISSION_DENIED, "用户或服务身份缺少该工具权限")
         database_id = arguments.get("database_id")
-        if spec.name in self.DATABASE_SCOPED_TOOLS:
-            if not isinstance(database_id, str) or not database_id:
+        graph_query = spec.name in {"get_table_relations", "get_lineage"}
+        if graph_query and "database_id" not in arguments:
+            # 兼容原有全局查询，但仅限用户和服务双方都有全库授权。
+            if not all("*" in principal.allowed_databases for principal in (identity.user, identity.service)):
+                raise ToolFailure(DATABASE_SCOPE_REQUIRED, "查询图谱关系必须指定授权知识库")
+        elif spec.name in self.DATABASE_SCOPED_TOOLS or graph_query:
+            if not isinstance(database_id, str) or not database_id.strip():
                 raise ToolFailure(DATABASE_SCOPE_REQUIRED, "MCP 元数据调用必须显式指定逻辑数据库连接")
+            if graph_query and database_id.strip().lower().startswith("live:"):
+                raise ToolFailure(PERMISSION_DENIED, "活体数据库不支持图谱关系查询")
             if not is_remote_metadata_target_allowed(database_id, column_search=spec.name == "search_columns"):
                 raise ToolFailure(PERMISSION_DENIED, "此活体数据库操作仅支持本地 SQL 对话")
             if not identity.user.permits_database(database_id) or not identity.service.permits_database(database_id):

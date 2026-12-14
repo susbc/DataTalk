@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from loguru import logger
+from core.utils.log_sanitizer import log_safe_exception
 
 from .base import AgentInput, BaseAgent
 from .response import AgentResponse, AgentStatus, Artifact
@@ -50,12 +50,15 @@ class SQLGenerationAgent(BaseAgent):
                 session_id=agent_input.context.get("session_id"),
                 target_dialect=dialect,
                 target_database_id=database_id,
-                auto_save_history=True,
+                auto_save_history=(
+                    self.context.correctness_pipeline is not None
+                    or self.context.config.get("history_auto_save", True)
+                ),
                 use_few_shot=True,
                 conversation_context=agent_input.context.get("conversation_context", ""),
             )
         except Exception as exc:
-            logger.exception("SQL Generation Agent 调用 SQLGenerator 失败")
+            log_safe_exception("sql_generation_agent", exc)
             return self._error(
                 agent_input,
                 f"SQL 生成失败：{type(exc).__name__}",
@@ -79,17 +82,29 @@ class SQLGenerationAgent(BaseAgent):
                 diagnostics={"raw_status": status},
             )
 
-        content = self._build_content(result, user_query)
-        tables = self._extract_tables_from_result(result)
         validation = result.get("validation") or {}
+        rejected = (
+            status == "error" or validation.get("valid") is False
+            or result.get("executable") is False
+        )
+        validated = not rejected and validation.get("valid") is True
+        if rejected and not error:
+            issues = validation.get("issues") or []
+            errors = validation.get("errors") or []
+            error = next((i["message"] for i in issues if isinstance(i, dict) and i.get("message")), None)
+            error = error or (errors[0] if errors else "SQL 校验未通过")
+
+        content = error if rejected else self._build_content(result, user_query)
+        tables = self._extract_tables_from_result(result, dialect or generator.sql_chain.dialect) if validated else []
 
         return AgentResponse(
             conversation_id=agent_input.conversation_id,
             message_id=agent_input.message_id,
             intent=agent_input.intent,
             agent=self.name,
-            status=AgentStatus.COMPLETED,
+            status=AgentStatus.FAILED if rejected else AgentStatus.COMPLETED,
             content=content,
+            error=error if rejected else None,
             data={
                 "sql": sql,
                 "dialect": dialect or generator.sql_chain.dialect,
@@ -106,6 +121,7 @@ class SQLGenerationAgent(BaseAgent):
                         "dialect": dialect or generator.sql_chain.dialect,
                         "database_id": database_id,
                         "validation": validation,
+                        "executable": False if rejected else result.get("executable"),
                         "history_id": result.get("history_id"),
                         "allowed_tables": result.get("allowed_tables"),
                         "allowed_schemas": result.get("allowed_schemas"),
@@ -115,8 +131,9 @@ class SQLGenerationAgent(BaseAgent):
                     },
                 )
             ],
-            suggestions=self._build_suggestions(result),
-            context_update={
+            suggestions=self._build_suggestions(result) if validated else [],
+            # 未通过校验的候选只供查看，禁止后续任务继承为最近一次有效 SQL。
+            context_update={} if not validated else {
                 "task": {
                     "intent": agent_input.intent,
                     "agent": self.name,
@@ -130,7 +147,7 @@ class SQLGenerationAgent(BaseAgent):
             diagnostics={
                 "generation_status": status,
                 "validation_valid": validation.get("valid"),
-                "executable": result.get("executable"),
+                "executable": False if rejected else result.get("executable"),
             },
         )
 
@@ -153,12 +170,14 @@ class SQLGenerationAgent(BaseAgent):
         )
 
         if is_incremental:
+            from core.chain.prompts import IncrementalSQLQuery
+
             requirement = params.get("query_requirement") or user_query
-            return (
-                f"请基于以下已有 SQL 进行增量修改，保持未被要求修改的条件不变。\n"
-                f"已有 SQL：\n{inherited_sql}\n\n"
-                f"修改要求：{requirement}\n\n"
-                f"用户原始表达：{user_query}"
+            original = f"用户原始表达：{user_query}\n" if requirement != user_query else ""
+            return IncrementalSQLQuery(
+                "请基于以下已有 SQL 进行增量修改，保持未被要求修改的条件不变。\n"
+                f"修改要求：{requirement}\n{original}\n"
+                f"已有 SQL：\n{inherited_sql}"
             )
 
         return params.get("query_requirement") or user_query
@@ -168,12 +187,25 @@ class SQLGenerationAgent(BaseAgent):
         thinking = (result.get("thinking") or "").strip()
         if thinking:
             return thinking[:600]
-        return "已根据你的需求生成 SQL，可执行查看结果。"
+        return "已根据你的需求生成 SQL。"
 
     @staticmethod
-    def _extract_tables_from_result(result: Dict[str, Any]) -> list[str]:
+    def _extract_tables_from_result(result: Dict[str, Any], dialect: str) -> list[str]:
+        """以最终 SQL（含治理修复）的引用为准，权限范围只用于恢复表名大小写。"""
+        from core.live_db import LIVE_DB_DIALECTS, is_live_dialect
+        from core.sql.validator import validate_query_scope
+
+        if not isinstance(dialect, str):
+            dialect = "sqlite"
+        if is_live_dialect(dialect):
+            dialect = LIVE_DB_DIALECTS[dialect].parse_dialect
+        scope = validate_query_scope(result["sql"], dialect=dialect)
+        if not scope["valid"]:
+            return []
         allowed = result.get("allowed_tables") or []
-        return list(allowed)[:20]
+        names = {name.rsplit(".", 1)[-1].lower(): name for name in allowed}
+        tables = (name.rsplit(".", 1)[-1] for name in scope["tables"])
+        return list(dict.fromkeys(names.get(name, name) for name in tables))[:20]
 
     @staticmethod
     def _build_suggestions(result: Dict[str, Any]) -> list[str]:

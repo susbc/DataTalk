@@ -9,6 +9,11 @@
       "minLength": 1,
       "maxLength": 191
     },
+    "database_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 191
+    },
     "page_size": {
       "type": "integer",
       "minimum": 1,

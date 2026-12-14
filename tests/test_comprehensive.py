@@ -128,7 +128,8 @@ class TestRetrieval:
     def test_07_hybrid_retriever_index(self):
         """测试 7: 文档索引"""
         from core.retrieval.bm25_tfidf import HybridRetriever
-        retriever = HybridRetriever()
+        from core.embedding_factory import EmbeddingFactory
+        retriever = HybridRetriever(embedding_factory=EmbeddingFactory(provider="offline", dimensions=128))
         docs = ['用户信息表', '订单数据表', '产品目录表']
         retriever.index_documents(docs)
         assert retriever.get_document_count() == 3
@@ -136,7 +137,8 @@ class TestRetrieval:
     def test_08_hybrid_retriever_search(self):
         """测试 8: 文档检索"""
         from core.retrieval.bm25_tfidf import HybridRetriever
-        retriever = HybridRetriever()
+        from core.embedding_factory import EmbeddingFactory
+        retriever = HybridRetriever(embedding_factory=EmbeddingFactory(provider="offline", dimensions=128))
         docs = ['用户信息表包含用户名和邮箱', '订单数据表包含订单金额', '产品目录表包含价格']
         metadata = [{'type': 'table', 'name': 'users'}, {'type': 'table', 'name': 'orders'}, {'type': 'table', 'name': 'products'}]
         retriever.index_documents(docs, metadata)
@@ -194,34 +196,41 @@ class TestSQLValidator:
         assert result['valid']
         
     def test_15_safety_check_safe_sql(self):
-        """测试 15: 安全 SQL 检查 (安全) - 跳过"""
-        pytest.skip("is_safe_sql 未实现")
-        
+        from core.sql.validator import is_safe_read_query
+
+        assert is_safe_read_query("WITH recent AS (SELECT id FROM orders) SELECT * FROM recent")
+
     def test_16_safety_check_dangerous_sql(self):
-        """测试 16: 安全 SQL 检查 (危险) - 跳过"""
-        pytest.skip("is_safe_sql 未实现")
-        
+        from core.sql.validator import is_safe_read_query
+
+        assert not is_safe_read_query("DELETE FROM orders")
+
     def test_17_safety_check_injection(self):
-        """测试 17: SQL 注入检查 - 跳过"""
-        pytest.skip("is_safe_sql 未实现")
+        from core.sql.validator import is_safe_read_query
 
+        assert not is_safe_read_query("SELECT id FROM users; SELECT id FROM orders")
+        assert is_safe_read_query("SELECT 'two; words'")
 
-# ==================== SQL 生成器模块测试 ====================
 
 class TestSQLGenerator:
-    """SQL 生成器模块测试"""
-    
+    """验证生产链实际使用的 SQL 提取逻辑。"""
+
     def test_18_extract_sql_from_response(self):
-        """测试 18: 从响应提取 SQL - 跳过"""
-        pytest.skip("LangChain 兼容性问题")
-        
+        from core.chain.sql_chain import SQLGenerationChain
+
+        text = "<thinking>草稿</thinking><sql>SELECT id FROM orders;</sql>"
+        assert SQLGenerationChain(None)._extract_sql(text) == "SELECT id FROM orders"
+
     def test_19_extract_sql_clean(self):
-        """测试 19: 纯净 SQL 提取 - 跳过"""
-        pytest.skip("LangChain 兼容性问题")
-        
+        from core.chain.sql_chain import SQLGenerationChain
+
+        assert SQLGenerationChain(None)._extract_sql(" SELECT 'AbC'; ") == "SELECT 'AbC'"
+
     def test_20_extract_sql_multiline(self):
-        """测试 20: 多行 SQL 提取 - 跳过"""
-        pytest.skip("LangChain 兼容性问题")
+        from core.chain.sql_chain import SQLGenerationChain
+
+        sql = "SELECT id, total\nFROM orders\nORDER BY total DESC"
+        assert SQLGenerationChain(None)._extract_sql(f"```sql\n{sql};\n```") == sql
 
 
 # ==================== SQLite 客户端测试 ====================
@@ -340,14 +349,17 @@ class TestNeo4jClient:
         assert client.user == 'neo4j'
         
     def test_28_neo4j_client_connect(self):
-        """测试 28: Neo4j 连接 (允许失败)"""
-        if os.getenv("TEXT2SQL_RUN_DB_TESTS") != "1":
-            pytest.skip("设置 TEXT2SQL_RUN_DB_TESTS=1 后运行真实 Neo4j 集成测试")
+        """显式开启集成测试时，验证配置的 Neo4j 实例可用。"""
+        from config import NEO4J_DATABASE, NEO4J_ENABLED, NEO4J_PASSWORD, NEO4J_URI, NEO4J_USER
+        if os.getenv("TEXT2SQL_RUN_DB_TESTS") != "1" or not NEO4J_ENABLED:
+            pytest.skip("需要开启 Neo4j 和 TEXT2SQL_RUN_DB_TESTS")
         from core.knowledge.neo4j_client import Neo4jClient
-        client = Neo4jClient('bolt://localhost:7687', 'neo4j', 'neo4j@123')
-        # Neo4j 可能未安装，连接失败也算通过测试
-        result = client.connect()
-        assert isinstance(result, bool)
+        client = Neo4jClient(NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD, NEO4J_DATABASE)
+        try:
+            assert client.connect()
+            assert client.execute_query("RETURN 1 AS ok", raise_on_error=True) == [{"ok": 1}]
+        finally:
+            client.close()
 
 
 # ==================== 提示词模板测试 ====================
@@ -409,7 +421,7 @@ class TestIntegration:
     """集成测试"""
     
     def test_34_full_workflow_import(self):
-        """测试 34: 完整工作流导入 - 跳过 is_safe_sql"""
+        """测试 34: 完整工作流导入"""
         from core.history.sqlite_client import SQLiteClient
         from core.retrieval.bm25_tfidf import KnowledgeRetriever
         from core.sql.validator import SQLValidator
@@ -429,7 +441,8 @@ class TestIntegration:
         
         # 2. 检索
         from core.retrieval.bm25_tfidf import HybridRetriever
-        retriever = HybridRetriever()
+        from core.embedding_factory import EmbeddingFactory
+        retriever = HybridRetriever(embedding_factory=EmbeddingFactory(provider="offline", dimensions=128))
         docs = ['用户信息表包含用户数据', '订单表包含订单信息']
         retriever.index_documents(docs)
         results = retriever.search('用户', top_k=1)
@@ -491,7 +504,8 @@ class TestPerformance:
     def test_40_retrieval_performance(self):
         """测试 40: 检索性能"""
         from core.retrieval.bm25_tfidf import HybridRetriever
-        retriever = HybridRetriever()
+        from core.embedding_factory import EmbeddingFactory
+        retriever = HybridRetriever(embedding_factory=EmbeddingFactory(provider="offline", dimensions=128))
         docs = [f'文档{i}包含内容' for i in range(100)]
         retriever.index_documents(docs)
         

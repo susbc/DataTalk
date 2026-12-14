@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 from contextlib import contextmanager
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -21,6 +22,9 @@ from threading import RLock
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
 from loguru import logger
+
+from core.sqlite_tables import SQLITE_APP_TABLES
+from core.utils.result_columns import unique_column_names
 
 from .execution_binding import ConnectionVersionBinding, ExecutionBindingError
 from .registry import LIVE_DB_DIALECTS, parse_live_target
@@ -37,19 +41,42 @@ class LiveDbError(RuntimeError):
     """活体数据库配置/执行失败的统一异常（消息面向用户）。"""
 
 
+def _query_tables(names: list[str], query: str, top_k: int) -> list[str]:
+    """在可见表中优先选取点名的表，再匹配字段等标识符中的同名词。"""
+    text = query.casefold()
+    identifiers = set(re.findall(r"[a-z0-9_$]+", text))
+    words = {word for token in identifiers for word in token.split("_") if len(word) >= 3}
+    explicit, related, others = [], [], []
+    for name in names:
+        key = name.casefold()
+        if key in identifiers or (not re.fullmatch(r"[a-z0-9_$]+", key) and key in text):
+            explicit.append(name)
+        elif overlap := words.intersection(key.split("_")):
+            related.append((name, len(overlap)))
+        else:
+            others.append(name)
+    if not explicit and not related:
+        return names
+    related.sort(key=lambda item: item[1], reverse=True)
+    ranked = explicit + [name for name, _ in related] + others
+    return ranked[:max(1, top_k, len(explicit))]
+
+
 def _jsonable(value: Any) -> Any:
     """把驱动返回的标量转成 JSON 安全类型（历史存档/前端展示都要经 JSON）。"""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Decimal):
-        return float(value)
+        # JSON 数字经浏览器解析会舍入，保留驱动提供的十进制精度和小数位。
+        return str(value)
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
-    if isinstance(value, (bytes, bytearray)):
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
         try:
-            return bytes(value).decode("utf-8", errors="replace")
-        except Exception:
-            return bytes(value).hex()
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return raw.hex()
     return str(value)
 
 
@@ -78,6 +105,7 @@ class LiveDbManager:
             if key in LIVE_DB_DIALECTS
         }
         self._engines: Dict[str, Any] = {}
+        self._engine_lock = RLock()
         self._missing_drivers: Dict[str, str] = {}
         self._postgres_lock = RLock()
         self._postgres_pool = None
@@ -107,9 +135,9 @@ class LiveDbManager:
             user = str(cfg.get("user") or env.get(prefix + "USER") or "")
             password = str(cfg.get("password") or env.get(prefix + "PASSWORD") or "")
             database = str(cfg.get("database") or env.get(prefix + "DATABASE") or "")
-            from urllib.parse import quote_plus
+            from urllib.parse import quote
             auth = (
-                f"{quote_plus(user)}:{quote_plus(password)}@"
+                f"{quote(user, safe='')}:{quote(password, safe='')}@"
                 if user or password else ""
             )
             url = f"{spec.sa_dialect}://{auth}{host}:{port}/{database}"
@@ -117,9 +145,17 @@ class LiveDbManager:
         return cfg
 
     def is_configured(self, dialect: str) -> bool:
-        if dialect == "postgresql" and self._environ.get(POSTGRESQL_CONFIG_FILE_ENV):
+        if dialect == "postgresql":
+            with self._postgres_lock:
+                if self._environ.get(POSTGRESQL_CONFIG_FILE_ENV):
+                    return True
+                self._retire_postgres_pool()
+        with self._engine_lock:
+            if self._resolve_config(dialect) is None:
+                # 列表刷新可能是唯一一次见到配置被删除，不能等到同名目标恢复后再判断。
+                self._retire_engine(dialect)
+                return False
             return True
-        return self._resolve_config(dialect) is not None
 
     def configured_dialects(self) -> List[str]:
         return [k for k in LIVE_DB_DIALECTS if self.is_configured(k)]
@@ -184,24 +220,51 @@ class LiveDbManager:
             )
 
     def _engine(self, dialect: str):
-        """惰性构建并缓存引擎；驱动缺失/导入失败抛 LiveDbError。"""
-        if dialect in self._engines:
-            return self._engines[dialect]
-        self._check_driver(dialect)
-        cfg = self._resolve_config(dialect)
-        if cfg is None:  # pragma: no cover - 调用方应先查 is_configured
-            raise LiveDbError(f"{self._spec(dialect).label} 连接未配置")
-        try:
-            from sqlalchemy import create_engine
-            engine = create_engine(cfg["url"], pool_pre_ping=True)
-        except Exception as exc:
-            if dialect == "postgresql":
-                raise LiveDbError("无法创建 PostgreSQL 连接") from None
-            raise LiveDbError(
-                f"无法创建 {self._spec(dialect).label} 连接：{exc}"
-            ) from exc
-        self._engines[dialect] = engine
-        return engine
+        """只复用与当前目标和凭据完全一致的连接池。"""
+        return self._engine_and_config(dialect)[0]
+
+    def _engine_and_config(self, dialect: str):
+        """将连接池与本次解析的 Schema 绑定，借出后不再从新配置取 Schema。"""
+        from sqlalchemy import create_engine
+        from sqlalchemy.engine import make_url
+
+        with self._engine_lock:
+            cfg = self._resolve_config(dialect)
+            if cfg is None:
+                self._retire_engine(dialect)
+                raise LiveDbError(f"{self._spec(dialect).label} 连接未配置")
+            try:
+                url = make_url(cfg["url"])
+                cached = self._engines.get(dialect)
+                if cached is not None and cached.url == url:
+                    return cached, cfg
+                self._retire_engine(dialect)
+                self._check_driver(dialect)
+                engine = create_engine(url, pool_pre_ping=True, hide_parameters=True)
+            except LiveDbError:
+                raise
+            except Exception:
+                raise LiveDbError(f"无法创建 {self._spec(dialect).label} 连接") from None
+            self._engines[dialect] = engine
+            return engine, cfg
+
+    def _require_current_engine(self, dialect, engine, config) -> None:
+        with self._engine_lock:
+            if self._engines.get(dialect) is engine:
+                if self._resolve_config(dialect) == config and not (
+                    dialect == "postgresql" and self._environ.get(POSTGRESQL_CONFIG_FILE_ENV)
+                ):
+                    return
+                self._retire_engine(dialect)
+            raise LiveDbError("连接配置已切换，请重新发起请求")
+
+    def _retire_engine(self, dialect: str) -> None:
+        engine = self._engines.pop(dialect, None)
+        if engine is not None:
+            try:
+                engine.dispose()
+            except Exception as exc:
+                logger.warning("活体库引擎释放失败 ({})", type(exc).__name__)
 
     def _retire_postgres_pool(self) -> None:
         previous = self._postgres_pool
@@ -242,6 +305,7 @@ class LiveDbManager:
             return True
         with self._postgres_lock:
             if not self._environ.get(POSTGRESQL_CONFIG_FILE_ENV):
+                self._retire_postgres_pool()
                 return False
             config = self._postgres_config()
             return config.tenant_id == tenant_id and config.database_connection_id == database_id
@@ -252,6 +316,7 @@ class LiveDbManager:
         """Read current server versions without opening a database connection or reading the Secret."""
         with self._postgres_lock:
             if not self._environ.get(POSTGRESQL_CONFIG_FILE_ENV):
+                self._retire_postgres_pool()
                 raise ExecutionBindingError("CONNECTION_BINDING_UNAVAILABLE")
             try:
                 config = self._postgres_config()
@@ -308,11 +373,18 @@ class LiveDbManager:
             raise LiveDbError("PostgreSQL 连接或权限预检失败") from None
 
     @contextmanager
-    def _connection(self, dialect: str, *, tenant_id: str | None = None):
-        if dialect != "postgresql" or not self._environ.get(POSTGRESQL_CONFIG_FILE_ENV):
-            with self._engine(dialect).connect() as connection:
-                config = self._resolve_config(dialect) or {}
+    def _connection(
+        self, dialect: str, *, tenant_id: str | None = None, require_current: bool = False,
+    ):
+        # 经过租户授权的读取只能使用受管配置，配置移除时禁止回退到本地 URL。
+        if dialect != "postgresql" or (
+            tenant_id is None and not self._environ.get(POSTGRESQL_CONFIG_FILE_ENV)
+        ):
+            engine, config = self._engine_and_config(dialect)
+            with engine.connect() as connection:
+                self._require_current_engine(dialect, engine, config)
                 yield connection, config.get("schema")
+            self._require_current_engine(dialect, engine, config)
             return
 
         from sqlalchemy import text
@@ -342,10 +414,13 @@ class LiveDbManager:
                 except LiveDbError:
                     pass
                 try:
-                    if self._postgres_pool != (config, engine) and not connection.invalidated:
+                    changed = self._postgres_pool != (config, engine)
+                    if changed and not connection.invalidated:
                         connection.invalidate()
                 finally:
                     connection.close()
+        if require_current and changed:
+            raise LiveDbError("PostgreSQL 连接版本已切换，请重新发起请求")
 
     # ---------- 查询与 Schema ----------
 
@@ -363,10 +438,11 @@ class LiveDbManager:
                 f"（或 {prefix}HOST / _PORT / _USER / _PASSWORD / _DATABASE）"
             )
         try:
-            from sqlalchemy import text
             with self._connection(dialect) as (conn, _schema):
-                result = conn.execute(text(sql))
-                columns = list(result.keys())
+                # 此处只接收完整 SQL。跳过 text() 对字符串内 :name 的解析，也不让
+                # 使用 % 占位符的驱动把 LIKE 字面量或取模表达式当作格式化模板。
+                result = conn.exec_driver_sql(sql, execution_options={"no_parameters": True})
+                columns = unique_column_names(result.keys())
                 raw = result.fetchmany(max_rows + 1)
                 truncated = len(raw) > max_rows
                 rows = [
@@ -377,11 +453,8 @@ class LiveDbManager:
         except LiveDbError:
             raise
         except Exception as exc:
-            if dialect == "postgresql":
-                logger.warning("PostgreSQL 执行失败 ({})", type(exc).__name__)
-                raise LiveDbError("PostgreSQL 执行失败") from None
-            logger.warning(f"活体库执行失败 dialect={dialect}: {exc}")
-            raise LiveDbError(f"{spec.label} 执行失败：{exc}") from exc
+            logger.warning("{} 执行失败 ({})", spec.label, type(exc).__name__)
+            raise LiveDbError(f"{spec.label} 执行失败") from None
 
     def get_schema(
         self, dialect: str, max_tables: int | None = 30,
@@ -390,10 +463,8 @@ class LiveDbManager:
     ) -> Dict[str, Any]:
         """反射库表结构（表名 + 列名/类型），供生成提示词拼装 schema 上下文。"""
         try:
-            with self._connection(dialect, tenant_id=tenant_id) as (connection, schema):
-                managed_postgres = dialect == "postgresql" and bool(
-                    self._environ.get(POSTGRESQL_CONFIG_FILE_ENV)
-                )
+            with self._connection(dialect, tenant_id=tenant_id, require_current=True) as (connection, schema):
+                managed_postgres = dialect == "postgresql" and tenant_id is not None
                 result = self._reflect_schema(
                     connection, dialect, schema, max_tables=max_tables,
                     table_name=table_name, include_columns=include_columns,
@@ -404,19 +475,20 @@ class LiveDbManager:
         except LiveDbError:
             raise
         except Exception as exc:
+            logger.warning("活体库 Schema 反射失败 dialect={} ({})", dialect, type(exc).__name__)
             if dialect == "postgresql":
-                logger.warning("PostgreSQL Schema 反射失败 ({})", type(exc).__name__)
                 raise LiveDbError("PostgreSQL Schema 反射失败") from None
-            logger.warning(f"活体库 Schema 反射失败 dialect={dialect}: {exc}")
             return {"tables": [], "columns": [], "relationships": []}
 
     def get_target_schema(
         self, database_id: str, max_tables: int | None = 30, *,
         table_name: str | None = None, include_columns: bool = True,
+        user_query: str | None = None, retrieval_top_k: int = 5,
     ) -> Dict[str, Any]:
         """按会话已选目标严格读取元数据，失败时不返回其他库的表结构。"""
         dialect, record = self._legacy_target_config(database_id)
         options = {"max_tables": max_tables, "table_name": table_name,
+                   "user_query": user_query, "retrieval_top_k": retrieval_top_k,
                    "include_columns": include_columns, "read_primary_keys": True}
         try:
             if record is None:
@@ -429,9 +501,12 @@ class LiveDbManager:
             engine = create_connection_engine(record, sqlite_read_only=True)
             try:
                 with engine.connect() as connection:
-                    return self._reflect_schema(connection, dialect, schema, **options)
+                    self._connection_store.require_tested_snapshot(record)
+                    result = self._reflect_schema(connection, dialect, schema, **options)
             finally:
                 engine.dispose()
+            self._connection_store.require_tested_snapshot(record)
+            return result
         except Exception as exc:
             logger.warning("活体数据库元数据读取失败 dialect={} error={}", dialect, type(exc).__name__)
             raise LiveDbError("活体数据库元数据读取失败，请检查连接和读取权限") from None
@@ -441,6 +516,7 @@ class LiveDbManager:
         connection, dialect: str, schema: str | None, *, max_tables: int | None,
         table_name: str | None, include_columns: bool, read_primary_keys: bool,
         managed_postgres: bool = False,
+        user_query: str | None = None, retrieval_top_k: int = 5,
     ) -> Dict[str, Any]:
         from sqlalchemy import inspect, text
 
@@ -455,17 +531,16 @@ class LiveDbManager:
             """), {"schema": schema}).scalars())
             names = [name for name in names if name in readable]
         if dialect == "sqlite":
-            from .metadata_builder import _SQLITE_APP_TABLES
-
-            app_tables = _SQLITE_APP_TABLES | {"conversation_contexts"}
             names = [name for name in names
-                     if name.lower() not in app_tables and not name.lower().startswith("sqlite_")]
+                     if name.lower() not in SQLITE_APP_TABLES and not name.lower().startswith("sqlite_")]
         if table_name is not None:
             names = [name for name in names if name == table_name]
 
+        # 同一次反射得到校验范围和提示词候选，仅为候选表读取主键、字段。
+        candidates = _query_tables(names, user_query, retrieval_top_k) if user_query else names
         tables: List[Dict] = []
         columns: List[Dict] = []
-        for name in names[:max_tables]:
+        for name in candidates[:max_tables]:
             tables.append({"table_name": name, "table_comment": ""})
             if not include_columns:
                 continue
@@ -487,16 +562,16 @@ class LiveDbManager:
                     "is_nullable": not (dialect == "sqlite" and is_primary)
                     and bool(col.get("nullable", True)),
                 })
-        return {"tables": tables, "columns": columns, "relationships": [],
-                "schema": schema or getattr(inspector, "default_schema_name", None)}
+        result = {"tables": tables, "columns": columns, "relationships": [],
+                  "schema": schema or getattr(inspector, "default_schema_name", None)}
+        if user_query and len(names) > len(tables):
+            result["visible_table_names"] = names
+        return result
 
     def dispose(self) -> None:
         """释放全部缓存引擎（应用关闭时调用）。"""
         with self._postgres_lock:
             self._retire_postgres_pool()
-        for engine in self._engines.values():
-            try:
-                engine.dispose()
-            except Exception as exc:
-                logger.warning(f"活体库引擎释放失败：{exc}")
-        self._engines.clear()
+        with self._engine_lock:
+            for dialect in list(self._engines):
+                self._retire_engine(dialect)

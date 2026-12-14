@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional
 from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 
+from core.conversation.messages import include_in_memory
+
 _CONSOLIDATE_SYSTEM = """你是对话记忆整理助手，负责为数据分析对话维护长期记忆。
 
 从新增对话中提取：
@@ -35,19 +37,25 @@ class LongTermMemory:
         self.max_facts = max(3, int(max_facts))
 
     def maybe_consolidate(self, store, conversation_id: str,
-                          assistant_message_count: int) -> bool:
+                          assistant_message_count: int, *, database_id: str | int | None = None,
+                          expected_updated_at: float | None = None) -> bool:
         """达到巩固间隔时执行巩固；返回是否执行。"""
         if assistant_message_count <= 0 or assistant_message_count % self.interval:
             return False
         try:
-            return self._consolidate(store, conversation_id)
+            return self._consolidate(store, conversation_id, database_id, expected_updated_at)
         except Exception as e:
             logger.warning(f"长期记忆巩固失败（已跳过）：{type(e).__name__}")
             return False
 
-    def _consolidate(self, store, conversation_id: str) -> bool:
-        memory = store.get_memory(conversation_id)
-        messages = store.get_messages(conversation_id, limit=self.interval * 2 + 10)
+    def _consolidate(self, store, conversation_id: str, database_id, expected_updated_at) -> bool:
+        snapshot = store.memory_snapshot(
+            conversation_id, limit=self.interval * 2 + 10,
+            database_id=database_id, expected_updated_at=expected_updated_at,
+        )
+        if snapshot is None:
+            return False
+        memory, messages, revision = snapshot
         turns = self._recent_assistant_turns(messages, self.interval)
         if not turns:
             return False
@@ -65,13 +73,15 @@ class LongTermMemory:
             prompt,
         ])
         parsed = self._parse_json(response.content or "")
-        if not parsed:
-            logger.warning("长期记忆巩固：LLM 输出无法解析为 JSON")
+        if (not parsed or not isinstance(parsed.get("summary"), str) or not parsed["summary"].strip()
+                or not isinstance(parsed.get("facts"), list) or not all(isinstance(f, str) for f in parsed["facts"])):
+            logger.warning("长期记忆巩固失败，模型返回的摘要或事实格式无效")
             return False
 
-        summary = str(parsed.get("summary") or "").strip()[: self.summary_max_chars]
-        facts = self._merge_facts(existing_facts, parsed.get("facts"))
-        store.update_memory(conversation_id, summary, facts)
+        summary = parsed["summary"].strip()[: self.summary_max_chars]
+        facts = self._merge_facts(existing_facts, parsed["facts"])
+        if not store.update_memory(conversation_id, summary, facts, expected_revision=revision):
+            return False
         logger.info(
             f"长期记忆已巩固：conversation_id={conversation_id[:8]}, "
             f"summary_chars={len(summary)}, facts={len(facts)}"
@@ -91,6 +101,8 @@ class LongTermMemory:
             start = user_positions[-min(n_turns, len(user_positions))]
         lines = []
         for m in messages[start:]:
+            if not include_in_memory(m):
+                continue
             if m.get("role") == "user":
                 lines.append(f"用户：{(m.get('content') or '').strip()}")
             elif m.get("role") == "assistant":
@@ -99,7 +111,7 @@ class LongTermMemory:
                     lines.append(f"助手 SQL：{sql[:300]}")
                 if m.get("error"):
                     lines.append(f"助手备注：{m['error']}")
-        return "\n".join(lines)[:3000]
+        return "\n".join(lines)[-3000:]
 
     @staticmethod
     def _parse_json(text: str) -> Optional[Dict[str, Any]]:

@@ -20,6 +20,7 @@ from core.config_validation import (
 # （`from config import LLM_PROVIDERS`）；core/config_validation.py 也依赖它
 # 来校验"提供商是否需要 API Key"。
 from core.provider_catalog import EMBEDDING_PROVIDERS, LLM_PROVIDERS
+from core.sqlite_tables import HISTORY_TABLES
 
 # 项目根目录
 PROJECT_ROOT = Path(__file__).parent
@@ -120,12 +121,11 @@ SQL_VALIDATION_ENABLED = parse_env_bool("SQL_VALIDATION_ENABLED", True)
 SQL_QUERY_MAX_ROWS = parse_env_int("SQL_QUERY_MAX_ROWS", 500)
 SQL_QUERY_TIMEOUT_MS = parse_env_int("SQL_QUERY_TIMEOUT_MS", 10_000)
 SQL_SCOPE_ENFORCEMENT = parse_env_bool("SQL_SCOPE_ENFORCEMENT", True)
-# 默认禁查全部 6 应用表（spec §5.3，与 validator.DEFAULT_BLOCKED_TABLES 对齐）。
+# 跨方言默认禁查历史表。SQLite 另由校验器内建禁查会话表。
 SQL_BLOCKED_TABLES = [
     value.strip() for value in os.getenv(
         "SQL_BLOCKED_TABLES",
-        "knowledge_metadata,table_schema,column_schema,"
-        "sql_generation_history,retrieval_terms,user_feedback",
+        ",".join(HISTORY_TABLES),
     ).split(',') if value.strip()
 ]
 

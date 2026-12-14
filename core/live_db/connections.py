@@ -9,7 +9,8 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any, Dict
-from urllib.parse import quote_plus
+
+from core.utils.log_sanitizer import log_safe_exception
 
 from .manager import LiveDbError
 from .registry import LIVE_DB_DIALECTS
@@ -33,7 +34,10 @@ def default_port(dialect: str) -> int | None:
     return spec.default_port if spec else None
 
 
-def normalize_connection(config: Dict[str, Any]) -> Dict[str, Any]:
+def normalize_connection(
+    config: Dict[str, Any], *, existing: Dict[str, Any] | None = None,
+    resolve_sqlite_path: bool = True,
+) -> Dict[str, Any]:
     """校验并规范化一份连接配置，返回副本，不修改调用方数据。"""
     name = str(config.get("name") or "").strip()
     dialect = str(config.get("dialect") or "").strip().lower()
@@ -58,6 +62,8 @@ def normalize_connection(config: Dict[str, Any]) -> Dict[str, Any]:
         "schema": str(config.get("schema") or "").strip(),
     })
     if dialect == SQLITE_DIALECT:
+        if resolve_sqlite_path:
+            normalized["database"] = str(Path(database).expanduser().resolve())
         normalized.update({"host": "", "port": None, "user": "", "password": "",
                            "schema": ""})
         return normalized
@@ -74,6 +80,11 @@ def normalize_connection(config: Dict[str, Any]) -> Dict[str, Any]:
     if not 1 <= port <= 65535:
         raise ValueError("端口必须在 1 到 65535 之间")
     normalized["port"] = port
+    # 仅修改显示名称时可以沿用密码。新端点、账号、数据库必须用本次显式输入。
+    if existing and not normalized["password"] and all(
+        normalized[field] == existing.get(field) for field in _CONNECTION_KEYS if field != "password"
+    ):
+        normalized["password"] = existing.get("password", "")
     return normalized
 
 
@@ -81,39 +92,49 @@ def connection_fingerprint(config: Dict[str, Any]) -> str:
     """连接参数指纹；名称、显示 ID 和测试时间不参与，连接变更会自动失效。"""
     normalized = normalize_connection(config)
     payload = {key: normalized.get(key) for key in _CONNECTION_KEYS}
+    if normalized["dialect"] == SQLITE_DIALECT:
+        # 原路径可被另一份库替换。绑定文件身份，不绑定正常读写会改变的大小或修改时间。
+        try:
+            info = Path(normalized["database"]).stat()
+            payload["sqlite_file"] = (info.st_dev, info.st_ino, getattr(info, "st_birthtime", None))
+        except OSError:
+            payload["sqlite_file"] = None
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 
-def build_connection_url(config: Dict[str, Any]) -> str:
-    """构建 SQLAlchemy URL；返回值含凭据，调用方禁止记录或展示。"""
+def _connection_url(config: Dict[str, Any], *, sqlite_read_only: bool = False):
+    """分字段构造 URL，避免重新解析时改变账号、密码或文件名。"""
+    from sqlalchemy.engine import URL
+
     cfg = normalize_connection(config)
     dialect = cfg["dialect"]
     if dialect == SQLITE_DIALECT:
-        path = Path(cfg["database"]).expanduser().resolve()
+        path = Path(cfg["database"])
         if not path.is_file():
             raise LiveDbError(f"SQLite 数据库文件不存在：{path}")
-        return f"sqlite:///{path.as_posix()}"
+        if sqlite_read_only:
+            return URL.create("sqlite", database=path.as_uri(), query={"mode": "ro", "uri": "true"})
+        return URL.create("sqlite", database=str(path))
 
     spec = LIVE_DB_DIALECTS[dialect]
-    auth = ""
-    if cfg["user"] or cfg["password"]:
-        auth = f"{quote_plus(cfg['user'])}:{quote_plus(cfg['password'])}@"
-    return (
-        f"{spec.sa_dialect}://{auth}{cfg['host']}:{cfg['port']}/{cfg['database']}"
+    return URL.create(
+        spec.sa_dialect, username=cfg["user"] or None, password=cfg["password"] or None,
+        host=cfg["host"], port=cfg["port"], database=cfg["database"],
     )
+
+
+def build_connection_url(config: Dict[str, Any]) -> str:
+    """返回含凭据的连接 URL，调用方禁止记录或展示。"""
+    return _connection_url(config).render_as_string(hide_password=False)
 
 
 def create_connection_engine(config: Dict[str, Any], *, sqlite_read_only: bool = False):
     """创建短生命周期引擎；调用方负责 dispose。"""
     from sqlalchemy import create_engine
-    from sqlalchemy.engine import URL
     from sqlalchemy.pool import NullPool
 
-    url = build_connection_url(config)
-    if sqlite_read_only and str(config.get("dialect") or "").strip().lower() == SQLITE_DIALECT:
-        path = Path(str(config.get("database") or "").strip()).expanduser().resolve()
-        url = URL.create("sqlite", database=path.as_uri(), query={"mode": "ro", "uri": "true"})
+    url = _connection_url(config, sqlite_read_only=sqlite_read_only)
     return create_engine(
         url, pool_pre_ping=True, poolclass=NullPool, hide_parameters=True,
     )
@@ -126,16 +147,17 @@ def test_connection(config: Dict[str, Any]) -> None:
     try:
         from sqlalchemy import text
 
-        engine = create_connection_engine(cfg)
+        engine = create_connection_engine(cfg, sqlite_read_only=True)
         statement = "SELECT 1 FROM DUAL" if cfg["dialect"] == "oracle" else "SELECT 1"
         with engine.connect() as connection:
             connection.execute(text(statement)).fetchone()
     except LiveDbError:
         raise
     except Exception as exc:
+        error_id = log_safe_exception("database_connection_test", exc)
         raise LiveDbError(
-            f"{dialect_label(cfg['dialect'])} 连接测试失败：{exc}"
-        ) from exc
+            f"{dialect_label(cfg['dialect'])} 连接测试失败，请检查地址和账号。错误编号 {error_id}"
+        ) from None
     finally:
         if engine is not None:
             engine.dispose()

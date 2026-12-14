@@ -8,15 +8,61 @@ import sqlfluff
 from loguru import logger
 from sqlfluff.core.errors import SQLParseError
 
+from ..live_db.registry import LIVE_DB_DIALECTS
+from ..sqlite_tables import HISTORY_TABLES, SQLITE_APP_TABLES
 from ..utils.log_sanitizer import log_safe_exception
 
 SYSTEM_SCHEMAS = {"information_schema", "mysql", "performance_schema", "sys", "pg_catalog"}
-# 6 应用表全量禁查（spec §5.3）：内建黑名单与调用方 blocked_tables 合并生效，
-# 即便 allowed_tables 误放/绕过，生成 SQL 也读不到应用表（defense-in-depth）。
-DEFAULT_BLOCKED_TABLES = {
-    "knowledge_metadata", "table_schema", "column_schema",
-    "sql_generation_history", "retrieval_terms", "user_feedback",
-}
+DEFAULT_BLOCKED_TABLES = frozenset(HISTORY_TABLES)
+
+
+def _parse_dialect(dialect: str) -> str:
+    """统一产品方言名与 SQLGlot 解析方言，未知方言仍交给解析器拒绝。"""
+    key = dialect.lower()
+    if key in LIVE_DB_DIALECTS:
+        return LIVE_DB_DIALECTS[key].parse_dialect
+    return {"sparksql": "spark", "sqlserver": "tsql"}.get(key, key)
+
+
+def query_table_parts(sql: str, dialect: str) -> list[tuple[str, ...]]:
+    """按原引用顺序返回物理表的限定名，保留元数据查询需要的大小写。"""
+    import sqlglot
+    from sqlglot import exp
+
+    dialect = _parse_dialect(dialect)
+    statement = sqlglot.parse_one(sql, read=dialect)
+    tables = [
+        (table, tuple(part.name for part in table.parts))
+        for table in statement.find_all(exp.Table) if table.name
+    ]
+    if not statement.find(exp.CTE):
+        return [parts for _, parts in tables]
+
+    from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
+    from sqlglot.optimizer.scope import traverse_scope
+
+    # CTE 只在声明所在的查询及其下层可见。按节点区分外层和兄弟查询中
+    # 的同名物理表，带 Schema 的引用始终保留。
+    if dialect in {"postgres", "oracle"}:
+        normalize_identifiers(statement, dialect=dialect)
+        key = str  # 已按方言折叠未加引号的名称，保留引号中的大小写。
+    else:
+        key = str.lower
+    cte_references = set()
+    for scope in traverse_scope(statement):
+        aliases = {key(name) for name in scope.cte_sources}
+        if dialect == "sqlite":
+            # SQLite 允许同一 WITH 中的前向引用，以及省略 RECURSIVE 的递归。
+            # 仅补充当前查询所处的 WITH，不能把嵌套查询的别名带回外层。
+            enclosing = scope.expression.find_ancestor(exp.With)
+            while enclosing is not None:
+                aliases.update(key(cte.alias_or_name) for cte in enclosing.expressions)
+                enclosing = enclosing.find_ancestor(exp.With)
+        cte_references.update(
+            id(table) for table in scope.tables
+            if not table.db and not table.catalog and key(table.name) in aliases
+        )
+    return [parts for table, parts in tables if id(table) not in cte_references]
 
 
 def validate_query_scope(sql: str, allowed_tables: Optional[List[str]] = None,
@@ -30,36 +76,34 @@ def validate_query_scope(sql: str, allowed_tables: Optional[List[str]] = None,
     blocked tables always extend the built-in internal-table blacklist.
     """
     try:
-        import sqlglot
-        from sqlglot import exp
-
-        statement = sqlglot.parse_one(sql, read=dialect)
+        references = query_table_parts(sql, dialect)
     except Exception as exc:
         log_safe_exception("query_scope_parse", exc, sql=sql, level="warning")
         return {'valid': False, 'errors': ['SQL 无法解析'], 'tables': []}
 
-    cte_names = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
     allowed_table_set = {
         str(name).lower().split('.')[-1] for name in (allowed_tables or []) if name
     }
     allowed_schema_set = {str(name).lower() for name in (allowed_schemas or []) if name}
-    blocked_table_set = {name.lower() for name in DEFAULT_BLOCKED_TABLES}
+    blocked_table_set = set(
+        SQLITE_APP_TABLES if (dialect or "").lower() == "sqlite" else DEFAULT_BLOCKED_TABLES
+    )
     blocked_table_set.update(
         str(name).lower() for name in (blocked_tables or []) if name
     )
     errors = []
     tables = []
 
-    for table in statement.find_all(exp.Table):
-        table_name = table.name.lower()
-        schema_name = (table.db or table.catalog or "").lower()
-        if not table_name or (not schema_name and table_name in cte_names):
-            continue
-        qualified_name = f"{schema_name}.{table_name}" if schema_name else table_name
+    for parts in references:
+        table_name = parts[-1].lower()
+        # 多级命名空间必须整体匹配，避免将其他数据库的同名 Schema 当成本库。
+        namespace = tuple(part.lower() for part in parts[:-1])
+        schema_name = ".".join(namespace)
+        qualified_name = ".".join((*namespace, table_name))
         tables.append(qualified_name)
         if table_name in blocked_table_set:
             errors.append(f"禁止访问内部表：{qualified_name}")
-        if schema_name in SYSTEM_SCHEMAS:
+        if any(part in SYSTEM_SCHEMAS for part in namespace):
             errors.append(f"禁止访问系统 Schema：{schema_name}")
         elif (
             schema_name
@@ -85,25 +129,46 @@ def constrain_read_query(sql: str, max_rows: int, timeout_ms: int = 0,
     import sqlglot
     from sqlglot import exp
 
+    dialect = _parse_dialect(dialect)
     statement = sqlglot.parse_one(sql, read=dialect)
+    # SQLite 会把原表达式当作未指定别名的列名。SQLGlot 重写整句还会把
+    # CAST(... AS NUMERIC) 转成 REAL，故仅在 AST 定位的外层修改行数。
+    if dialect == "sqlite" and not isinstance(statement, (exp.Select, exp.SetOperation)):
+        raise ValueError("仅支持单条只读查询")
     if max_rows > 0:
         limit = statement.args.get("limit")
         if limit is None:
+            if dialect == "sqlite":
+                from sqlglot.tokens import TokenType
+
+                # 在最后一个有效词元之后、行尾注释和分号之前插入。
+                tokens = sqlglot.tokenize(sql, read=dialect)
+                end = next(t.end + 1 for t in reversed(tokens) if t.token_type != TokenType.SEMICOLON)
+                return sql[:end] + f" LIMIT {max_rows + 1}" + sql[end:]
             statement.set(
                 "limit", exp.Limit(expression=exp.Literal.number(max_rows + 1))
             )
         else:
-            limit_expression = limit.args.get("expression")
-            raw_limit = (
-                limit_expression.args.get("this")
-                if type(limit_expression).__name__ == "Literal"
-                and limit_expression.args.get("is_string") is False
-                else None
-            )
-            if not isinstance(raw_limit, str) or not raw_limit.isdecimal():
+            options = limit.args.get("limit_options")
+            if options and (options.args.get("percent") or options.args.get("with_ties")):
+                raise ValueError("无法安全收紧 PERCENT 或 WITH TIES 行数限制")
+            # Oracle 的 FETCH FIRST/NEXT 将行数放在 count 中，省略时取一行。
+            field = "count" if isinstance(limit, exp.Fetch) else "expression"
+            count = limit.args.get(field)
+            if isinstance(limit, exp.Fetch) and count is None:
+                count = exp.Literal.number(1)
+                limit.set(field, count)
+            if not isinstance(count, exp.Literal) or count.is_string or not count.this.isdecimal():
                 raise ValueError("LIMIT 必须是非负整数字面量")
-            if int(raw_limit) > max_rows:
-                limit.set("expression", exp.Literal.number(max_rows + 1))
+            if int(count.this) > max_rows:
+                if dialect == "sqlite":
+                    start, end = count.meta.get("start"), count.meta.get("end")
+                    if start is None or end is None or sql[start:end + 1] != count.this:
+                        raise ValueError("无法定位 SQLite LIMIT 行数")
+                    return sql[:start] + str(max_rows + 1) + sql[end + 1:]
+                limit.set(field, exp.Literal.number(max_rows + 1))
+    if dialect == "sqlite":
+        return sql
     if dialect == "mysql" and timeout_ms > 0 and isinstance(statement, exp.Select):
         statement.set(
             "hint",
@@ -123,6 +188,7 @@ def is_safe_read_query(sql: str, dialect: str = "mysql") -> bool:
     try:
         import sqlglot
 
+        dialect = _parse_dialect(dialect)
         statements = [statement for statement in sqlglot.parse(sql, read=dialect) if statement is not None]
     except Exception as exc:
         log_safe_exception("read_only_parse", exc, sql=sql, level="warning")
@@ -164,7 +230,8 @@ class SQLValidator:
             dialect: SQL 方言
             rules: 启用的规则列表
         """
-        self.dialect = dialect
+        parsed_dialect = _parse_dialect(dialect)
+        self.dialect = "sparksql" if parsed_dialect == "spark" else parsed_dialect
         self.rules = rules
 
     def validate(self, sql: str) -> Dict[str, Any]:

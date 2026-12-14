@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover - exercised by explicit fail-closed test
 _TRANSACTION_LOCK_NAME = ".semantic-compile.lock"
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[str, threading.RLock] = {}
+_HELD_LOCKS = threading.local()
 
 
 class SemanticStorageError(OSError):
@@ -58,7 +59,9 @@ class VerifiedRead:
                 parent_descriptor,
                 _parent_path,
             ):
-                if _identity(os.fstat(parent_descriptor)) != self.parent_identity:
+                # Publishing a sibling changes directory timestamps and size
+                # without replacing the pinned parent.
+                if not _same_file_object(_identity(os.fstat(parent_descriptor)), self.parent_identity):
                     raise SemanticStorageError("语义存储目录在读取期间已被替换")
                 metadata = _lstat_at(parent_descriptor, self.path.name)
                 if metadata is None or stat.S_ISLNK(metadata.st_mode):
@@ -70,7 +73,7 @@ class VerifiedRead:
                 if _identity(metadata) != self.file_identity:
                     raise SemanticStorageError("语义存储文件在读取期间已被替换")
 
-                flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+                flags = _read_flags()
                 descriptor = os.open(
                     self.path.name,
                     flags,
@@ -93,7 +96,7 @@ class VerifiedRead:
                         )
                 finally:
                     os.close(descriptor)
-                if _identity(os.fstat(parent_descriptor)) != self.parent_identity:
+                if not _same_file_object(_identity(os.fstat(parent_descriptor)), self.parent_identity):
                     raise SemanticStorageError("语义存储目录在读取期间已被替换")
         except SemanticStorageError:
             raise
@@ -200,6 +203,11 @@ def _directory_flags() -> int:
     return flags | getattr(os, "O_CLOEXEC", 0)
 
 
+def _read_flags() -> int:
+    # A special file swapped in after lstat must not block a reader holding the lock.
+    return os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+
+
 @contextmanager
 def _open_directory(
     path: Path, *, anchor: Path | None = None, create: bool = False
@@ -239,7 +247,7 @@ def _open_directory(
 def _verify_directory_binding(path: Path, descriptor: int) -> None:
     expected = _identity(os.fstat(descriptor))
     with _open_directory(path) as (current_descriptor, _absolute):
-        if _identity(os.fstat(current_descriptor)) != expected:
+        if not _same_file_object(_identity(os.fstat(current_descriptor)), expected):
             raise SemanticStorageError("语义存储目录在操作期间已被替换")
 
 
@@ -260,26 +268,37 @@ def _validate_regular_target(descriptor: int, name: str) -> None:
         raise SemanticStorageError(f"语义存储目标不是普通文件: {name}")
 
 
-def _thread_lock_for(path: Path) -> threading.RLock:
+@contextmanager
+def _thread_lock_for(path: Path) -> Iterator[None]:
     key = os.fspath(path)
+    held = getattr(_HELD_LOCKS, "paths", ())
+    if key in held:
+        # flock on a second descriptor can deadlock even in the same thread.
+        raise SemanticStorageError("语义存储事务不能重复获取同一文件锁")
     with _THREAD_LOCKS_GUARD:
-        return _THREAD_LOCKS.setdefault(key, threading.RLock())
+        lock = _THREAD_LOCKS.setdefault(key, threading.RLock())
+    with lock:
+        _HELD_LOCKS.paths = (*held, key)
+        try:
+            yield
+        finally:
+            _HELD_LOCKS.paths = held
 
 
 @contextmanager
 def semantic_transaction_lock(
-    directory: Path, *, anchor: Path | None = None
+    directory: Path, *, anchor: Path | None = None, read_only: bool = False,
 ) -> Iterator[None]:
-    """Serialize one semantic publish transaction through a no-follow lock fd."""
+    """Serialize publish and load, without modifying read-only deployments."""
     _require_no_follow_support()
     if _fcntl is None or not all(
-        hasattr(_fcntl, name) for name in ("flock", "LOCK_EX", "LOCK_UN")
+        hasattr(_fcntl, name) for name in ("flock", "LOCK_EX", "LOCK_SH", "LOCK_UN")
     ):
         raise SemanticStorageError("当前平台不支持安全的 flock 文件锁")
 
     absolute = validate_no_symlink_path(directory, anchor=anchor)
     with _thread_lock_for(absolute):
-        with _open_directory(absolute, anchor=anchor, create=True) as (
+        with _open_directory(absolute, anchor=anchor, create=not read_only) as (
             directory_descriptor,
             directory_path,
         ):
@@ -288,13 +307,22 @@ def semantic_transaction_lock(
             try:
                 _verify_directory_binding(directory_path, directory_descriptor)
                 metadata = _lstat_at(directory_descriptor, _TRANSACTION_LOCK_NAME)
+                if read_only and metadata is None:
+                    # Historical bundles can be deployed without the compiler lock.
+                    # Reject a read overlapping the first creation of that lock.
+                    yield
+                    _verify_directory_binding(directory_path, directory_descriptor)
+                    if _lstat_at(directory_descriptor, _TRANSACTION_LOCK_NAME) is not None:
+                        raise SemanticStorageError("语义存储文件锁在读取期间已改变")
+                    return
                 if metadata is not None and stat.S_ISLNK(metadata.st_mode):
                     raise SemanticStorageError("语义存储文件锁不得是符号链接")
                 if metadata is not None and not stat.S_ISREG(metadata.st_mode):
                     raise SemanticStorageError("语义存储文件锁不是普通文件")
 
-                flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
-                flags |= getattr(os, "O_CLOEXEC", 0)
+                flags = _read_flags() if read_only else (
+                    os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+                )
                 lock_descriptor = os.open(
                     _TRANSACTION_LOCK_NAME,
                     flags,
@@ -312,7 +340,7 @@ def semantic_transaction_lock(
                 ):
                     raise SemanticStorageError("语义存储文件锁绑定不安全")
 
-                _fcntl.flock(lock_descriptor, _fcntl.LOCK_EX)
+                _fcntl.flock(lock_descriptor, _fcntl.LOCK_SH if read_only else _fcntl.LOCK_EX)
                 locked = True
                 _verify_directory_binding(directory_path, directory_descriptor)
                 current = _lstat_at(directory_descriptor, _TRANSACTION_LOCK_NAME)
@@ -349,7 +377,7 @@ def semantic_transaction_lock(
 
 
 def remove_file_no_follow(
-    destination: Path, *, anchor: Path | None = None
+    destination: Path, *, anchor: Path | None = None, expected_file: FileIdentity | None = None,
 ) -> None:
     """Remove one regular file through a pinned parent without following links."""
     absolute = validate_no_symlink_path(destination, anchor=anchor)
@@ -371,8 +399,9 @@ def remove_file_no_follow(
                     f"语义存储待移除目标不是普通文件: {absolute.name}"
                 )
             expected = _identity(metadata)
-            flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-            descriptor = os.open(absolute.name, flags, dir_fd=parent_descriptor)
+            if expected_file is not None and expected != expected_file:
+                raise SemanticStorageError("语义存储待移除文件已被替换")
+            descriptor = os.open(absolute.name, _read_flags(), dir_fd=parent_descriptor)
             try:
                 if _identity(os.fstat(descriptor)) != expected:
                     raise SemanticStorageError("语义存储待移除文件已被替换")
@@ -392,8 +421,9 @@ def remove_file_no_follow(
 
 
 def atomic_write_bytes(
-    destination: Path, content: bytes, *, anchor: Path | None = None
-) -> None:
+    destination: Path, content: bytes, *, anchor: Path | None = None,
+    expected_file: FileIdentity | None = None, require_new: bool = False,
+) -> FileIdentity:
     """Atomically publish bytes through one pinned, no-follow parent directory."""
     absolute = validate_no_symlink_path(destination, anchor=anchor)
     temporary_name = f".{absolute.name}.{secrets.token_hex(12)}.tmp"
@@ -427,6 +457,11 @@ def atomic_write_bytes(
 
             _verify_directory_binding(parent_path, parent_descriptor)
             _validate_regular_target(parent_descriptor, absolute.name)
+            current = _lstat_at(parent_descriptor, absolute.name)
+            if require_new and current is not None:
+                raise SemanticStorageError("语义存储待创建文件已存在")
+            if expected_file is not None and (current is None or _identity(current) != expected_file):
+                raise SemanticStorageError("语义存储写入目标已被替换")
             os.replace(
                 temporary_name,
                 absolute.name,
@@ -442,6 +477,7 @@ def atomic_write_bytes(
             ):
                 raise SemanticStorageError("语义存储文件在发布期间已被替换")
             _verify_directory_binding(parent_path, parent_descriptor)
+            return _identity(published)
         except SemanticStorageError:
             raise
         except (NotImplementedError, OSError) as exc:
@@ -465,8 +501,8 @@ def read_bytes_no_follow(
     ):
         try:
             _verify_directory_binding(parent_path, parent_descriptor)
-            flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-            descriptor = os.open(absolute.name, flags, dir_fd=parent_descriptor)
+            _validate_regular_target(parent_descriptor, absolute.name)
+            descriptor = os.open(absolute.name, _read_flags(), dir_fd=parent_descriptor)
             try:
                 content, file_identity = _read_regular_descriptor(descriptor)
             finally:

@@ -26,23 +26,32 @@ class LineageQueryRepository:
                    r.operation AS operation, r.process_id AS process_id
         """, {"id": table_id})
 
-    def table_upstream(self, table_id: str, depth: int = 5
-                       ) -> List[Dict[str, Any]]:
+    def table_upstream(self, table_id: str, depth: int = 5, *, database_id: Any = None,
+                       table_scopes: list[list[str]] | None = None) -> List[Dict[str, Any]]:
         """表的多层上游（§8.2，深度上限）。"""
-        return self.client.execute_query("""
-            MATCH (t:Table {id: $id})<-[:DERIVES_TO*1..%d]-(s:Table)
-            RETURN DISTINCT s.id AS id, s.qualified_name AS qualified_name,
-                   s.name AS name, s.comment AS comment
-        """ % max(1, min(depth, 10)), {"id": table_id})
+        return self._table_path(table_id, depth, database_id, table_scopes, upstream=True)
 
-    def table_downstream(self, table_id: str, depth: int = 10
-                         ) -> List[Dict[str, Any]]:
+    def table_downstream(self, table_id: str, depth: int = 10, *, database_id: Any = None,
+                         table_scopes: list[list[str]] | None = None) -> List[Dict[str, Any]]:
         """表的下游影响范围（§8.3，深度上限）。"""
+        return self._table_path(table_id, depth, database_id, table_scopes, upstream=False)
+
+    def _table_path(self, table_id, depth, database_id, table_scopes, *, upstream):
+        # 中间节点也必须同时满足知识库范围和每一方的表授权，不能只过滤起点和终点。
+        edge = " <-[:DERIVES_TO*1..%d]- " if upstream else " -[:DERIVES_TO*1..%d]-> "
+        edge = edge % max(1, min(depth, 10))
         return self.client.execute_query("""
-            MATCH (s:Table {id: $id})-[:DERIVES_TO*1..%d]->(t:Table)
+            MATCH path = (start:Table {id: $id}) %s (t:Table)
+            WHERE all(node IN nodes(path) WHERE
+                ($db IS NULL OR EXISTS {
+                    MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(node)
+                    WHERE coalesce(d.database_id, d.id) = $db
+                }) AND all(grants IN $scopes WHERE node.id IN grants OR node.name IN grants)
+            )
             RETURN DISTINCT t.id AS id, t.qualified_name AS qualified_name,
                    t.name AS name, t.comment AS comment
-        """ % max(1, min(depth, 10)), {"id": table_id})
+        """ % edge, {"id": table_id, "db": database_id, "scopes": table_scopes or []},
+            raise_on_error=True)
 
     # ---------- 字段级 ----------
 
@@ -93,7 +102,7 @@ class LineageQueryRepository:
             MATCH (t:Table)
             WHERE ($db IS NULL OR EXISTS {
                 MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t)
-                WHERE d.database_id = $db OR d.id = $db
+                WHERE coalesce(d.database_id, d.id) = $db
             })
               AND (toLower(t.name) CONTAINS toLower(term)
                OR toLower(COALESCE(t.comment, '')) CONTAINS toLower(term)
@@ -106,34 +115,61 @@ class LineageQueryRepository:
         """, {"terms": [t for t in terms if t], "limit": int(limit),
               "db": database_id})
 
-    def table_columns(self, table_id: str) -> List[Dict[str, Any]]:
+    def table_columns(self, table_id: str, database_id: Any = None) -> List[Dict[str, Any]]:
         """表的全部字段（含注释/类型/主键/分区标记）。"""
         return self.client.execute_query("""
-            MATCH (t:Table {id: $id})-[:CONTAINS]->(c:Column)
+            MATCH (t:Table {id: $id})-[:CONTAINS|HAS_COLUMN]->(c:Column)
+            WHERE $db IS NULL OR EXISTS {
+                MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t)
+                WHERE coalesce(d.database_id, d.id) = $db
+            }
+            WITH DISTINCT c
             RETURN c.id AS id, c.name AS name, c.comment AS comment,
                    c.data_type AS data_type,
                    c.is_primary_key AS is_primary_key,
                    c.is_partition_key AS is_partition_key,
                    c.ordinal_position AS ordinal_position
             ORDER BY c.ordinal_position
-        """, {"id": table_id})
+        """, {"id": table_id, "db": database_id})
 
-    def table_join_keys(self, table_id: str) -> List[Dict[str, Any]]:
+    def table_join_keys(self, table_id: str, database_id: Any = None) -> List[Dict[str, Any]]:
         """推荐 JOIN 键：JOIN_KEY 控制依赖（本表字段被别的表用于关联）。"""
         return self.client.execute_query("""
-            MATCH (c:Column)<-[:CONTAINS]-(t:Table {id: $id})
-            MATCH (c)-[r:DEPENDS_ON {dependency_type: 'JOIN_KEY'}]->(:Table)
-            RETURN DISTINCT c.name AS name, c.comment AS comment,
-                   count(r) AS usage_count
+            MATCH (t:Table {id: $id})-[:CONTAINS|HAS_COLUMN]->(c:Column)
+            MATCH (c)-[r:DEPENDS_ON {dependency_type: 'JOIN_KEY'}]->(peer:Table)
+            WHERE $db IS NULL OR EXISTS {
+                MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t)
+                WHERE coalesce(d.database_id, d.id) = $db
+                MATCH (d)-[:CONTAINS|HAS_TABLE]->(peer)
+            }
+            RETURN c.name AS name, c.comment AS comment,
+                   count(DISTINCT r) AS usage_count
             ORDER BY usage_count DESC
-        """, {"id": table_id})
+        """, {"id": table_id, "db": database_id})
 
-    def column_lineage_for_table(self, table_id: str, limit: int = 20
+    def column_lineage_for_table(self, table_id: str, limit: int = 20, database_id: Any = None
                                  ) -> List[Dict[str, Any]]:
         """表内目标字段的加工口径（字段血缘表达式，供 §13 上下文）。"""
+        # 多源表达式拆边存储，每条边都带完整表达式。必须整组校验，
+        # 否则过滤掉跨库边后，其余边仍会泄露表达式里的跨库字段。
         return self.client.execute_query("""
+            MATCH (t:Table {id: $id})-[:CONTAINS|HAS_COLUMN]->(c:Column)
+            WHERE $db IS NULL OR EXISTS {
+                MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t)
+                WHERE coalesce(d.database_id, d.id) = $db
+            }
+            WITH DISTINCT c
             MATCH (s:Column)-[r:DERIVES_TO]->(c:Column)
-                  <-[:CONTAINS]-(t:Table {id: $id})
+            WITH c, s, r, ($db IS NULL OR EXISTS {
+                MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(:Table)-[:CONTAINS|HAS_COLUMN]->(s)
+                WHERE coalesce(d.database_id, d.id) = $db
+            }) AS in_scope
+            WITH c, r.lineage_group_id AS group_id,
+                 CASE WHEN r.lineage_group_id IS NULL THEN r.expression END AS legacy_expression,
+                 collect({source: s, rule: r, in_scope: in_scope}) AS inputs
+            WHERE all(edge IN inputs WHERE edge.in_scope)
+            UNWIND inputs AS edge
+            WITH c, edge.source AS s, edge.rule AS r
             RETURN c.name AS target_name, s.name AS source_name,
                    s.comment AS source_comment,
                    r.relation_type AS relation_type,
@@ -142,4 +178,4 @@ class LineageQueryRepository:
                    r.verification_status AS verification_status
             ORDER BY c.ordinal_position, r.confidence DESC
             LIMIT $limit
-        """, {"id": table_id, "limit": int(limit)})
+        """, {"id": table_id, "limit": int(limit), "db": database_id})

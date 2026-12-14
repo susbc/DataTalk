@@ -17,6 +17,7 @@ from .storage import (
     SemanticStorageError,
     VerifiedRead,
     read_bytes_no_follow,
+    semantic_transaction_lock,
     validate_no_symlink_path,
 )
 
@@ -39,15 +40,23 @@ class SemanticRegistry:
         except SemanticStorageError as exc:
             raise SemanticRegistryError(str(exc)) from None
         self._datasource = datasource
+        self._reload_lock = threading.RLock()
         self._lock = threading.RLock()
         self._snapshot: SemanticSnapshot | None = None
 
     def load_active(self) -> SemanticSnapshot:
         """Atomically replace the active snapshot only after complete validation."""
-        candidate = self._read_active_candidate()
-        with self._lock:
-            self._snapshot = candidate
-            return candidate
+        # Serialize reloads through publication, but keep the committed snapshot
+        # available to existing requests while the compiler owns the file lock.
+        with self._reload_lock:
+            try:
+                with semantic_transaction_lock(self._compiled_root, read_only=True):
+                    candidate = self._read_active_candidate()
+            except SemanticStorageError as exc:
+                raise SemanticRegistryError(str(exc)) from None
+            with self._lock:
+                self._snapshot = candidate
+                return candidate
 
     def get_snapshot(self) -> SemanticSnapshot:
         """Return the exact immutable snapshot previously activated by this registry."""

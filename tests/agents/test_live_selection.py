@@ -141,5 +141,6 @@ def test_unavailable_named_target_does_not_return_graph_tables(live_selection):
         user_query="当前数据库有多少张表？", conversation_id="four", target_database_id=database_id,
     )
     assert response.status == AgentStatus.FAILED
-    assert "无法读取" in response.error
+    assert "不可用" in response.error
+    assert not context.live_manager.is_legacy_target_configured(database_id)
     neo4j.execute_query.assert_not_called()

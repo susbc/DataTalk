@@ -5,6 +5,8 @@
 """
 from typing import Any, Dict, List
 
+from core.conversation.messages import include_in_memory
+
 
 class ShortTermMemory:
     """短期工作记忆：保留最近 window_turns 轮对话。"""
@@ -35,6 +37,8 @@ class ShortTermMemory:
     def _render(self, turns: List[Dict[str, Any]]) -> str:
         lines: List[str] = []
         for msg in turns:
+            if not include_in_memory(msg):
+                continue
             role = msg.get("role")
             if role == "user":
                 lines.append(f"用户：{msg.get('content', '').strip()}")
@@ -43,8 +47,19 @@ class ShortTermMemory:
         text = "\n".join(line for line in lines if line.strip())
         if len(text) <= self.max_chars:
             return text
-        marker = "\n…[早期对话已省略]"
-        return text[: self.max_chars - len(marker)] + marker
+        marker = "…[早期对话已省略]\n"
+        budget = self.max_chars - len(marker)
+        # 优先保留完整的最近消息。单条超长时仍保留末尾的最新修正。
+        kept = []
+        for line in reversed(lines):
+            cost = len(line) + bool(kept)
+            if cost > budget:
+                if not kept:
+                    kept.append(line[-budget:])
+                break
+            kept.append(line)
+            budget -= cost
+        return marker + "\n".join(reversed(kept))
 
     @staticmethod
     def _summarize_assistant(msg: Dict[str, Any]) -> str:

@@ -40,6 +40,12 @@ NOKEY_PROVIDER = next(k for k, v in LLM_PROVIDERS.items() if not v["needs_api_ke
 NOKEY_PROVIDER_LABEL = LLM_PROVIDERS[NOKEY_PROVIDER]["label"]
 
 
+@pytest.fixture(autouse=True)
+def _offline_panel(monkeypatch):
+    monkeypatch.setattr("app.sidebar.start_update_checker", lambda: None)
+    monkeypatch.setattr("app.pages.system_info._ollama_reachable", lambda url: True)
+
+
 class FakeContext:
     """只实现 app.py 会触到的 ApplicationContext 表面。
 
@@ -85,6 +91,7 @@ def _base_config(**overrides: Any) -> dict[str, Any]:
         "embedding_provider": EMBEDDING_PROVIDER,
         "embedding_model": EMBEDDING_MODEL,
         "embedding_api_key": "",
+        "embedding_api_base": "",
     }
     config.update(overrides)
     return config
@@ -242,6 +249,118 @@ def test_switching_provider_updates_recommended_model():
     )
 
 
+def test_cloud_switch_requires_a_new_key_and_resets_url(monkeypatch):
+    updates = []
+    monkeypatch.setattr("app.model_config._persist_config", updates.append)
+    ctx = FakeContext(_base_config(
+        llm_provider="dashscope", llm_api_key=SECRET, llm_base_url="https://old.example/v1",
+    ))
+    at = _launch(ctx)
+    at.text_input(key="cfg_llm_api_key").set_value("pending-old-key").run()
+    at.selectbox(key="cfg_llm_provider").set_value(LLM_PROVIDERS["deepseek"]["label"]).run()
+    assert at.text_input(key="cfg_llm_api_key").value == ""
+    new_url = LLM_PROVIDERS["deepseek"]["default_base_url"]
+    assert at.text_input(key="cfg_llm_base_url").value == new_url
+    at.button(key="btn_save_llm").click().run()
+    assert "API Key" in at.error[0].value
+    assert ctx.llm_reload_calls == [] and updates == []
+    at.text_input(key="cfg_llm_api_key").set_value("new-key")
+    at.button(key="btn_save_llm").click().run()
+    assert ctx.config["llm_provider"] == "deepseek"
+    assert ctx.config["llm_base_url"] == updates[0]["LLM_BASE_URL"] == new_url
+    assert ctx.config["llm_api_key"] == updates[0]["LLM_API_KEY"] == "new-key"
+
+
+@pytest.mark.parametrize("provider", ["dashscope", "openai"])
+def test_same_provider_url_change_requires_a_new_key(provider):
+    old_url, new_url = "https://old.example/v1", "https://new.example/v1"
+    ctx = FakeContext(_base_config(
+        llm_provider=provider, llm_api_key=SECRET, llm_base_url=old_url,
+    ))
+    at = _launch(ctx)
+    at.text_input(key="cfg_llm_api_key").set_value("pending-old-key").run()
+    at.text_input(key="cfg_llm_base_url").set_value(new_url).run()
+    assert at.text_input(key="cfg_llm_api_key").value == ""
+    at.button(key="btn_save_llm").click().run()
+    assert "API Key" in at.error[0].value
+    assert ctx.llm_reload_calls == []
+    at.text_input(key="cfg_llm_api_key").set_value("new-key")
+    at.button(key="btn_save_llm").click().run()
+    assert ctx.config["llm_base_url"] == new_url
+    assert ctx.config["llm_api_key"] == "new-key"
+
+
+def test_reset_then_immediate_save_does_not_replay_key_at_default_endpoint(monkeypatch):
+    monkeypatch.setattr("app.model_config.LLM_PROVIDER", "dashscope")
+    monkeypatch.setattr("app.model_config.LLM_API_KEY", "default-key")
+    monkeypatch.setattr("app.model_config.LLM_BASE_URL", "https://default.example/v1")
+    ctx = FakeContext(_base_config(
+        llm_provider="dashscope", llm_api_key=SECRET, llm_base_url="https://old.example/v1",
+    ))
+    at = _launch(ctx)
+    at.text_input(key="cfg_llm_api_key").set_value("pending-old-key")
+    at.button(key="btn_reset_llm").click().run()
+    assert at.text_input(key="cfg_llm_api_key").value == ""
+    assert at.text_input(key="cfg_llm_base_url").value == "https://default.example/v1"
+    at.button(key="btn_save_llm").click().run()
+    assert len(ctx.llm_reload_calls) == 2
+    assert ctx.config["llm_api_key"] == "default-key"
+
+
+def test_partial_runtime_snapshot_does_not_inherit_environment_credentials(monkeypatch):
+    monkeypatch.setattr("app.model_config.EMBEDDING_API_KEY", SECRET)
+    monkeypatch.setattr("app.model_config.EMBEDDING_API_BASE", "https://old.example/v1")
+    ctx = FakeContext({"embedding_provider": "openai"})
+    at = _launch(ctx)
+    at.button(key="btn_save_emb").click().run()
+    assert ctx.config["embedding_api_base"] == ""
+    assert ctx.config["embedding_api_key"] == ""
+
+
+@pytest.mark.parametrize("base_url", ["", "https://custom.example/v1"])
+def test_same_llm_target_keeps_key_even_when_default_url_is_displayed(base_url):
+    ctx = FakeContext(_base_config(
+        llm_provider="deepseek", llm_api_key=SECRET, llm_base_url=base_url,
+    ))
+    at = _launch(ctx)
+    at.button(key="btn_save_llm").click().run()
+    assert ctx.llm_reload_calls[0]["llm_api_key"] == SECRET
+    assert ctx.config["llm_base_url"] == (base_url or LLM_PROVIDERS["deepseek"]["default_base_url"])
+
+
+def test_embedding_switch_clears_previous_credentials_and_restores_defaults(monkeypatch):
+    updates = []
+    monkeypatch.setattr("app.model_config._persist_config", updates.append)
+    monkeypatch.setattr("app.model_config.EMBEDDING_PROVIDER", "openai")
+    monkeypatch.setattr("app.model_config.EMBEDDING_API_KEY", "default-key")
+    monkeypatch.setattr("app.model_config.EMBEDDING_API_BASE", "https://default.example/v1")
+    old_base = "https://old.example/v1"
+    ctx = FakeContext(_base_config(
+        embedding_provider="openai", embedding_api_key=SECRET, embedding_api_base=old_base,
+    ))
+    at = _launch(ctx)
+    at.button(key="btn_save_emb").click().run()
+    assert ctx.embedding_reload_calls[0]["embedding_api_key"] == SECRET
+    assert ctx.embedding_reload_calls[0]["embedding_api_base"] == old_base
+    at.run()
+    at.text_input(key="cfg_emb_api_key").set_value("pending-old-key").run()
+    at.selectbox(key="cfg_emb_provider").set_value(EMBEDDING_PROVIDERS["dashscope"]["label"]).run()
+    assert at.text_input(key="cfg_emb_api_key").value == ""
+    at.button(key="btn_save_emb").click().run()
+    assert "API Key" in at.error[0].value
+    assert len(ctx.embedding_reload_calls) == len(updates) == 1
+    at.text_input(key="cfg_emb_api_key").set_value("new-key")
+    at.button(key="btn_save_emb").click().run()
+    assert ctx.config["embedding_provider"] == "dashscope"
+    assert ctx.config["embedding_api_key"] == updates[-1]["EMBEDDING_API_KEY"] == "new-key"
+    assert ctx.config["embedding_api_base"] == updates[-1]["EMBEDDING_API_BASE"] == ""
+    at.button(key="btn_reset_emb").click().run()
+    assert ctx.config["embedding_provider"] == "openai"
+    assert ctx.config["embedding_api_key"] == updates[-1]["EMBEDDING_API_KEY"] == "default-key"
+    assert ctx.config["embedding_api_base"] == updates[-1]["EMBEDDING_API_BASE"]
+    assert ctx.config["embedding_api_base"] == "https://default.example/v1"
+
+
 # ==================== B：恢复默认必须真正生效并同步界面 ====================
 
 
@@ -270,7 +389,6 @@ def test_reset_reseeds_widgets_to_the_active_config():
 
     at.button(key="btn_reset_llm").click()
     at.run()
-    at.run()  # 下一轮渲染才执行重新播种
 
     assert at.selectbox(key="cfg_llm_provider").value == (
         LLM_PROVIDERS[LLM_PROVIDER]["label"]
@@ -308,7 +426,7 @@ def test_saving_llm_does_not_discard_pending_embedding_edits():
     at.run()
     at.button(key="btn_save_llm").click()
     at.run()
-    at.run()  # 触发 LLM 侧的重新播种
+    at.run()
     assert at.text_input(key="cfg_emb_model").value == "my-pending-embedding-model"
 
 
@@ -385,7 +503,7 @@ def test_failed_save_leaves_active_config_untouched():
     at.button(key="btn_save_llm").click()
     at.run()
     assert ctx.config["llm_model"] != "should-not-apply"
-    assert "_llm_reseed" not in at.session_state.filtered_state
+    assert at.text_input(key="cfg_llm_model").value == "should-not-apply"
 
 
 def test_embedding_configuration_error_is_surfaced():
@@ -443,8 +561,12 @@ def test_status_card_reflects_active_config_not_env():
     assert "status-card-model" in body
 
 
-def test_storage_status_and_notes_reflect_sqlite():
+@pytest.mark.parametrize("neo4j_enabled", [False, True])
+def test_storage_status_and_notes_reflect_sqlite(monkeypatch, neo4j_enabled):
     """存储迁移后：侧栏/系统信息展示 SQLite 状态，执行目标与治理限制有注明。"""
+    monkeypatch.setattr("app.pages.system_info.NEO4J_ENABLED", neo4j_enabled)
+    monkeypatch.setattr("app.pages.system_info.BUSINESS_DB_NAME", "SQLite 业务库")
+    monkeypatch.setattr("app.pages.governance_settings.SQL_DIALECT", "sqlite")
     ctx = FakeContext(_base_config())
     at = _launch(ctx)
     body = " ".join(m.value for m in at.markdown)
@@ -452,7 +574,7 @@ def test_storage_status_and_notes_reflect_sqlite():
     assert "文件路径：" in body
     assert "- MySQL:" not in body
     assert "MySQL 模式" not in body
-    assert "Neo4j/SQLite 双模式" in body
+    assert ("Neo4j/SQLite 双模式" if neo4j_enabled else "SQLite 模式") in body
     captions = " ".join(c.value for c in at.caption)
     assert "执行目标：SQLite 业务库" in captions
     assert "语义治理仅支持 MySQL（SQLite 模式下不可用）" in captions

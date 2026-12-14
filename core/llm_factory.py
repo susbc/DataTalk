@@ -6,6 +6,8 @@ from typing import Optional, Any
 from loguru import logger
 import os
 
+from core.provider_catalog import OPENAI_DEFAULT_BASE_URL
+
 
 # OpenAI 兼容 API 的默认 Base URL（DashScope / DeepSeek / 智谱均使用 OpenAI 兼容接口）
 _OPENAI_COMPATIBLE_BASE_URLS = {
@@ -65,7 +67,7 @@ def _create_openai_compatible_llm(provider: str, model: str,
             temperature=temperature,
             **kwargs,
         )
-        logger.info(f"创建 {provider} LLM: {model} @ {base_url}")
+        logger.info("创建 {} LLM: {}", provider, model)
         return llm
 
     except ImportError:
@@ -80,7 +82,8 @@ def _create_openai_llm(model: str, api_key: Optional[str],
     try:
         from langchain_openai import ChatOpenAI
 
-        api_key = api_key or os.getenv("OPENAI_API_KEY")
+        if api_key is None and not base_url:
+            api_key = os.getenv("OPENAI_API_KEY")
         if not api_key:
             logger.error("OpenAI API Key 未配置")
             raise ValueError("OpenAI API Key 未配置")
@@ -88,7 +91,7 @@ def _create_openai_llm(model: str, api_key: Optional[str],
         llm = ChatOpenAI(
             model=model,
             api_key=api_key,
-            base_url=base_url,
+            base_url=base_url or OPENAI_DEFAULT_BASE_URL,
             temperature=temperature,
             **kwargs
         )
@@ -141,7 +144,7 @@ def _create_local_llm(model: str, base_url: Optional[str],
             temperature=temperature,
             **kwargs
         )
-        logger.info(f"创建本地 LLM: {model} @ {host}")
+        logger.info("创建本地 LLM: {}", model)
         return llm
 
     except ImportError:

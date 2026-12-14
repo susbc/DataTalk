@@ -8,17 +8,10 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.engine import make_url
 from loguru import logger
 
+from core.sqlite_tables import SQLITE_APP_TABLES
+
 from .base import BaseExtractor
 from ..models import SchemaExtractResult, DatabaseIR, TableIR, ColumnIR, RelationshipIR
-
-
-# 应用存储表（spec §5.3）：KG 只建模业务数据，不建模应用自身存储。
-# 与 core/history/sqlite_client._APP_TABLES、config.SQL_BLOCKED_TABLES 默认名单对齐；
-# SQLite 标识符 ASCII 大小写不敏感，排除前统一 lower() 归一。
-_APP_TABLES = frozenset({
-    "knowledge_metadata", "table_schema", "column_schema",
-    "sql_generation_history", "retrieval_terms", "user_feedback",
-})
 
 
 class LiveDBExtractor(BaseExtractor):
@@ -40,7 +33,7 @@ class LiveDBExtractor(BaseExtractor):
             if self.engine is not None:
                 self.engine.dispose()
                 self.engine = None
-            logger.error(f"数据库连接失败：{e}")
+            logger.error("数据库连接失败 ({})", type(e).__name__)
             return False
 
     def close(self):
@@ -82,7 +75,7 @@ class LiveDBExtractor(BaseExtractor):
     def _extract_sqlite(self, result: SchemaExtractResult):
         """SQLite 活体抽取：SQLAlchemy inspect 原生反射（sqlite_master/PRAGMA）。
 
-        仅抽取业务表（排除 6 应用表，大小写归一）；SQLite 无表/列注释来源，
+        仅抽取业务表（排除应用表，大小写归一）；SQLite 无表/列注释来源，
         description 留空。主键列强制 NOT NULL：INTEGER PRIMARY KEY 是 rowid 别名，
         PRAGMA notnull 可能为 0，但语义上不可空（与 MySQL IS_NULLABLE 对齐）。
         关系：优先采用声明的外键，其余沿用与 MySQL 一致的命名启发式推断。
@@ -90,7 +83,7 @@ class LiveDBExtractor(BaseExtractor):
         inspector = inspect(self.engine)
         db_name = result.databases[0].name
 
-        table_names = [n for n in inspector.get_table_names() if n.lower() not in _APP_TABLES]
+        table_names = [n for n in inspector.get_table_names() if n.lower() not in SQLITE_APP_TABLES]
         for table_name in table_names:
             pk_cols = set(inspector.get_pk_constraint(table_name).get("constrained_columns") or [])
             table = TableIR(name=table_name, database=db_name)

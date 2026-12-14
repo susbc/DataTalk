@@ -1,12 +1,14 @@
 """
 数语 DataTalk - 离线测试脚本
-测试不依赖外部包的模块功能
+使用本地依赖验证模块功能，不需要外部服务
 """
 import os
 import py_compile
 import re
 from pathlib import Path
 
+from core.chain.sql_response import extract_sql
+from core.sql.validator import is_safe_read_query as is_safe_query
 from config import (
     LLM_MODEL,
     LLM_PROVIDER,
@@ -54,24 +56,6 @@ print(f"  ✓ 分词测试：'Query users WHERE id = 1' -> {tokens}")
 # ==================== 测试 SQL 提取 ====================
 print("\n[3] 测试 SQL 提取...")
 
-def extract_sql(text: str) -> str:
-    if not text:
-        return None
-    if "INSUFFICIENT_INFO" in text.upper():
-        return "INSUFFICIENT_INFO"
-    code_block_pattern = r"```(?:sql)?\s*(.*?)\s*```"
-    matches = re.findall(code_block_pattern, text, re.DOTALL | re.IGNORECASE)
-    if matches:
-        return matches[0].strip().rstrip(';')
-    sql_keywords = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'WITH', 'CREATE']
-    lines = text.strip().split('\n')
-    for line in lines:
-        line_upper = line.upper().strip()
-        for keyword in sql_keywords:
-            if line_upper.startswith(keyword):
-                return line.strip().rstrip(';')
-    return None
-
 # 测试代码块格式
 sql1 = extract_sql("```sql\nSELECT * FROM users\n```")
 assert sql1 == "SELECT * FROM users", f"代码块提取失败：{sql1}"
@@ -89,14 +73,6 @@ print(f"  ✓ 信息不足检测：{sql3}")
 
 # ==================== 测试 SQL 安全校验 ====================
 print("\n[4] 测试 SQL 安全校验...")
-
-def is_safe_query(sql: str) -> bool:
-    sql_upper = sql.strip().upper()
-    unsafe_keywords = ['INSERT', 'UPDATE', 'DELETE', 'DROP', 'CREATE', 'ALTER', 'TRUNCATE']
-    for keyword in unsafe_keywords:
-        if sql_upper.startswith(keyword) or f" {keyword} " in sql_upper:
-            return False
-    return True
 
 assert is_safe_query("SELECT * FROM users"), "SELECT 被误判"
 assert not is_safe_query("DELETE FROM users"), "DELETE 未被拦截"

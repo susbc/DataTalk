@@ -143,7 +143,10 @@ def test_write_env_config_failed_replace_keeps_original(data_dir, monkeypatch):
     with pytest.raises(OSError, match="simulated disk failure"):
         write_env_config({"LLM_API_KEY": "sk-new"})
     assert env_path.read_text(encoding="utf-8") == original
-    assert [p.name for p in data_dir.iterdir()] == [".env"]  # 无临时文件残留
+    expected = {".env"}
+    if os.name == "nt":
+        expected.add(".datatalk-settings.lock")  # 跨进程共享，不能在释放时删除
+    assert {p.name for p in data_dir.iterdir()} == expected
 
 
 def test_write_env_config_updates_all_duplicate_occurrences(data_dir):

@@ -3,7 +3,10 @@
 支持从 DDL 文件或活体数据库构建知识图谱
 """
 # ruff: noqa: E402
+import hashlib
+import json
 import re
+from dataclasses import dataclass
 from typing import Dict
 
 from app.styles import render_page_header
@@ -19,7 +22,7 @@ sys.path.insert(0, str(project_root))
 
 from app.i18n import _t
 from core.graph_builder import GraphBuilderPipeline
-from core.live_db import DatabaseConfigStore, dialect_label
+from core.live_db import DatabaseConfigStore, connection_fingerprint, dialect_label
 from core.live_db.metadata_builder import build_three_layer_graph
 from core.lineage import (
     HiveSqlLineageParser,
@@ -45,82 +48,123 @@ def _looks_like_lineage_json(data) -> bool:
     if isinstance(meta, dict) and "schema_version" in meta:
         return True
     return any(k in data for k in (
-        "table_lineage", "column_lineage", "sql_versions", "parse_issues"))
+        "table_lineage", "column_lineage", "dependency_lineage", "sql_versions", "parse_issues"))
 
 
-def _meta_file_to_schema_hint(meta_file) -> Dict:
-    """元数据上传文件 → {表名键: {列名: 类型}}，供解析器消歧/展开。"""
-    if meta_file is None:
+def _lineage_key(*values: str | None) -> str:
+    """只保存输入内容的摘要，避免沿用不同来源或不同连接上的确认。"""
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+
+
+def _schema_hint(content: str | None) -> Dict:
+    """保留字段顺序。已声明所属库的表不能作为其他库的同名表提示。"""
+    if content is None:
         return {}
-    import json as _json
-    from core.utils.upload_limits import read_uploaded_text as _read
-    content = _read(meta_file, UPLOAD_MAX_BYTES)
-    data = _json.loads(content)
+    data = json.loads(content)
+    if not isinstance(data, dict) or not isinstance(data.get("tables"), list):
+        raise ValueError(_t("元数据需要有效的表和字段列表。"))
     hint: Dict[str, Dict[str, str]] = {}
-    for table in (data.get("tables") or []):
-        cols = {
-            c.get("name"): (c.get("data_type") or c.get("type") or "")
-            for c in (table.get("columns") or [])
-            if c.get("name")
-        }
+    for table in data["tables"]:
+        if not isinstance(table, dict) or not isinstance(table.get("columns", []), list):
+            raise ValueError(_t("元数据需要有效的表和字段列表。"))
+        cols = {}
+        for column in table.get("columns", []):
+            name = column.get("name") if isinstance(column, dict) else None
+            if not isinstance(name, str) or not name.strip() or name in cols:
+                raise ValueError(_t("元数据字段名为空或重复，请核对字段顺序。"))
+            cols[name] = column.get("data_type") or column.get("type") or ""
         if not cols:
             continue
-        for key in (table.get("qualified_name"), table.get("id"),
-                    f"{table.get('database', '')}.{table.get('name', '')}".lstrip("."),
-                    table.get("name")):
-            if key:
-                hint[str(key)] = cols
+        name, database = table.get("name"), table.get("database")
+        if name and database and table.get("catalog") and table.get("environment"):
+            key = f"{table['catalog']}.{table['environment']}.{database}.{name}"
+        else:
+            key = f"{database}.{name}" if database and name else table.get("qualified_name") or name
+        if not isinstance(key, str) or not key.strip() or key in hint:
+            raise ValueError(_t("元数据表名为空或重复，请明确表的所属库。"))
+        hint[key] = cols
     return hint
 
 
-def _lineage_target_selector(key_prefix: str) -> tuple[Dict | None, bool, bool]:
-    """两个血缘入口共用的目标库选择。
+@dataclass(frozen=True)
+class _LineageSelection:
+    database: dict
+    edge_count: int | None  # None 表示新建知识库
+    replace_existing: bool
+    reviewed: bool
 
-    返回（目标库、是否确认覆盖、是否存在待确认旧关系）。已有关系未确认时，
-    调用方必须阻止导入，不能把 replace_existing=False 当成普通补充写入。
-    """
+    def load(self, doc, client) -> dict:
+        """解析和校验文件耗时不定，提交前再次检查目标和覆盖范围。"""
+        changed = _t("目标知识库或血缘关系已变更，请核对后重新导入。")
+        if not self.reviewed:
+            raise ValueError(changed)
+        bases = list_knowledge_bases(client)
+        db_id = self.database["id"]
+        matches = [db for db in bases if db["id"] == db_id]
+        if self.edge_count is None:
+            if matches or any(db["name"] == self.database["name"] for db in bases):
+                raise ValueError(_t("同名知识库已存在，请改用「补充到已有知识库」。"))
+        elif matches != [self.database] or count_lineage_edges_for_db(client, db_id) != self.edge_count:
+            raise ValueError(changed)
+        if self.edge_count and not self.replace_existing:
+            raise ValueError(_t("目标库已有血缘关系，请勾选覆盖确认后再导入"))
+        return LineageNeo4jLoader(client).load(
+            doc, target_database=self.database, replace_existing=self.replace_existing,
+        )
+
+
+def _lineage_target_selector(key_prefix: str, source_key: str) -> _LineageSelection | None:
+    """JSON、SQL 两个入口分别保存用户实际看到的目标与覆盖范围。"""
     st.markdown(f"**{_t('目标血缘知识库')}**")
     st.caption(_t("Hive 的 ODS/DIM/DWD/DWM/DWS/ADS 分层会统一归属所选数仓知识库。"))
     client = st.session_state.get("kg_neo4j_client")
     if not st.session_state.get("kg_connected") or not client:
-        return None, False, False
+        return None
     try:
         bases = list_knowledge_bases(client)
     except Exception as exc:
         st.error(_t("读取知识库列表失败：{err}").format(err=_safe_error_message(exc)))
-        return None, False, False
+        return None
 
-    mode = st.radio(
+    modes = {_t("补充到已有知识库"): "existing", _t("新建知识库节点"): "new"}
+    mode_label = st.radio(
         _t("写入方式"),
-        options=["existing", "new"],
-        format_func=lambda value: _t(
-            "补充到已有知识库" if value == "existing" else "新建知识库节点"
-        ),
+        options=list(modes),
         horizontal=True,
         key=f"{key_prefix}_mode",
     )
+    mode = modes[mode_label]
     target = None
-    existing_edges = 0
+    existing_edges = None
+    view_key = f"{key_prefix}_view"
+    previous = st.session_state.get(view_key)
     if mode == "existing":
         if not bases:
             st.info(_t("图谱中暂无可选知识库，请切换为「新建知识库节点」。"))
-            return None, False, False
+            return None
+        options = {f"{db['name']}（{db['db_type']}） [{db['id']}]": db for db in bases}
+        index = 0
+        if previous:
+            index = next((i for i, db in enumerate(options.values()) if db["id"] == previous[0]["id"]), None)
         selected = st.selectbox(
-            _t("选择已有知识库"),
-            options=range(len(bases)),
-            format_func=lambda idx: (
-                f"{bases[idx]['name']}（{bases[idx]['db_type']}）"
-            ),
+            _t("选择已有知识库"), options=list(options), index=index,
             key=f"{key_prefix}_existing",
         )
-        target = dict(bases[selected])
+        if selected not in options:
+            st.warning(_t("原知识库不可用，请重新选择。"))
+            return None
+        target = dict(options[selected])
+        if target.get("_snapshot_managed"):
+            st.warning(_t("目标知识库由快照管理，不能手动导入血缘。"))
+            return None
         try:
             existing_edges = count_lineage_edges_for_db(client, target["id"])
         except Exception as exc:
             st.error(_t("检查已有血缘关系失败：{err}").format(
                 err=_safe_error_message(exc)))
-            return None, False, False
+            return None
     else:
+        st.session_state.pop(view_key, None)
         new_name = st.text_input(
             _t("新知识库名称"), key=f"{key_prefix}_new_name",
             placeholder=_t("例如：企业级 Hive 数仓"),
@@ -134,6 +178,7 @@ def _lineage_target_selector(key_prefix: str) -> tuple[Dict | None, bool, bool]:
         if new_name.strip():
             target = {
                 "id": f"kb:{new_name.strip()}",
+                "_lineage_revision": None,
                 "name": new_name.strip(),
                 "db_type": new_type,
                 "db_language": "SQL",
@@ -143,43 +188,46 @@ def _lineage_target_selector(key_prefix: str) -> tuple[Dict | None, bool, bool]:
                 st.warning(_t("同名知识库已存在，请改用「补充到已有知识库」。"))
                 target = None
 
+    if target is None:
+        return None
+    reviewed = True
+    if mode == "existing":
+        connection = _lineage_key(*(getattr(client, k, None) for k in ("uri", "user", "database")))
+        view = (target, existing_edges, source_key, connection)
+        reviewed = previous == view
+        st.session_state[view_key] = view
     replace_existing = False
-    needs_confirmation = existing_edges > 0
-    if needs_confirmation:
+    if existing_edges:
+        if not reviewed:
+            st.session_state[f"{key_prefix}_replace"] = False
         st.warning(_t(
             "目标知识库已存在 {n} 条血缘/依赖关系。确认写入将覆盖这些旧关系；"
             "元数据节点与 CONNECTS 业务关系会保留。"
         ).format(n=existing_edges))
         replace_existing = st.checkbox(
             _t("确认覆盖已有血缘关系"), key=f"{key_prefix}_replace")
-    elif target is not None:
+    else:
         st.caption(_t("未检测到旧血缘关系，本次将直接补充写入。"))
-    return target, replace_existing, needs_confirmation
+    return _LineageSelection(target, existing_edges, replace_existing, reviewed)
 
 
-def _load_lineage_json(content: str, neo4j_client,
-                       target_database: Dict | None = None,
-                       replace_existing: bool = False) -> Dict:
+def _load_lineage_json(content: str, neo4j_client, selection: _LineageSelection) -> Dict:
     """标准血缘 JSON → 校验 → 指定知识库幂等导入。"""
     import json as _json
     data = _json.loads(content)
     doc = LineageDocument.from_dict(data)  # pydantic 结构校验
-    result = LineageValidator().validate(doc)
+    result = LineageValidator().validate(doc, replace_existing=selection.replace_existing)
     if result["errors"]:
         raise ValueError(
             _t("血缘 JSON 校验失败：{errs}").format(
                 errs="；".join(result["errors"][:5]))
         )
-    loader = LineageNeo4jLoader(neo4j_client)
-    stats = loader.load(
-        doc, target_database=target_database,
-        replace_existing=replace_existing,
-    )
+    stats = selection.load(doc, neo4j_client)
     return {
         "tables": len(doc.tables),
         "columns": sum(len(t.columns) for t in doc.tables),
         "table_lineage": len(doc.table_lineage),
-        "column_lineage": len(doc.column_lineage),
+        "column_lineage": sum(len(edge.source_column_ids) for edge in doc.column_lineage),
         "dependencies": len(doc.dependency_lineage),
         "issues": len(doc.parse_issues),
         "warnings": result["warnings"],
@@ -192,6 +240,46 @@ def _safe_error_message(exc: Exception) -> str:
     text = str(exc)
     text = re.sub(r'://[^:@\s/]+:[^@\s/]+@', '://***:***@', text)
     return mask_sensitive(text)
+
+
+def _connection_version(record: dict) -> tuple[str, str, str, str | None]:
+    # 名称会写入图谱，但不参与连接参数指纹。
+    return record["id"], record["name"], connection_fingerprint(record), record.get("tested_at")
+
+
+def _connection_to_build(store: DatabaseConfigStore, configs: list[dict]) -> dict | None:
+    """按稳定 ID 恢复选择，只允许构建用户上次看到且仍通过测试的连接。"""
+    previous = st.session_state.get("_live_metadata_view")
+    options = {f"{row['name']} · {dialect_label(row['dialect'])}": row for row in configs}
+    index = 0
+    if previous:
+        index = next((i for i, row in enumerate(options.values()) if row["id"] == previous[0]), None)
+    label = st.selectbox(
+        _t("选择已测试数据库"), options=list(options), index=index, key="live_metadata_config",
+    )
+    selected = options.get(label)
+    if not selected:
+        st.warning(_t("所选数据库配置已不存在，请重新选择"))
+        return None
+
+    version = _connection_version(selected)
+    st.session_state["_live_metadata_view"] = version
+    physical_name = selected.get("schema") or selected["database"]
+    st.caption(_t("连接目标：{name}").format(name=physical_name))
+    clicked = st.button(
+        _t("连接并构建"), type="primary", use_container_width=True,
+        key="build_db", disabled=not st.session_state.kg_connected,
+    )
+    if not clicked or not st.session_state.kg_connected:
+        return None
+    current = store.get(selected["id"])
+    if (
+        previous != version or not current or not store.is_tested(current)
+        or _connection_version(current) != version
+    ):
+        st.warning(_t("其他窗口已更改此连接。已重新加载，请核对后再操作。"))
+        return None
+    return current
 
 
 def _refresh_app_context():
@@ -274,29 +362,27 @@ def render_graph_builder():
         )
 
         # 文件类型选项：内部值保持中文，仅翻译展示
-        _FILE_TYPE_OPTIONS = ["自动检测", "DDL (.sql)", "JSON (.json)"]
+        file_types = {_t(value): value for value in ("自动检测", "DDL (.sql)", "JSON (.json)")}
         col1, col2, col3 = st.columns(3)
         with col1:
-            file_type_idx = st.selectbox(
-                _t("文件类型"),
-                range(len(_FILE_TYPE_OPTIONS)),
-                format_func=lambda i: _t(_FILE_TYPE_OPTIONS[i]),
-            )
-            file_type = _FILE_TYPE_OPTIONS[file_type_idx]
+            file_type = file_types[st.selectbox(_t("文件类型"), list(file_types))]
         with col2:
             db_name = st.text_input(_t("数据库名称"), value="default_db")
         with col3:
             db_type = st.selectbox(_t("数据库类型"), ["mysql", "oracle", "hive", "postgresql", "sparksql"], index=0)
 
         lineage_target = None
-        lineage_replace = False
-        lineage_needs_confirmation = False
+        json_content = None
         if uploaded_file is not None and (
             file_type == "JSON (.json)"
             or uploaded_file.name.lower().endswith(".json")
         ):
-            lineage_target, lineage_replace, lineage_needs_confirmation = \
-                _lineage_target_selector("json_lineage_target")
+            try:
+                json_content = read_uploaded_text(uploaded_file, UPLOAD_MAX_BYTES)
+            except UploadValidationError as exc:
+                st.error(str(exc))
+            else:
+                lineage_target = _lineage_target_selector("json_lineage_target", _lineage_key(json_content))
             st.caption(_t("以上目标库设置仅用于标准血缘 JSON；旧版元数据 JSON 沿用原构建流程。"))
 
         enable_ai = st.checkbox(_t("启用 AI 增强"), value=True,
@@ -315,7 +401,9 @@ def render_graph_builder():
 
                 temp_path = None
                 try:
-                    content = read_uploaded_text(uploaded_file, UPLOAD_MAX_BYTES)
+                    content = json_content if is_json else read_uploaded_text(uploaded_file, UPLOAD_MAX_BYTES)
+                    if content is None:
+                        st.stop()
 
                     # 标准血缘 JSON：走 lineage 校验 + 幂等导入（§4/§7/§9）
                     if is_json:
@@ -331,14 +419,12 @@ def render_graph_builder():
                             if lineage_target is None:
                                 st.error(_t("请先选择已有知识库，或填写新知识库名称"))
                                 st.stop()
-                            if lineage_needs_confirmation and not lineage_replace:
+                            if lineage_target.edge_count and not lineage_target.replace_existing:
                                 st.warning(_t("目标库已有血缘关系，请勾选覆盖确认后再导入"))
                                 st.stop()
                             with st.spinner(_t("校验并导入血缘 JSON...")):
                                 summary = _load_lineage_json(
-                                    content, st.session_state.kg_neo4j_client,
-                                    target_database=lineage_target,
-                                    replace_existing=lineage_replace,
+                                    content, st.session_state.kg_neo4j_client, lineage_target,
                                 )
                             st.success(_t("血缘图谱导入完成！"))
                             col_a, col_b, col_c = st.columns(3)
@@ -503,7 +589,19 @@ def render_graph_builder():
                 key="lineage_tpl_dl",
             )
 
-        if do_parse:
+        try:
+            meta_content = read_uploaded_text(meta_file, UPLOAD_MAX_BYTES) if meta_file is not None else None
+            source_key = _lineage_key(sql_input, task_id, catalog, environment, process_name, meta_content)
+        except UploadValidationError as exc:
+            st.error(str(exc))
+            source_key = None
+        if source_key is None or st.session_state.get("lineage_source_key") != source_key:
+            if st.session_state.pop("lineage_doc", None) is not None and not do_parse:
+                st.info(_t("解析输入已变化，请重新解析后再下载或导入。"))
+            st.session_state.pop("lineage_source_key", None)
+            st.session_state.pop("sql_lineage_target_view", None)
+
+        if do_parse and source_key is not None:
             if not sql_input.strip():
                 st.warning(_t("请填写 Hive SQL"))
             else:
@@ -511,7 +609,7 @@ def render_graph_builder():
                 st.session_state.pop("lineage_doc", None)
                 try:
                     with st.spinner(_t("AST 解析中...")):
-                        schema_hint = _meta_file_to_schema_hint(meta_file)
+                        schema_hint = _schema_hint(meta_content)
                         parser = HiveSqlLineageParser(
                             catalog=catalog or "hive",
                             environment=environment or "prod",
@@ -522,7 +620,9 @@ def render_graph_builder():
                             task_id=task_id or "0",
                             process_name=process_name or None,
                         )
-                    st.session_state["lineage_doc"] = doc.to_dict()
+                    # 记住哪些可选字段来自解析，避免把模型默认值当作覆盖指令。
+                    st.session_state["lineage_doc"] = doc
+                    st.session_state["lineage_source_key"] = source_key
                 except (UploadValidationError, ValueError) as e:
                     st.error(_t("解析失败：{err}").format(err=e))
                 except Exception as e:
@@ -530,7 +630,7 @@ def render_graph_builder():
 
         doc_data = st.session_state.get("lineage_doc")
         if doc_data:
-            doc = LineageDocument.from_dict(doc_data)
+            doc = doc_data if isinstance(doc_data, LineageDocument) else LineageDocument.from_dict(doc_data)
             col_s1, col_s2, col_s3, col_s4 = st.columns(4)
             with col_s1:
                 st.metric(_t("表节点"), len(doc.tables))
@@ -558,14 +658,13 @@ def render_graph_builder():
             for w in validation["warnings"]:
                 st.info(w)
 
-            sql_target, sql_replace, sql_needs_confirmation = \
-                _lineage_target_selector("sql_lineage_target")
+            sql_target = _lineage_target_selector("sql_lineage_target", source_key)
             col_dl2, col_load = st.columns(2)
             with col_dl2:
                 import json as _json
                 st.download_button(
                     _t("下载血缘 JSON"),
-                    data=_json.dumps(doc_data, ensure_ascii=False, indent=2),
+                    data=_json.dumps(doc.to_dict(), ensure_ascii=False, indent=2),
                     file_name="lineage_output.json",
                     mime="application/json",
                 )
@@ -580,18 +679,14 @@ def render_graph_builder():
                         errs="；".join(validation["errors"][:5])))
                 elif sql_target is None:
                     st.error(_t("请先选择已有知识库，或填写新知识库名称"))
-                elif sql_needs_confirmation and not sql_replace:
+                elif sql_target.edge_count and not sql_target.replace_existing:
                     st.warning(_t("目标库已有血缘关系，请勾选覆盖确认后再导入"))
                 else:
                     try:
                         with st.spinner(_t("幂等导入 Neo4j...")):
-                            loader = LineageNeo4jLoader(st.session_state.kg_neo4j_client)
-                            stats = loader.load(
-                                doc, target_database=sql_target,
-                                replace_existing=sql_replace,
-                            )
+                            stats = sql_target.load(doc, st.session_state.kg_neo4j_client)
                         st.success(_t("血缘导入完成：{n} 行写入").format(
-                            n=sum(v for v in stats.values() if isinstance(v, int))))
+                            n=stats["written"]))
                         st.balloons()
                         _refresh_app_context()
                     except Exception as e:
@@ -619,26 +714,13 @@ def render_graph_builder():
             st.warning(_t("暂无测试通过的数据库配置"))
             st.caption(_t("请先在左侧功能导航的「数据库配置管理」中新增配置并完成连接测试。"))
         else:
-            selected_index = st.selectbox(
-                _t("选择已测试数据库"), options=range(len(tested_configs)),
-                format_func=lambda idx: (
-                    f"{tested_configs[idx]['name']} · "
-                    f"{dialect_label(tested_configs[idx]['dialect'])}"
-                ),
-                key="live_metadata_config",
-            )
-            selected_config = tested_configs[selected_index]
-            physical_name = selected_config.get("schema") or selected_config["database"]
-            st.caption(_t("连接目标：{name}").format(name=physical_name))
-            build_clicked = st.button(
-                _t("连接并构建"), type="primary", use_container_width=True,
-                key="build_db", disabled=not st.session_state.kg_connected,
-            )
-            if build_clicked:
-                try:
+            try:
+                selected_config = _connection_to_build(config_store, tested_configs)
+                if selected_config:
                     with st.spinner(_t("正在读取元数据并构建三层知识图谱...")):
                         stats = build_three_layer_graph(
                             selected_config, st.session_state.kg_neo4j_client,
+                            connection_store=config_store,
                         )
                     st.success(_t("三层知识图谱构建完成！"))
                     col1, col2, col3 = st.columns(3)
@@ -650,8 +732,8 @@ def render_graph_builder():
                         st.metric(_t("字段"), stats["extract"]["columns"])
                     st.success(_t("构建成功！正在刷新检索索引..."))
                     _refresh_app_context()
-                except Exception as e:
-                    st.error(_t("构建失败：{err}").format(err=_safe_error_message(e)))
+            except Exception as e:
+                st.error(_t("构建失败：{err}").format(err=_safe_error_message(e)))
 
     # ==================== Tab 3: 图谱状态 ====================
     with tab3:

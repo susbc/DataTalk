@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -182,21 +183,21 @@ class _FakeGraphClient:
         self.atomic_calls = 0
 
     @contextmanager
-    def atomic_writes(self):
+    def atomic_writes(self, *, validator):
         self.atomic_calls += 1
         yield
-
-    def _execute_write(self, query, params):
-        self.writes.append((query, params))
-
-    def execute_query(self, query, params, raise_on_error=False):
-        assert raise_on_error is True
-        assert params == {"database_id": "livedb:sqlite-orders"}
-        return [{
+        tx = Mock()
+        tx.run.return_value.data.return_value = [{
             "databases": 1,
             "tables": len(self.result.tables),
             "columns": sum(len(table.columns) for table in self.result.tables),
+            "conflicts": 0,
         }]
+        validator(tx)
+        assert tx.run.call_args.args[1] == {"database_id": "livedb:sqlite-orders"}
+
+    def _execute_write(self, query, params):
+        self.writes.append((query, params))
 
 
 def test_three_layer_build_has_no_connects_or_credentials(tmp_path: Path):

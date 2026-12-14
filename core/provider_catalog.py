@@ -11,6 +11,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+# 显式传入客户端，防止空地址被 SDK 从进程中的旧代理配置补全。
+OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
 # 支持的 LLM 提供商及推荐模型
 LLM_PROVIDERS: dict[str, dict[str, Any]] = {
     "openai": {

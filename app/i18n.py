@@ -104,7 +104,11 @@ _EN: dict[str, str] = {
     "Schema（可选）": "Schema (optional)",
     "用户名": "Username",
     "密码": "Password",
-    "留空沿用已保存密码": "Leave blank to keep the saved password",
+    "连接参数不变时，留空沿用已保存密码": "Leave blank to keep the password only if the connection is unchanged",
+    "连接参数已更改。已清空上次输入的密码，请核对目标并重新输入。":
+        "Connection settings changed. The previous password input was cleared. Check the destination and re-enter the password.",
+    "其他窗口已更改此连接。已重新加载，请核对后再操作。":
+        "Another window changed this connection. Check the reloaded settings before continuing.",
     "连接测试已通过": "Connection test passed",
     "尚未测试通过，或连接参数已变更": "Not tested, or connection settings have changed",
     "测试连接": "Test Connection",
@@ -138,6 +142,22 @@ _EN: dict[str, str] = {
         "The last message is not an assistant reply and cannot be regenerated",
     "未找到对应的用户问题": "No matching user question found",
     "正在重新生成...": "Regenerating...",
+    "重新生成未成功，已保留原回复。": "Regeneration failed. The previous answer is still available.",
+    "会话已更新，未替换原回复。": "This conversation changed. The previous answer was kept.",
+    "当前会话正在生成回复，请稍后再试。": "A reply is in progress in this conversation. Try again shortly.",
+    "会话或目标数据库已更改，请核对后重新提问。":
+        "The conversation or database changed. Check your selection and ask again.",
+    "原知识库不可用，请重新选择。": "The original knowledge base is unavailable. Select another one.",
+    "请切回原数据库后重新生成。": "Switch back to the original database to regenerate.",
+    "请切回原数据库后执行 SQL。": "Switch back to the original database to run this SQL.",
+    "消息或目标数据库已更改，请刷新后重试。":
+        "The message or database changed. Refresh and try again.",
+    "SQL 校验未通过，无法执行。": "SQL validation failed. Execution is disabled.",
+    "SQL 尚未通过校验，无法执行。": "SQL has not been validated. Execution is disabled.",
+    "校验失败": "Validation failed",
+    "无法确认原执行目标或会话，请选择目标后重新生成。":
+        "Original target or session unavailable. Select a target and regenerate.",
+    "加载更早的消息": "Load earlier messages",
     "开始一段新的数据对话": "Start a new data conversation",
     "描述查询需求生成 SQL，或选择下方示例开始。":
         "Describe a query to generate SQL, or start with an example below.",
@@ -155,6 +175,8 @@ _EN: dict[str, str] = {
     "▶ 执行 SQL": "▶ Run SQL",
     "↻ 重新生成": "↻ Regenerate",
     "⬇ 导出 CSV": "⬇ Export CSV",
+    "查询结果已截断，页面和 CSV 仅包含前 {rows} 行。":
+        "Results were truncated. The table and CSV contain only the first {rows} rows.",
     "系统未初始化，请先在侧边栏完成初始化":
         "System not initialized — please initialize from the sidebar first",
     "目标数据库": "Target Database",
@@ -169,7 +191,9 @@ _EN: dict[str, str] = {
         "This live target supports questions, SQL generation and SQL optimization.",
     "暂无可用知识库": "No knowledge bases available",
     "前往知识图谱构建": "Go to Knowledge Graph Builder",
-    "执行目标：{name}": "Target: {name}",
+    "表结构来自知识库 {name}，查询在本地 SQLite 执行。":
+        "Schema from {name}. Queries run on local SQLite.",
+    "　✓ 通过校验": " ✓ Validation passed",
     "（连接未配置）": " (connection not configured)",
     "继续提问，或描述你的数据查询需求…":
         "Ask a follow-up or describe your data query...",
@@ -178,6 +202,14 @@ _EN: dict[str, str] = {
 
     # ---------- 执行历史 ----------
     "历史记录": "History",
+    "历史记录未删除，请刷新后重试。": "The record was not deleted. Refresh and try again.",
+    "历史记录已变化，请重新提取 JOIN 关系。": "The record changed. Extract the joins again.",
+    "历史记录已变化，请刷新后重试。": "The history record changed. Refresh and try again.",
+    "页码": "Page",
+    "无法确认原知识库或 SQL 校验未通过，未增强图谱。": "The original knowledge base could not be verified or SQL validation failed. The graph was left unchanged.",
+    "无法在原知识库确认 JOIN 关系，请核对表和字段后重试。": "The join could not be verified in the original knowledge base. Check the tables and columns and try again.",
+    "本次配置已生效，但保存到本机失败。重启后将使用原配置，请检查配置内容和写入权限后重试。":
+        "Settings applied for this session only. Saving failed. Check the values and write permissions before retrying.",
     "暂无历史记录，去「SQL 对话」生成第一条 SQL 吧！":
         "No history yet — generate your first SQL in \"SQL Chat\"!",
     "总记录数": "Total Records",
@@ -252,6 +284,8 @@ _EN: dict[str, str] = {
         "Neo4j is disabled: running in SQLite metadata mode, no graph management needed. Build one from DDL files on the \"Knowledge Graph\" page.",
     "节点：{n} ｜ 关系：{r}": "Nodes: {n} ｜ Relationships: {r}",
     "无法获取知识库统计": "Failed to load knowledge base statistics",
+    "JSON 导出包含数据库、表、字段、业务概念及它们之间的关系。清空图谱前，请另行备份处理过程、SQL 版本等其他节点。": "JSON exports include databases, tables, columns, business concepts and their relationships. Back up other nodes such as processes and SQL versions separately before clearing the graph.",
+    "图谱读取或校验失败，未生成导出文件。请核对连接、节点归属和导入限制。": "The graph could not be read or validated. No file was created. Check the connection, node ownership and import limits.",
     "导出": "Export",
     "正在导出知识库...": "Exporting knowledge base...",
     "点击下载 JSON 文件": "Click to download JSON",
@@ -267,10 +301,23 @@ _EN: dict[str, str] = {
     "格式异常，是否下载模板后按模板调整？":
         "Invalid format — download the template and adjust accordingly?",
     "知识图谱 JSON 结构异常：": "Knowledge graph JSON structure errors:",
+    "JSON 嵌套过深或数值超出可读取范围。": "JSON nesting is too deep or a number exceeds the supported range.",
+    "无法核对现有知识库，已暂停导入。请检查连接后重试。": "Import paused because the existing knowledge bases could not be verified. Check the connection and try again.",
     "导入文件包含数据库：{names}": "Import file contains databases: {names}",
     "检测到导入文件中的数据库图谱已存在：{names}。请确认是否覆盖这些数据库的现有图谱。":
         "Existing graph detected for: {names}. Confirm to overwrite the current graphs of these databases.",
-    "确认覆盖已存在数据库图谱": "Confirm overwriting existing database graphs",
+    "确认覆盖以上内容": "Confirm overwriting the items above",
+    "将替换 {nodes} 个节点和 {relationships} 条关系，其中包含 {concepts} 个业务概念。":
+        "This will replace {nodes} nodes and {relationships} relationships, including {concepts} business concepts.",
+    "覆盖范围外仍有节点与目标相连，请核对跨库关系、血缘或业务概念。":
+        "Some links extend beyond the selected graph. Check cross-database relationships, lineage and business concepts.",
+    "业务概念与覆盖范围外的节点相连，请核对归属。": "A business concept links to an unselected node. Check its ownership.",
+    "导入目标已存在，请重新确认覆盖。": "The target exists. Confirm the overwrite again.",
+    "图谱内容与预览不一致，请重新核对后确认。": "The graph changed after preview. Review and confirm again.",
+    "图谱关系已变化，请重新核对后确认。": "Relationships changed. Review and confirm again.",
+    "图谱节点已变化，请重新核对后确认。": "Nodes changed. Review and confirm again.",
+    "清除目标为当前 Neo4j 数据库 {database} 中的全部内容。": "This clears everything in the current Neo4j database {database}.",
+    "无法核对清除范围，请稍后重试。": "Unable to verify what will be cleared. Try again later.",
     "覆盖并导入": "Overwrite & Import",
     "未检测到同名或同 ID 数据库图谱，将直接导入。":
         "No graph with the same name or ID detected — importing directly.",
@@ -424,8 +471,10 @@ _EN: dict[str, str] = {
     "输入模型名称，如 gpt-4o、qwen-max、qwen2.5 等":
         "Enter a model name, e.g. gpt-4o, qwen-max, qwen2.5",
     "API Key": "API Key",
-    "出于安全考虑不回显已生效的密钥；留空表示沿用当前密钥，填写则替换":
-        "For security, the active key is never shown; leave blank to keep it, or enter a new one to replace it",
+    "密钥不会回显。提供商和服务地址不变时，留空可沿用当前密钥。":
+        "Your key is hidden. Leave blank to keep it only when the provider and endpoint are unchanged.",
+    "提供商或服务地址已变更，请填写对应的 API Key。":
+        "The provider or endpoint changed. Enter the API key for the new destination.",
     "此提供商无需 API Key": "This provider requires no API Key",
     "此提供商无需 API Key（本地模型）":
         "This provider requires no API Key (local model)",
@@ -467,6 +516,8 @@ _EN: dict[str, str] = {
     "配置未生效，详情请查看 logs/app.log 中的错误编号":
         "Configuration not applied — see the error ID in logs/app.log",
     "已应用 {n} 项治理配置变更": "Applied {n} governance configuration change(s)",
+    "语义快照已重新加载": "Semantic snapshot reloaded",
+    "治理配置已更新，请核对后重新提交。": "The governance settings changed. Review them and submit again.",
     "当前生效：": "Active: ",
     "语义治理与执行预检": "Semantic Governance & Execution Precheck",
     "开关变更会事务式重建治理组件；语义快照由 `{path}` 自动编译，校验失败时保持原有配置不变。":
@@ -568,6 +619,13 @@ _EN: dict[str, str] = {
     "目标知识库已存在 {n} 条血缘/依赖关系。确认写入将覆盖这些旧关系；元数据节点与 CONNECTS 业务关系会保留。":
         "The target has {n} existing lineage/dependency edges. Confirmed import replaces those edges; metadata nodes and CONNECTS business relationships are preserved.",
     "确认覆盖已有血缘关系": "Confirm Overwrite of Existing Lineage",
+    "目标知识库由快照管理，不能手动导入血缘。": "This knowledge base is managed by snapshots. Manual lineage imports are disabled.",
+    "解析输入已变化，请重新解析后再下载或导入。": "Inputs changed. Parse again before downloading or importing.",
+    "元数据需要有效的表和字段列表。": "Metadata must contain a valid list of tables and columns.",
+    "元数据表名为空或重复，请明确表的所属库。": "Missing or duplicate table name. Specify each table's database.",
+    "元数据字段名为空或重复，请核对字段顺序。": "Missing or duplicate column name. Check column order.",
+    "目标知识库或血缘关系已变更，请核对后重新导入。":
+        "The target knowledge base or lineage changed. Review the selection before importing again.",
     "未检测到旧血缘关系，本次将直接补充写入。":
         "No existing lineage detected; this import will add new relationships.",
     "读取知识库列表失败：{err}": "Failed to list knowledge bases: {err}",

@@ -5,6 +5,18 @@ import numpy as np
 import pytest
 
 
+@pytest.fixture
+def offline_embeddings():
+    """保留真实的 FAISS 构建和查找，输入向量来自本地替身。"""
+    from unittest.mock import Mock
+    from core.embedding_factory import EmbeddingFactory
+
+    factory = EmbeddingFactory(provider="test", model="offline")
+    factory.get_embeddings_batch = Mock(side_effect=lambda docs: np.ones((len(docs), 4)))
+    factory.get_embedding = Mock(return_value=np.ones(4))
+    return factory
+
+
 class TestNeo4jClient:
     """Neo4j 客户端测试"""
 
@@ -53,11 +65,11 @@ class TestBM25Retriever:
         assert "hello" in tokens
         assert "world" in tokens
 
-    def test_hybrid_retriever_index(self):
+    def test_hybrid_retriever_index(self, offline_embeddings):
         """测试索引构建"""
         from core.retrieval.bm25_tfidf import HybridRetriever
 
-        retriever = HybridRetriever()
+        retriever = HybridRetriever(embedding_factory=offline_embeddings)
         documents = [
             "User table contains user information",
             "Order table stores order records",
@@ -68,11 +80,11 @@ class TestBM25Retriever:
 
         assert retriever.get_document_count() == 3
 
-    def test_hybrid_retriever_search(self):
+    def test_hybrid_retriever_search(self, offline_embeddings):
         """测试检索"""
         from core.retrieval.bm25_tfidf import HybridRetriever
 
-        retriever = HybridRetriever()
+        retriever = HybridRetriever(embedding_factory=offline_embeddings)
         documents = [
             "Query all users from database",
             "Get orders by user id",
@@ -93,6 +105,28 @@ class TestBM25Retriever:
 
 class TestEmbeddingFactory:
     """Embedding 工厂测试"""
+
+    @pytest.mark.parametrize("api_base", ["", "https://custom.example/v1"])
+    def test_openai_clients_use_configured_or_official_endpoint(self, monkeypatch, api_base):
+        import openai
+        from core.embedding_factory import EmbeddingFactory
+        from core.llm_factory import create_llm
+
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://old.invalid")
+        monkeypatch.setenv("OPENAI_API_BASE", "https://old.invalid")
+        monkeypatch.setattr("langchain_openai.ChatOpenAI", lambda **kwargs: kwargs)
+        monkeypatch.setattr(openai, "OpenAI", lambda **kwargs: kwargs)
+        factory = EmbeddingFactory(provider="openai", api_key="test", api_base=api_base)
+        client = factory._get_openai_client()
+        chat = create_llm(provider="openai", api_key="test", base_url=api_base)
+        assert client["base_url"] == chat["base_url"] == (api_base or "https://api.openai.com/v1")
+
+    def test_custom_gateway_cannot_inherit_openai_key(self, monkeypatch):
+        from core.llm_factory import create_llm
+
+        monkeypatch.setenv("OPENAI_API_KEY", "existing-key")
+        with pytest.raises(ValueError, match="API Key"):
+            create_llm(provider="custom", api_key="", base_url="https://custom.invalid")
 
     def test_batch_fallback_matches_provider_dimension(self):
         """外部 Embedding 不可用降级时，批量结果仍保持 provider 维度。"""
@@ -217,7 +251,8 @@ SELECT * FROM users WHERE id = 1
 class TestIntegration:
     """集成测试"""
 
-    def test_full_pipeline_mock(self):
+    @pytest.mark.parametrize("table_visible", [True, False])
+    def test_full_pipeline_mock(self, offline_embeddings, table_visible):
         """测试完整流程（模拟）"""
         from unittest.mock import Mock
 
@@ -229,15 +264,15 @@ class TestIntegration:
 
         # 模拟检索器
         from core.retrieval.bm25_tfidf import KnowledgeRetriever
-        retriever = KnowledgeRetriever()
+        retriever = KnowledgeRetriever(embedding_factory=offline_embeddings)
         retriever.retriever.index_documents(
             ["user table"],
             [{'node_type': 'table', 'name': 'users'}]
         )
 
         # 模拟 SQLite 客户端
-        mock_db = Mock()
-        mock_db.get_table_schema.return_value = []
+        mock_db = Mock(database="main")
+        mock_db.get_table_schema.return_value = [{"table_name": "users"}] if table_visible else []
         mock_db.get_column_schema.return_value = []
 
         # 创建生成器
@@ -258,8 +293,11 @@ class TestIntegration:
             auto_save_history=False
         )
 
-        assert result['status'] == 'success'
-        assert result['sql'] is not None
+        assert result['sql'] == "SELECT * FROM users"
+        assert result['validation']['valid'] is table_visible
+        assert result['status'] == ('success' if table_visible else 'error')
+        if not table_visible:
+            assert "users" in result['error']
 
 
 if __name__ == "__main__":

@@ -137,6 +137,20 @@ def _merge_config(
     return _freeze_config(merged)
 
 
+def _merge_model_config(
+    config: Mapping[str, Any], updates: Mapping[str, Any], *, prefix: str, endpoint: str
+) -> Mapping[str, Any]:
+    """热重载的局部更新不能把原地址或密钥隐式带给另一个模型服务。"""
+    changes = dict(updates)
+    provider = f"{prefix}_provider"
+    switched = provider in changes and changes[provider] != config.get(provider)
+    if switched:
+        changes.setdefault(endpoint, "")
+    if switched or (endpoint in changes and changes[endpoint] != config.get(endpoint, "")):
+        changes.setdefault(f"{prefix}_api_key", "")
+    return _merge_config(config, changes)
+
+
 class ApplicationConfigurationError(ValueError):
     """Stable public error raised for invalid application configuration."""
 
@@ -305,7 +319,9 @@ class ApplicationContext:
             self._init_sql_chain()
             self._init_governance()
             self._init_sql_generator()
-            self._init_agent_services()
+            self._metadata_service, self._agent_service = self._build_agent_services(
+                self._snapshot_component_graph()
+            )
             self._load_knowledge_base()
             self._load_few_shot_history()
 
@@ -389,6 +405,7 @@ class ApplicationContext:
         try:
             self._context_manager = ConversationContextManager(
                 db_path=self._config.get('sqlite_path', default_path),
+                require_conversation=self._conversation_store is not None,
             )
         except Exception as e:
             self._context_manager = None
@@ -432,6 +449,7 @@ class ApplicationContext:
     def _generator_config(config: Mapping[str, Any]) -> Dict[str, Any]:
         return {
             'enable_rewrite': False,
+            'history_auto_save': config.get('history_auto_save', True),
             'few_shot_enabled': config.get('few_shot_enabled', True),
             'few_shot_top_k': config.get('few_shot_top_k', 3),
             'sql_dialect': config.get('sql_dialect', 'sqlite'),
@@ -498,9 +516,10 @@ class ApplicationContext:
             datasource = config.get('semantic_datasource', 'default')
             source = model_dir / f"{datasource}.yaml"
             compiled_root = model_dir / '.compiled'
-            SemanticCompiler().compile_file(source, compiled_root)
+            compiled = SemanticCompiler().compile_file(source, compiled_root)
             registry = SemanticRegistry(compiled_root, datasource)
-            registry.load_active()
+            if registry.load_active() != compiled:
+                raise ApplicationConfigurationError("语义编译后激活版本已变化")
             context_builder = SemanticContextBuilder(
                 max_chars=config.get('semantic_context_max_chars', 2400),
                 max_items=config.get('semantic_context_max_items', 24),
@@ -574,14 +593,14 @@ class ApplicationContext:
             correctness_pipeline=self._correctness_pipeline,
         )
 
-    def _init_agent_services(self):
-        """初始化多 Agent 服务（Router / MetadataService / AgentService）。"""
+    def _build_agent_services(self, graph: _ComponentGraphSnapshot):
+        """使用候选组件组装服务，工厂成功返回前不修改当前会话。"""
         from core.agents import AgentContext
         from core.metadata.service import MetadataService
         from core.workflow.factory import build_feature_flagged_agent_service
 
         # 统一元数据服务
-        self._metadata_service = MetadataService(
+        metadata_service = MetadataService(
             neo4j_client=self._neo4j_client,
             db_client=self._db_client,
             live_manager=self._live_manager,
@@ -589,22 +608,21 @@ class ApplicationContext:
 
         # 多 Agent 统一入口
         agent_context = AgentContext(
-            llm=self._llm,
+            llm=graph.llm,
             neo4j_client=self._neo4j_client,
             db_client=self._db_client,
             conversation_store=self._conversation_store,
-            sql_generator=self._sql_generator,
-            knowledge_retriever=self._knowledge_retriever,
+            sql_generator=graph.sql_generator,
+            knowledge_retriever=graph.knowledge_retriever,
             live_manager=self._live_manager,
-            semantic_registry=self._semantic_registry,
-            correctness_pipeline=self._correctness_pipeline,
-            metadata_service=self._metadata_service,
+            semantic_registry=graph.semantic_registry,
+            correctness_pipeline=graph.correctness_pipeline,
+            metadata_service=metadata_service,
             context_manager=self._context_manager,
-            config=self.config,
+            config=_thaw_config(graph.config),
         )
         # 默认 Legacy；当前 Streamlit 未提供服务端租户身份，显式启用 LangGraph 会安全拒绝装配。
-        self._agent_service = build_feature_flagged_agent_service(agent_context)
-        logger.info("多 Agent 服务初始化完成")
+        return metadata_service, build_feature_flagged_agent_service(agent_context)
 
     @staticmethod
     def _validate_reload_updates(
@@ -711,6 +729,14 @@ class ApplicationContext:
                 correctness_pipeline=correctness_pipeline,
                 sql_generator=sql_generator,
             )
+            metadata_service, agent_service = self._build_agent_services(
+                _ComponentGraphSnapshot(
+                    config=published_config, llm=llm,
+                    embedding_factory=embedding_factory, knowledge_retriever=knowledge_retriever,
+                    sql_chain=sql_chain, semantic_registry=semantic_registry,
+                    correctness_pipeline=correctness_pipeline, sql_generator=sql_generator,
+                )
+            )
             self._config = published_config
             self._llm = llm
             self._embedding_factory = embedding_factory
@@ -719,8 +745,8 @@ class ApplicationContext:
             self._semantic_registry = semantic_registry
             self._correctness_pipeline = correctness_pipeline
             self._sql_generator = sql_generator
-            # 多 Agent 服务依赖 LLM / SQLGenerator，热重载后同步重建
-            self._init_agent_services()
+            self._metadata_service = metadata_service
+            self._agent_service = agent_service
             self._initialized = True
 
     def reload_llm(self, **updates: Any) -> None:
@@ -733,7 +759,9 @@ class ApplicationContext:
             from core.llm_factory import create_llm
 
             snapshot = self._snapshot_component_graph()
-            candidate_config = _merge_config(snapshot.config, updates)
+            candidate_config = _merge_model_config(
+                snapshot.config, updates, prefix="llm", endpoint="llm_base_url"
+            )
             self._validate_candidate_config(candidate_config)
             candidate_llm = create_llm(
                 provider=candidate_config.get('llm_provider', 'openai'),
@@ -775,7 +803,9 @@ class ApplicationContext:
             from core.retrieval.bm25_tfidf import KnowledgeRetriever
 
             snapshot = self._snapshot_component_graph()
-            candidate_config = _merge_config(snapshot.config, updates)
+            candidate_config = _merge_model_config(
+                snapshot.config, updates, prefix="embedding", endpoint="embedding_api_base"
+            )
             self._validate_candidate_config(candidate_config)
             candidate_embedding = EmbeddingFactory(
                 provider=candidate_config.get('embedding_provider', 'dashscope'),
@@ -904,106 +934,59 @@ class ApplicationContext:
         """把当前知识与执行成功历史加载到候选检索器。"""
         if correctness_pipeline is _CURRENT_GOVERNANCE_PIPELINE:
             correctness_pipeline = self._correctness_pipeline
-        documents = []
-        metadata_list = []
-        if config.get('neo4j_enabled', False) and getattr(self._neo4j_client, 'driver', None):
-            metadata = self._neo4j_client.get_schema_metadata()
-            for table in metadata.get('tables', []):
-                name = table.get('name', '')
-                doc = f"{name} {table.get('description', '')}".strip()
-                if doc:
-                    documents.append(doc)
-                    metadata_list.append({
-                        'node_type': 'table', 'name': name,
-                        'description': table.get('description', ''),
-                        'database_id': table.get('database_id'),
-                    })
-        elif self._db_client and self._db_client.engine:
-            for table in self._db_client.get_table_schema():
-                name = table.get('table_name', '')
-                doc = f"{name} {table.get('table_comment', '')}".strip()
-                if doc:
-                    documents.append(doc)
-                    metadata_list.append({
-                        'node_type': 'table', 'name': name,
-                        'description': table.get('table_comment', ''),
-                        'database_id': table.get('database_id'),
-                    })
-        if documents:
-            retriever.retriever.index_documents(documents, metadata_list)
+        self._index_knowledge(retriever, config)
         if config.get('few_shot_enabled', True):
             if correctness_pipeline is not None:
                 retriever.build_few_shot_index([])
             elif self._db_client and self._db_client.engine:
                 records = self._db_client.get_successful_history_for_few_shot(
-                    limit=100,
+                    limit=min(100, config.get('history_max_records', 1000)),
                     dialect=config.get('sql_dialect', 'sqlite'),
                 )
                 retriever.build_few_shot_index(records)
 
-    def _load_knowledge_base(self):
-        """加载知识库到检索器；磁盘索引缓存需显式开启以避免读到旧图谱。"""
-        index_cache_enabled = self._config.get('index_cache_enabled', False)
-        index_dir = self._config.get('index_cache_dir', 'data/index_cache')
-        if index_cache_enabled:
-            try:
-                if self._knowledge_retriever.load_index(index_dir):
-                    logger.info(f"知识库索引从缓存加载成功：{index_dir}")
-                    return
-            except Exception as e:
-                logger.warning(f"知识库索引缓存加载失败，将从数据源重建：{e}")
+    def _index_knowledge(self, retriever, config: Mapping[str, Any]) -> None:
+        """每次从当前数据源取得表清单，磁盘缓存仅用于复用匹配的向量。"""
+        if config.get("neo4j_enabled") and getattr(self._neo4j_client, "driver", None):
+            tables = self._neo4j_client.get_schema_metadata().get("tables", [])
+            name_key, comment_key = "name", "description"
+            source = ("neo4j", config.get("neo4j_uri"), config.get("neo4j_database"), config.get("neo4j_user"))
+        elif self._db_client and self._db_client.engine:
+            tables = self._db_client.get_table_schema()
+            name_key, comment_key = "table_name", "table_comment"
+            path = config.get("sqlite_path") or getattr(self._db_client, "path", "")
+            source = ("sqlite", str(Path(str(path)).expanduser().resolve()))
+        else:
+            return
 
-        # 缓存未命中，从数据源重建
-        try:
-            neo4j_enabled = self._config.get('neo4j_enabled', False)
-            if neo4j_enabled and self._neo4j_client and self._neo4j_client.driver:
-                self._load_knowledge_from_neo4j()
-            else:
-                self._load_knowledge_from_db()
-            if index_cache_enabled:
-                try:
-                    self._knowledge_retriever.save_index(index_dir)
-                except Exception as e:
-                    logger.warning(f"知识库索引缓存保存失败：{e}")
-        except Exception as e:
-            logger.warning(f"知识库加载失败：{e}")
-
-    def _load_knowledge_from_neo4j(self):
-        """从 Neo4j 加载知识库"""
-        metadata = self._neo4j_client.get_schema_metadata()
-        documents = []
-        metadata_list = []
-        for table in metadata.get('tables', []):
-            doc = f"{table.get('name', '')} {table.get('description', '')}"
-            if doc.strip():
-                documents.append(doc)
-                metadata_list.append({
-                    'node_type': 'table',
-                    'name': table.get('name', ''),
-                    'description': table.get('description', ''),
-                    'database_id': table.get('database_id'),
-                })
-        if documents:
-            self._knowledge_retriever.retriever.index_documents(documents, metadata_list)
-            logger.info(f"知识库索引完成：{len(documents)} 个文档 (Neo4j)")
-
-    def _load_knowledge_from_db(self):
-        """从 SQLite 加载元数据"""
-        tables = self._db_client.get_table_schema()
-        documents = []
-        metadata_list = []
+        documents, metadata, indexed_tables = [], [], []
         for table in tables:
-            doc = f"{table.get('table_name', '')} {table.get('table_comment', '')}"
-            if doc.strip():
+            name, description = table.get(name_key, ""), table.get(comment_key, "")
+            doc = f"{name} {description}".strip()
+            if doc:
                 documents.append(doc)
-                metadata_list.append({
-                    'node_type': 'table',
-                    'name': table.get('table_name', ''),
-                    'description': table.get('table_comment', '')
+                metadata.append({
+                    "node_type": "table", "name": name, "description": description,
+                    "database_id": table.get("database_id"),
                 })
-        if documents:
-            self._knowledge_retriever.retriever.index_documents(documents, metadata_list)
-            logger.info(f"知识库索引完成：{len(documents)} 个文档 (SQLite)")
+                indexed_tables.append(table)
+
+        cache = None
+        if config.get("index_cache_enabled") and config.get("faiss_enabled", True) and documents:
+            from core.retrieval.vector_cache import VectorCache
+
+            cache = VectorCache(
+                config.get("index_cache_dir", "data/index_cache"), source, indexed_tables,
+                retriever.embedding_factory, index_type=config.get("faiss_index_type", "flat"),
+                configured_dim=config.get("faiss_embedding_dim", 1536),
+            )
+        retriever.retriever.index_documents(documents, metadata, vector_cache=cache)
+
+    def _load_knowledge_base(self):
+        try:
+            self._index_knowledge(self._knowledge_retriever, self._config)
+        except Exception as exc:
+            log_safe_exception("load_knowledge_base", exc, level="warning")
 
     def _load_few_shot_history(self):
         """从已验证或执行成功的历史记录构建 Few-Shot 索引。"""
@@ -1016,7 +999,7 @@ class ApplicationContext:
             return
         try:
             records = self._db_client.get_successful_history_for_few_shot(
-                limit=100,
+                limit=min(100, self._config.get('history_max_records', 1000)),
                 dialect=self._config.get('sql_dialect', 'sqlite'),
             )
             self._knowledge_retriever.build_few_shot_index(records)
@@ -1033,6 +1016,9 @@ class ApplicationContext:
         self._neo4j_client = None
         self._db_client = None
         self._conversation_store = None
+        self._metadata_service = None
+        self._context_manager = None
+        self._agent_service = None
         self._embedding_factory = None
         self._knowledge_retriever = None
         self._sql_generator = None
@@ -1071,6 +1057,7 @@ def create_app_context_from_env() -> ApplicationContext:
     return ApplicationContext(config={
         # SQLite
         'sqlite_path': config.SQLITE_PATH,
+        'history_auto_save': config.HISTORY_AUTO_SAVE,
         'history_max_records': config.HISTORY_MAX_RECORDS,
         'governed_history_binding_ttl_seconds': (
             config.GOVERNED_HISTORY_BINDING_TTL_SECONDS

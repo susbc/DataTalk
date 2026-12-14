@@ -6,14 +6,14 @@ import os
 import json
 import sqlite3
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
 # 添加项目路径
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from loguru import logger
-from config import NEO4J_ENABLED, NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD, LLM_PROVIDER, LLM_MODEL, LLM_API_KEY, LLM_BASE_URL
+from config import NEO4J_DATABASE, NEO4J_ENABLED, NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD
 from core.knowledge.neo4j_client import Neo4jClient
 from core.graph_builder import run_pipeline, GraphBuilderPipeline
 from core.graph_builder.extractors.live_db_extractor import LiveDBExtractor
@@ -47,17 +47,9 @@ def _seed_sqlite_file(db_path: Path, extra_ddl: str = ""):
     finally:
         conn.close()
 
-# 配置日志
-logger.remove()
-logger.add(sys.stdout, level="INFO", format="{message}")
 
-
-def test_offline_extractor():
-    """测试离线 DDL 抽取器"""
-    print("\n" + "=" * 60)
-    print("测试 1: 离线 DDL 抽取器")
-    print("=" * 60)
-
+def test_offline_extractor(tmp_path):
+    """离线 DDL 抽取器只读测试自己的文件。"""
     ddl_content = """
     CREATE TABLE bank_customer (
         customer_id BIGINT PRIMARY KEY COMMENT '客户 ID',
@@ -81,45 +73,12 @@ def test_offline_extractor():
     ) COMMENT='交易流水表';
     """
 
-    ddl_path = Path("/tmp/test_schema.sql")
+    ddl_path = tmp_path / "schema.sql"
     ddl_path.write_text(ddl_content, encoding="utf-8")
-
-    try:
-        pipeline = GraphBuilderPipeline(
-            llm_provider=LLM_PROVIDER,
-            llm_model=LLM_MODEL,
-            llm_config={"api_key": LLM_API_KEY, "base_url": LLM_BASE_URL} if LLM_API_KEY else {}
-        )
-
-        result = pipeline.extract_from_files(
-            ddl_path=str(ddl_path),
-            database_name="bank_db"
-        )
-
-        print("\n抽取完成！")
-        print(f"   数据库：{len(result.databases)}")
-        print(f"   表：{len(result.tables)}")
-        print(f"   字段：{sum(len(t.columns) for t in result.tables)}")
-        print(f"   关系：{len(result.relationships)}")
-
-        print("\n表列表:")
-        for table in result.tables:
-            print(f"   - {table.name}: {len(table.columns)} 个字段")
-            if table.description:
-                print(f"     注释：{table.description}")
-
-        if result.relationships:
-            print("\n推断的关系:")
-            for rel in result.relationships:
-                print(f"   - {rel.from_table}.{rel.from_column} -> {rel.to_table}.{rel.to_column}")
-
-        assert len(result.databases) == 1
-        assert len(result.tables) == 3
-        assert sum(len(t.columns) for t in result.tables) == 12
-
-    finally:
-        if ddl_path.exists():
-            ddl_path.unlink()
+    result = GraphBuilderPipeline().extract_from_files(ddl_path=str(ddl_path), database_name="bank_db")
+    assert len(result.databases) == 1
+    assert len(result.tables) == 3
+    assert sum(len(t.columns) for t in result.tables) == 12
 
 
 def test_offline_json_extractor_preserves_multi_database_metadata(tmp_path):
@@ -181,6 +140,38 @@ def test_offline_json_extractor_preserves_multi_database_metadata(tmp_path):
     assert result.concepts[0].mapped_tables == ["orders"]
 
 
+def test_json_extractor_reserves_explicit_ids_including_zero(tmp_path):
+    path = tmp_path / "metadata.json"
+    path.write_text(json.dumps({
+        "databases": [{"name": "generated"}, {"database_id": 0, "id": 7, "name": "zero"}, {"id": 1, "name": "one"}],
+        "tables": [{"name": "orders", "database": "zero"}, {"name": "users", "database_id": 1}],
+        "relationships": [{
+            "from_database": "zero", "from_database_id": 0, "from_table": "orders", "from_column": "id",
+            "to_table": "users", "to_column": "id",
+        }],
+    }), encoding="utf-8")
+    result = OfflineJSONExtractor(json_path=str(path)).extract()
+    assert [d.database_id for d in result.databases] == [2, 0, 1]
+    assert result.tables[0].database_id == result.relationships[0].from_database_id == 0
+    assert result.relationships[0].to_database_id == 1
+
+
+def test_json_auto_id_requires_a_successful_lookup_when_connected(tmp_path):
+    from unittest.mock import Mock
+    path = tmp_path / "metadata.json"
+    graph = Mock()
+    graph.execute_query.return_value = []
+    extractor = OfflineJSONExtractor(json_path=str(path), neo4j_client=graph)
+    path.write_text('{"databases":[{"name":"new"}]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="核对现有数据库"):
+        extractor.extract()
+    graph.execute_query.return_value = [{"max_id": 8}]
+    assert extractor.extract().databases[0].database_id == 9
+    path.write_text('{"databases":[{"name":"a","id":0},{"name":"b","id":0}]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="重复"):
+        extractor.extract()
+
+
 def test_offline_extractor_column_types_and_nullable(tmp_path):
     """括号类型不得损坏；显式 NULL/DEFAULT NULL 可空，NOT NULL 与主键不可空。"""
     ddl_path = tmp_path / "types.sql"
@@ -229,7 +220,7 @@ def test_offline_extractor_multi_database_ddl(tmp_path):
     assert all(t.database_id for t in result.tables)
 
 
-def test_full_pipeline_with_neo4j():
+def test_full_pipeline_with_neo4j(tmp_path):
     """测试完整流水线 + Neo4j 装载"""
     if os.getenv("TEXT2SQL_RUN_DB_TESTS") != "1" or not NEO4J_ENABLED:
         pytest.skip("设置 TEXT2SQL_RUN_DB_TESTS=1 且 NEO4J_ENABLED=true 后运行真实 Neo4j 装载测试")
@@ -254,43 +245,33 @@ def test_full_pipeline_with_neo4j():
     ) COMMENT='存款账户表';
     """
 
-    ddl_path = Path("/tmp/test_neo4j.sql")
+    ddl_path = tmp_path / "pipeline.sql"
     ddl_path.write_text(ddl_content, encoding="utf-8")
-
+    name = "datatalk_pipeline_" + uuid4().hex
+    client = Neo4jClient(NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD, NEO4J_DATABASE)
+    assert client.connect()
     try:
-        # 已废弃的全局单例 get_neo4j_client 已移除；测试自行管理客户端生命周期
-        neo4j_client = Neo4jClient(NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD)
-        neo4j_client.connect()
-
         stats = run_pipeline(
             source_type="offline",
-            source_config={
-                "ddl_path": str(ddl_path),
-                "database_name": "bank_db"
-            },
-            neo4j_client=neo4j_client,
-            llm_provider=LLM_PROVIDER,
-            llm_model=LLM_MODEL,
-            enable_enrichment=False
+            source_config={"ddl_path": str(ddl_path), "database_name": name},
+            neo4j_client=client, enable_enrichment=False,
         )
-
-        print("\n流水线完成！")
-        print(f"   抽取统计：{stats['extract']}")
-        print(f"   装载统计：{stats['load']}")
-
-        print("\nNeo4j 图谱统计:")
-        result = neo4j_client.execute_query("MATCH (n) RETURN labels(n)[0] as label, count(n) as count")
-        for row in result:
-            print(f"   - {row['label']}: {row['count']}")
-
-        assert stats["extract"]["tables"] == 2
-        assert stats["load"]["tables"] >= 2
-
-    except Exception as e:
-        print(f"Neo4j 测试失败：{e}")
+        assert stats["extract"]["tables"] == stats["load"]["tables"] == 2
+        rows = client.execute_query("""
+            MATCH (d:Database {name:$name})-[:HAS_TABLE]->(t:Table)-[:HAS_COLUMN]->(c:Column)
+            RETURN count(DISTINCT t) AS tables, count(DISTINCT c) AS columns
+        """, {"name": name}, raise_on_error=True)
+        assert rows == [{"tables": 2, "columns": 8}]
     finally:
-        if ddl_path.exists():
-            ddl_path.unlink()
+        try:
+            client.execute_query("""
+                MATCH (d:Database {name:$name})
+                OPTIONAL MATCH (d)-[:HAS_TABLE]->(t:Table)
+                OPTIONAL MATCH (t)-[:HAS_COLUMN]->(c:Column)
+                DETACH DELETE c, t, d
+            """, {"name": name}, raise_on_error=True)
+        finally:
+            client.close()
 
 
 def test_live_extract_sqlite(tmp_path):
@@ -464,7 +445,7 @@ def test_neo4j_database_metadata_reflects_sqlite():
     if os.getenv("TEXT2SQL_RUN_DB_TESTS") != "1" or not NEO4J_ENABLED:
         pytest.skip("设置 TEXT2SQL_RUN_DB_TESTS=1 且 NEO4J_ENABLED=true 后运行真实 Neo4j 核实")
 
-    client = Neo4jClient(NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD)
+    client = Neo4jClient(NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD, NEO4J_DATABASE)
     assert client.connect()
     try:
         rows = client.execute_query(
@@ -477,28 +458,5 @@ def test_neo4j_database_metadata_reflects_sqlite():
         client.close()
 
 
-def main():
-    """运行所有测试"""
-    print("\n" + "=" * 60)
-    print("知识图谱构建模块 - 测试套件")
-    print("=" * 60)
-
-    # 测试 1: 离线抽取
-    test_offline_extractor()
-
-    # 测试 2: 完整流水线（如果 Neo4j 可用）
-    try:
-        if NEO4J_URI and NEO4J_USER:
-            test_full_pipeline_with_neo4j()
-        else:
-            print("\nNeo4j 配置缺失，跳过测试 2")
-    except Exception as e:
-        print(f"\nNeo4j 测试失败：{e}")
-
-    print("\n" + "=" * 60)
-    print("测试完成！")
-    print("=" * 60)
-
-
 if __name__ == "__main__":
-    main()
+    raise SystemExit(pytest.main([__file__]))

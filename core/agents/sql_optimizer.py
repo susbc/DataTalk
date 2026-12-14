@@ -62,33 +62,36 @@ class SQLChange:
 
 @dataclass
 class SemanticSignature:
-    """SQL 语义特征签名，用于业务语义一致性检查。
-
-    仅提取影响查询结果集的关键语义要素，不依赖 AST 结构完全相等。
-    """
+    """用于解释差异的摘要。仅凭摘要一致不能将候选送入执行卡片。"""
 
     tables: Set[str] = field(default_factory=set)
     columns: Set[str] = field(default_factory=set)
+    projections: List[str] = field(default_factory=list)
     joins: Set[str] = field(default_factory=set)  # 规范化 JOIN 条件
     filters: Set[str] = field(default_factory=set)  # WHERE 条件
     group_by: Set[str] = field(default_factory=set)
     aggregations: Set[str] = field(default_factory=set)
     having: Set[str] = field(default_factory=set)
-    order_by: Set[str] = field(default_factory=set)
+    order_by: List[str] = field(default_factory=list)
     limit: Optional[str] = None
+    offset: Optional[str] = None
     distinct: bool = False
+    # 仅用于当前比较，不写入报告或会话。
+    structure: List[dict] = field(default_factory=list, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "tables": sorted(self.tables),
             "columns": sorted(self.columns),
+            "projections": self.projections,
             "joins": sorted(self.joins),
             "filters": sorted(self.filters),
             "group_by": sorted(self.group_by),
             "aggregations": sorted(self.aggregations),
             "having": sorted(self.having),
-            "order_by": sorted(self.order_by),
+            "order_by": self.order_by,
             "limit": self.limit,
+            "offset": self.offset,
             "distinct": self.distinct,
         }
 
@@ -97,7 +100,7 @@ class SemanticSignature:
         differences = {}
         for key in [
             "tables", "columns", "joins", "filters", "group_by",
-            "aggregations", "having", "order_by",
+            "aggregations", "having",
         ]:
             before = getattr(self, key)
             after = getattr(other, key)
@@ -106,10 +109,10 @@ class SemanticSignature:
                     "removed": sorted(before - after),
                     "added": sorted(after - before),
                 }
-        if self.limit != other.limit:
-            differences["limit"] = {"before": self.limit, "after": other.limit}
-        if self.distinct != other.distinct:
-            differences["distinct"] = {"before": self.distinct, "after": other.distinct}
+        for key in ("projections", "order_by", "limit", "offset", "distinct"):
+            before, after = getattr(self, key), getattr(other, key)
+            if before != after:
+                differences[key] = {"before": before, "after": after}
         return differences
 
 
@@ -140,7 +143,7 @@ class SQLOptimizationAgent(BaseAgent):
             static_issues = self._analyze_sql(sql, dialect)
 
             # 2. 获取 Schema 上下文
-            schema_info, live_schema_used = self._get_schema_context(agent_input, params)
+            schema_info, verified_live_tables = self._get_schema_context(agent_input, params)
 
             # 3. LLM 优化
             llm_result = self._llm_optimize(
@@ -174,7 +177,7 @@ class SQLOptimizationAgent(BaseAgent):
                 llm_result=llm_result,
                 semantic_check=semantic_check,
                 validation=validation,
-                live_schema_used=live_schema_used,
+                verified_live_tables=verified_live_tables,
             )
 
         except MetadataServiceError as exc:
@@ -386,8 +389,10 @@ class SQLOptimizationAgent(BaseAgent):
 
     # ==================== Schema 上下文 ====================
 
-    def _get_schema_context(self, agent_input: AgentInput, params: Dict[str, Any]) -> tuple[str, bool]:
-        """获取 Schema 上下文，用于 LLM 优化分析。"""
+    def _get_schema_context(
+        self, agent_input: AgentInput, params: Dict[str, Any],
+    ) -> tuple[str, Optional[List[str]]]:
+        """返回提示词所需的结构及已逐表核实的活体库引用，非活体库返回 None。"""
         metadata_service = getattr(self.context, "metadata_service", None)
         sql = self._resolve_sql(agent_input, params) or ""
         database_id = self._resolve_database_id(agent_input, params)
@@ -395,11 +400,11 @@ class SQLOptimizationAgent(BaseAgent):
         if live_target:
             return self._get_live_schema_context(metadata_service, database_id, sql, live_target[0])
         if metadata_service is None:
-            return "Schema 信息不可用", False
+            return "Schema 信息不可用", None
 
         tables = self._extract_table_names_from_sql(sql)
         if not tables:
-            return "未识别到具体表名", False
+            return "未识别到具体表名", None
 
         lines = []
         for table in tables[:5]:
@@ -420,7 +425,7 @@ class SQLOptimizationAgent(BaseAgent):
 
         # 表关系
         try:
-            relations_result = metadata_service.get_table_relations(tables[0])
+            relations_result = metadata_service.get_table_relations(tables[0], database_id=database_id)
             if relations_result.data:
                 lines.append("\n表关系：")
                 for rel in relations_result.data[:10]:
@@ -431,26 +436,23 @@ class SQLOptimizationAgent(BaseAgent):
         except Exception:
             pass
 
-        return "\n".join(lines) if lines else "Schema 信息不可用", False
+        return "\n".join(lines) if lines else "Schema 信息不可用", None
 
-    def _get_live_schema_context(self, metadata_service, database_id: str, sql: str, dialect: str) -> tuple[str, bool]:
+    def _get_live_schema_context(
+        self, metadata_service, database_id: str, sql: str, dialect: str,
+    ) -> tuple[str, List[str]]:
         import sqlglot
-        from sqlglot import exp
+        from core.sql.validator import query_table_parts
 
         if metadata_service is None:
             raise MetadataServiceError("无法读取所选活体数据库的实时结构，请检查连接后重试。")
         try:
-            statement = sqlglot.parse_one(sql, read=self._parse_dialect(dialect))
+            references = query_table_parts(sql, self._parse_dialect(dialect))
         except sqlglot.errors.ParseError:
             raise MetadataServiceError("SQL 无法按所选数据库方言解析，请核对后重试。") from None
-        cte_names = {cte.alias_or_name.casefold() for cte in statement.find_all(exp.CTE)}
-        tables = list(dict.fromkeys(
-            ".".join(part.name for part in table.parts)
-            for table in statement.find_all(exp.Table)
-            if table.name and (table.db or table.catalog or table.name.casefold() not in cte_names)
-        ))
+        tables = list(dict.fromkeys(".".join(parts) for parts in references))
         if not tables:
-            return "此语句不引用需要读取结构的数据库表。", False
+            return "此语句不引用需要读取结构的数据库表。", []
         if len(tables) > 10:
             raise MetadataServiceError("单次优化最多核对 10 张活体数据库表，请先缩减查询范围。")
 
@@ -466,14 +468,11 @@ class SQLOptimizationAgent(BaseAgent):
             for col in result.data.columns[:30]:
                 pk = "PRIMARY KEY" if col.is_primary_key else ""
                 lines.append(f"  - {col.name}: {col.data_type} {pk} {col.comment or ''}")
-        return "\n".join(lines), True
+        return "\n".join(lines), tables
 
     @staticmethod
     def _resolve_database_id(agent_input: AgentInput, params: Dict[str, Any]):
-        return (
-            params.get("database_connection") or params.get("database_id")
-            or (agent_input.context.get("current_task") or {}).get("database_connection_id")
-        )
+        return agent_input.selected_database(params)
 
     @staticmethod
     def _extract_table_names_from_sql(sql: str) -> List[str]:
@@ -596,18 +595,8 @@ class SQLOptimizationAgent(BaseAgent):
     def _check_semantic_equivalence(
         self, original_sql: str, optimized_sql: str, dialect: str
     ) -> Dict[str, Any]:
-        """检查优化前后 SQL 的业务语义一致性。
-
-        不仅对比 AST 结构，还提取语义特征签名进行对比：
-        - 查询的表、字段
-        - JOIN 条件
-        - WHERE 过滤条件
-        - GROUP BY / 聚合 / HAVING
-        - ORDER BY / LIMIT / DISTINCT
-
-        如果语义特征发生变化，明确标注差异并给出风险警告。
-        """
-        if original_sql.strip() == optimized_sql.strip():
+        """只放行单条查询的完整语法树一致的改写，摘要用于说明风险。"""
+        if original_sql == optimized_sql:
             return {
                 "equivalent": True,
                 "risk_level": "none",
@@ -619,40 +608,29 @@ class SQLOptimizationAgent(BaseAgent):
             original_sig = self._extract_semantic_signature(original_sql, dialect)
             optimized_sig = self._extract_semantic_signature(optimized_sql, dialect)
             differences = original_sig.diff(optimized_sig)
+            # 摘要不区分每个子查询的作用域，也无法穷举集合运算、窗口等语法。
+            # 额外比较整棵语法树，无法确认一致时只展示报告。
+            if not differences and original_sig.structure != optimized_sig.structure:
+                differences["structure"] = "查询结构发生变化，无法确认结果一致"
 
-            if not differences:
-                return {
-                    "equivalent": True,
-                    "risk_level": "low",
-                    "differences": {},
-                    "note": "语义特征一致，仅结构或写法优化",
-                    "original_signature": original_sig.to_dict(),
-                    "optimized_signature": optimized_sig.to_dict(),
-                }
-
-            # 评估风险等级
-            high_risk_keys = {"tables", "filters", "joins", "aggregations", "group_by", "having", "limit", "distinct"}
-            medium_risk_keys = {"columns", "order_by"}
             risk_level = "low"
-            if any(key in differences for key in high_risk_keys):
-                risk_level = "high"
-            elif any(key in differences for key in medium_risk_keys):
-                risk_level = "medium"
-
+            if differences:
+                risk_level = "medium" if differences.keys() <= {"columns", "order_by"} else "high"
             return {
-                "equivalent": False,
+                "equivalent": not differences,
                 "risk_level": risk_level,
                 "differences": differences,
                 "note": (
                     "检测到语义特征差异，优化后的 SQL 可能改变查询结果。"
                     "请人工确认这些修改是否符合业务预期。"
+                    if differences else "查询语法树一致，仍需结合业务数据验证结果。"
                 ),
                 "original_signature": original_sig.to_dict(),
                 "optimized_signature": optimized_sig.to_dict(),
             }
 
         except Exception as exc:
-            logger.warning(f"语义一致性检查失败：{exc}")
+            log_safe_exception("sql_semantic_comparison", exc, level="warning")
             return {
                 "equivalent": False,
                 "risk_level": "unknown",
@@ -661,92 +639,53 @@ class SQLOptimizationAgent(BaseAgent):
             }
 
     def _extract_semantic_signature(self, sql: str, dialect: str) -> SemanticSignature:
-        """提取 SQL 语义特征签名。"""
+        """按目标方言解析，保留标识符、字面量的大小写及内部空格。"""
         import sqlglot
-        from sqlglot import expressions as exp
+        from sqlglot import exp
 
-        parsed = sqlglot.parse_one(sql, read=self._parse_dialect(dialect))
-        sig = SemanticSignature()
+        read = self._parse_dialect(dialect)
+        statements = sqlglot.parse(sql, read=read)
+        if len(statements) != 1 or not isinstance(statements[0], exp.Query):
+            raise ValueError("仅支持比较单条查询")
+        parsed = statements[0]
+        # SQLGlot 的表达式相等比较会忽略注释及部分字符串大小写。
+        # dump 保留节点类型、参数、顺序与注释，仅剔除源文本位置。
+        structure = parsed.dump()
+        for node in structure:
+            metadata = node.get("m")
+            if not metadata:
+                continue
+            # 解析器会把 IFNULL、NVL 等合并为同一节点，目标库未必都支持。
+            # 额外保留原始拼写，节点参数仍逐字比较，不改变常量和标识符。
+            if "start" in metadata and "end" in metadata:
+                node["spelling"] = sql[metadata["start"]:metadata["end"] + 1].casefold()
+            node["m"] = {
+                key: value for key, value in metadata.items()
+                if key not in {"line", "col", "start", "end"}
+            }
 
-        # 表
-        for table in parsed.find_all(exp.Table):
-            if table.name:
-                sig.tables.add(table.name.lower())
+        def page_value(key: str) -> Optional[str]:
+            clause = parsed.args.get(key)
+            if clause is None:
+                return None
+            # LIMIT/OFFSET 数值在 expression 中，FETCH 等方言语法保留整段。
+            return (clause.expression or clause).sql(dialect=read)
 
-        # 字段
-        for column in parsed.find_all(exp.Column):
-            if column.name:
-                sig.columns.add(column.name.lower())
-
-        # JOIN 条件（规范化）
-        for join in parsed.find_all(exp.Join):
-            join_desc = self._normalize_join(join)
-            if join_desc:
-                sig.joins.add(join_desc)
-
-        # WHERE 条件（规范化文本）
-        for where in parsed.find_all(exp.Where):
-            condition = self._normalize_expression(where.this)
-            if condition:
-                sig.filters.add(condition)
-
-        # GROUP BY
-        for group in parsed.find_all(exp.Group):
-            for expr in group.expressions:
-                normalized = self._normalize_expression(expr)
-                if normalized:
-                    sig.group_by.add(normalized)
-
-        # 聚合函数
-        for agg in parsed.find_all(exp.AggFunc):
-            agg_text = self._normalize_expression(agg)
-            if agg_text:
-                sig.aggregations.add(agg_text)
-
-        # HAVING
-        for having in parsed.find_all(exp.Having):
-            condition = self._normalize_expression(having.this)
-            if condition:
-                sig.having.add(condition)
-
-        # ORDER BY
-        for order in parsed.find_all(exp.Order):
-            for expr in order.expressions:
-                normalized = self._normalize_expression(expr)
-                if normalized:
-                    sig.order_by.add(normalized)
-
-        # LIMIT
-        for limit in parsed.find_all(exp.Limit):
-            sig.limit = self._normalize_expression(limit.this)
-
-        # DISTINCT
-        for select in parsed.find_all(exp.Select):
-            if select.args.get("distinct"):
-                sig.distinct = True
-
-        return sig
-
-    @staticmethod
-    def _normalize_join(join) -> str:
-        try:
-            table = join.this.sql() if hasattr(join.this, "sql") else str(join.this)
-            condition = ""
-            if join.args.get("on"):
-                condition = join.args["on"].sql()
-            join_type = join.args.get("kind") or join.args.get("side") or ""
-            return f"{join_type}:{table}:{condition}".lower().replace(" ", "")
-        except Exception:
-            return ""
-
-    @staticmethod
-    def _normalize_expression(expr) -> str:
-        try:
-            if hasattr(expr, "sql"):
-                return expr.sql().lower().replace(" ", "")
-            return str(expr).lower().replace(" ", "")
-        except Exception:
-            return ""
+        return SemanticSignature(
+            structure=structure,
+            tables={".".join(p.name for p in t.parts) for t in parsed.find_all(exp.Table)},
+            columns={c.name for c in parsed.find_all(exp.Column) if c.name},
+            projections=[e.sql(dialect=read) for e in parsed.selects],
+            joins={j.sql(dialect=read) for j in parsed.find_all(exp.Join)},
+            filters={w.this.sql(dialect=read) for w in parsed.find_all(exp.Where)},
+            group_by={e.sql(dialect=read) for g in parsed.find_all(exp.Group) for e in g.expressions},
+            aggregations={a.sql(dialect=read) for a in parsed.find_all(exp.AggFunc)},
+            having={h.this.sql(dialect=read) for h in parsed.find_all(exp.Having)},
+            order_by=[e.sql(dialect=read) for o in parsed.find_all(exp.Order) for e in o.expressions],
+            limit=page_value("limit"),
+            offset=page_value("offset"),
+            distinct=any(s.args.get("distinct") for s in parsed.find_all(exp.Select)),
+        )
 
     # ==================== 静态校验 ====================
 
@@ -797,7 +736,7 @@ class SQLOptimizationAgent(BaseAgent):
         llm_result: Dict[str, Any],
         semantic_check: Dict[str, Any],
         validation: Dict[str, Any],
-        live_schema_used: bool = False,
+        verified_live_tables: Optional[List[str]] = None,
     ) -> AgentResponse:
         # 合并问题清单（静态 + LLM，去重）
         all_issues = self._merge_issues(static_issues, llm_issues)
@@ -806,7 +745,7 @@ class SQLOptimizationAgent(BaseAgent):
         content_parts = ["## SQL 优化分析报告\n"]
         content_parts.append(f"**数据库方言**：{dialect}\n")
         database_id = self._resolve_database_id(agent_input, agent_input.parameters or {})
-        if live_schema_used:
+        if verified_live_tables:
             content_parts.append("**结构来源**：所选活体数据库。\n")
 
         if all_issues:
@@ -895,6 +834,12 @@ class SQLOptimizationAgent(BaseAgent):
             }
             if database_id is not None:
                 sql_data["database_id"] = database_id
+            if verified_live_tables is not None:
+                # 独立优化没有上游生成卡片。只复用 MetadataService 已核实的
+                # 原查询引用，不使用模型输出扩充范围，也不回退到本地 SQLite。
+                names = [table.rpartition(".") for table in verified_live_tables]
+                sql_data["allowed_tables"] = sorted({name for _, _, name in names})
+                sql_data["allowed_schemas"] = sorted({schema for schema, _, _ in names if schema})
             # 多任务场景继承上游生成 SQL 的授权上下文；执行层仍会重新授权。
             for artifact in reversed(agent_input.upstream_artifacts or []):
                 if artifact.get("type") != Artifact.SQL:
@@ -929,7 +874,7 @@ class SQLOptimizationAgent(BaseAgent):
                 "task": {
                     "intent": agent_input.intent,
                     "agent": self.name,
-                    "sql": optimized_sql,
+                    **({"sql": optimized_sql} if can_return_executable_sql else {}),
                     "dialect": dialect,
                     **({"database_connection_id": database_id} if database_id is not None else {}),
                 }
@@ -986,8 +931,11 @@ class SQLOptimizationAgent(BaseAgent):
                 return str(data["converted_sql"]).strip()
         return explicit_sql
 
-    @staticmethod
-    def _resolve_dialect(agent_input: AgentInput, params: Dict[str, Any]) -> str:
+    @classmethod
+    def _resolve_dialect(cls, agent_input: AgentInput, params: Dict[str, Any]) -> str:
+        live = parse_live_target(cls._resolve_database_id(agent_input, params))
+        if live:
+            return live[0]
         return (
             params.get("source_dialect")
             or params.get("dialect")

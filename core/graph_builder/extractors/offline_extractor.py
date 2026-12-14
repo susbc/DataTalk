@@ -6,8 +6,9 @@ import re
 from pathlib import Path
 from typing import Optional
 from loguru import logger
+from sqlparse import lexer, tokens
 
-from .base import BaseExtractor
+from .base import BaseExtractor, max_database_id
 from ..models import SchemaExtractResult, DatabaseIR, TableIR, ColumnIR
 
 
@@ -35,8 +36,7 @@ class OfflineExtractor(BaseExtractor):
         self.database_name = database_name
         self.db_type = db_type
         self.neo4j_client = neo4j_client
-        self._db_id_counter = 0
-        self._init_db_counter()
+        self._db_id_counter = max_database_id(neo4j_client)
         # 当前 USE 上下文数据库（按 DDL 语句出现顺序切换）
         self._current_db_name: Optional[str] = None
 
@@ -53,25 +53,7 @@ class OfflineExtractor(BaseExtractor):
                 db_language="SQL"
             )
             result.databases.append(db)
-            logger.info(f"自动创建数据库条目：{name} (ID={db_id})")
         return db
-
-    def _init_db_counter(self):
-        """从 Neo4j 获取当前最大的 database_id 并初始化计数器"""
-        if self.neo4j_client and self.neo4j_client.driver:
-            try:
-                result = self.neo4j_client.execute_query(
-                    "MATCH (d:Database) RETURN COALESCE(MAX(d.database_id), 0) as max_id"
-                )
-                if result and len(result) > 0:
-                    max_id = result[0].get("max_id", 0)
-                    self._db_id_counter = max_id
-                    logger.info(f"从 Neo4j 加载数据库 ID 计数器：{self._db_id_counter}")
-            except Exception as e:
-                logger.warning(f"无法从 Neo4j 加载数据库 ID 计数器，使用默认值：{e}")
-                self._db_id_counter = 0
-        else:
-            self._db_id_counter = 0
 
     def _get_next_db_id(self) -> int:
         """获取下一个数据库 ID（自增）"""
@@ -83,9 +65,12 @@ class OfflineExtractor(BaseExtractor):
         result.metadata["source_type"] = "offline"
         result.metadata["db_type"] = self.db_type
 
-        # 首先尝试从 DDL 文件中解析 CREATE DATABASE 语句
-        if self.ddl_path:
-            self._parse_create_database(self.ddl_path, result)
+        # 两次解析共用同一份语句，避免文件变动或上一次 USE 改变表归属。
+        self._current_db_name = None
+        statements = []
+        if self.ddl_path and Path(self.ddl_path).is_file():
+            statements = self._split_sql_statements(Path(self.ddl_path).read_text(encoding="utf-8-sig"))
+            self._parse_create_database(statements, result)
 
         # 如果没有解析到数据库，则使用默认配置
         if not result.databases:
@@ -101,8 +86,7 @@ class OfflineExtractor(BaseExtractor):
             result.metadata["default_database"] = True
 
         # 解析 DDL 文件中的 CREATE TABLE 语句
-        if self.ddl_path:
-            self._parse_ddl(self.ddl_path, result)
+        self._parse_ddl(statements, result)
 
         # 为所有表设置数据库 ID
         for table in result.tables:
@@ -116,30 +100,15 @@ class OfflineExtractor(BaseExtractor):
         logger.info(f"抽取完成 - 数据库：{len(result.databases)}, 表：{len(result.tables)}, 关系：{len(result.relationships)}")
         return result
 
-    def _parse_create_database(self, ddl_path: str, result: SchemaExtractResult):
-        """解析 CREATE DATABASE 语句"""
-        path = Path(ddl_path)
-        if not path.exists():
-            logger.error(f"DDL 文件不存在：{ddl_path}")
-            return
-
-        content = path.read_text(encoding="utf-8")
-
+    def _parse_create_database(self, statements: list[str], result: SchemaExtractResult):
         # 匹配 CREATE DATABASE 语句
         db_pattern = r'CREATE\s+(?:DATABASE|SCHEMA)\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"]?(\w+)[`"]?\s*(?:DEFAULT\s+)?(?:CHARACTER\s+SET\s+\w+)?(?:COLLATE\s+\w+)?\s*(?:COMMENT\s+[\'"](.+?)[\'"])?\s*;'
 
-        matches = re.findall(db_pattern, content, re.IGNORECASE)
-
-        for match in matches:
-            db_name = match[0]
-            db_comment = match[1] if len(match) > 1 and match[1] else None
-
-            # 提取完整的 CREATE DATABASE 语句
-            full_stmt_match = re.search(
-                r'CREATE\s+(?:DATABASE|SCHEMA)\s+(?:IF\s+NOT\s+EXISTS\s+)?[`"]?' + db_name + r'[`"]?.*?;',
-                content, re.IGNORECASE | re.DOTALL
-            )
-            create_stmt = full_stmt_match.group(0) if full_stmt_match else None
+        for create_stmt in statements:
+            match = re.fullmatch(db_pattern, create_stmt, re.IGNORECASE | re.DOTALL)
+            if not match:
+                continue
+            db_name, db_comment = match.groups()
 
             # 提取数据库类型（从 CHARACTER SET 或其他线索）
             detected_type = self.db_type
@@ -160,62 +129,35 @@ class OfflineExtractor(BaseExtractor):
                 create_statement=create_stmt
             )
             result.databases.append(db)
-            logger.info(f"解析数据库：{db_name} (ID={db_id})")
 
-    def _parse_ddl(self, ddl_path: str, result: SchemaExtractResult):
-        """解析 DDL 文件中的 CREATE TABLE 语句"""
-        path = Path(ddl_path)
-        if not path.exists():
-            logger.error(f"DDL 文件不存在：{ddl_path}")
-            return
-
-        content = path.read_text(encoding="utf-8")
-
-        # 使用更 robust 的方式分割 SQL 语句
-        statements = self._split_sql_statements(content)
-
+    def _parse_ddl(self, statements: list[str], result: SchemaExtractResult):
         for stmt in statements:
-            upper_stmt = stmt.strip().upper()
-            # 处理 USE 语句，切换当前数据库上下文
-            if upper_stmt.startswith('USE '):
-                use_match = re.match(r'USE\s+[`"]?(\w+)[`"]?\s*;?', stmt.strip(), re.IGNORECASE)
-                if use_match:
-                    self._current_db_name = use_match.group(1)
-                    self._ensure_database(result, self._current_db_name)
-                    logger.info(f"USE 数据库：{self._current_db_name}")
-                continue
-            if upper_stmt.startswith('CREATE TABLE'):
+            if re.match(r'USE\s', stmt, re.IGNORECASE):
+                match = re.fullmatch(r'USE\s+[`"]?(\w+)[`"]?\s*;', stmt, re.IGNORECASE)
+                if not match:
+                    raise ValueError("无法确定 USE 指定的数据库，请核对 DDL")
+                self._current_db_name = match.group(1)
+                self._ensure_database(result, self._current_db_name)
+            elif re.match(r'CREATE\s+TABLE\b', stmt, re.IGNORECASE):
                 table = self._parse_create_table(stmt, result)
                 if table:
                     result.tables.append(table)
 
-    def _split_sql_statements(self, content: str) -> list:
-        """分割 SQL 语句（处理分号和注释）"""
-        # 移除单行注释
-        content = re.sub(r'--.*?$', '', content, flags=re.MULTILINE)
-        # 移除多行注释
-        content = re.sub(r'/\*.*?\*/', '', content, flags=re.DOTALL)
-
-        statements = []
-        current_stmt = ""
-        in_string = False
-        string_char = None
-
-        for char in content:
-            if char in ("'", '"') and (not string_char or char == string_char):
-                in_string = not in_string
-                string_char = char if not string_char else None
-            elif char == ';' and not in_string:
-                if current_stmt.strip():
-                    statements.append(current_stmt.strip() + ';')
-                current_stmt = ""
-                continue
-            current_stmt += char
-
-        # 处理最后一个没有分号的语句
-        if current_stmt.strip():
-            statements.append(current_stmt.strip())
-
+    @staticmethod
+    def _split_sql_statements(content: str) -> list[str]:
+        """只切分字符串外的分号，保留注释字面量中的标点。"""
+        statements, parts = [], []
+        for kind, value in lexer.tokenize(content):
+            if kind in tokens.Comment:
+                parts.append(" ")
+            elif kind in tokens.Punctuation and value == ";":
+                if stmt := "".join(parts).strip():
+                    statements.append(stmt + ";")
+                parts.clear()
+            else:
+                parts.append(value)
+        if stmt := "".join(parts).strip():
+            statements.append(stmt + ";")
         return statements
 
     def _parse_create_table(self, stmt: str, result: SchemaExtractResult) -> Optional[TableIR]:
@@ -244,7 +186,7 @@ class OfflineExtractor(BaseExtractor):
             columns_part = match.group(3)
             table_comment = match.group(4) if match.group(4) else None
 
-        # 确定所属数据库：限定名前缀 > USE 上下文 > 唯一数据库 > 第一个数据库
+        # 确定所属数据库：限定名前缀 > USE 上下文 > 唯一数据库
         if db_prefix:
             database = db_prefix
             self._ensure_database(result, database)
@@ -253,11 +195,7 @@ class OfflineExtractor(BaseExtractor):
         elif len(result.databases) == 1:
             database = result.databases[0].name
         elif result.databases:
-            database = result.databases[0].name
-            logger.warning(
-                f"表 {table_name} 未指定数据库（无 USE/限定名），"
-                f"归属到第一个数据库 {database}"
-            )
+            raise ValueError("多个数据库中存在未限定的表，请使用 USE 或库名限定表名")
         else:
             database = self.database_name
 
@@ -295,7 +233,7 @@ class OfflineExtractor(BaseExtractor):
             if column:
                 table.columns.append(column)
 
-        logger.info(f"解析表：{table_name}, 字段数：{len(table.columns)}")
+        logger.debug("已解析表，字段数 {}", len(table.columns))
         return table
 
     def _split_columns(self, columns_part: str) -> list:

@@ -1,6 +1,7 @@
 # 项目排除路径
 /.venv/
 /venv/
+/.tmp/
 
 # Python
 __pycache__/
@@ -38,8 +39,7 @@ build/
 packaging/windows/Output/
 
 # Runtime artifacts
-logs/*.log
-logs/*.log.*
+/logs/
 data/index_cache/
 data/*.db
 data/*.db-wal

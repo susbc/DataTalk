@@ -12,7 +12,7 @@ SELECT *、UDF 黑盒等无法可靠解析的场景只记录 parse_issues 并置
 from __future__ import annotations
 
 import hashlib
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import sqlglot
 from loguru import logger
@@ -48,6 +48,9 @@ _OP_SELECT = "SELECT"
 # 聚合函数名单（§6.5 AGGREGATION）
 _AGGREGATES = {"SUM", "COUNT", "AVG", "MIN", "MAX"}
 
+_TableRef = Tuple[str, str, str]  # catalog, database, table
+_ColumnRef = Tuple[_TableRef, str]
+
 
 class HiveSqlLineageParser:
     """Hive SQL → 标准血缘 JSON（单任务多语句）。
@@ -78,6 +81,8 @@ class HiveSqlLineageParser:
     def parse(self, sql_text: str, *, task_id: str = "0",
               process_name: Optional[str] = None,
               engine: str = "HIVE") -> LineageDocument:
+        # DDL 提示只在本次脚本有效，不能继承另一批的同名表。
+        self._runtime_hints = {}
         proc_id = make_process_id(self.platform, self.project_id, task_id)
         doc = LineageDocument()
         doc.metadata.catalog = self.catalog
@@ -218,7 +223,7 @@ class HiveSqlLineageParser:
         issues_before = len(doc.parse_issues)
 
         # ---- 逐分支解析（UNION ALL 的每个 SELECT 独立作用域） ----
-        source_tables: Dict[Tuple[str, str], exp.Table] = {}
+        source_tables: Dict[_TableRef, None] = {}
         column_edges = 0
         for branch, root_select in enumerate(select_roots):
             scope = build_scope(root_select)
@@ -232,10 +237,9 @@ class HiveSqlLineageParser:
                 continue
             # 输入表（物理表，穿透 CTE/子查询）
             for sc in scope.traverse():
-                for name, source in sc.sources.items():
+                for source in sc.sources.values():
                     if isinstance(source, exp.Table):
-                        key = (source.db or "default", source.name)
-                        source_tables.setdefault(key, source)
+                        source_tables[self._table_ref(source)] = None
             column_edges += self._column_lineage(
                 scope, statement, target_table, dynamic_partition_cols,
                 static_partitions, proc_id, sv_id, stmt_index, doc,
@@ -248,22 +252,24 @@ class HiveSqlLineageParser:
 
         # ---- 表级血缘（上游→下游，全分支源表并集去重） ----
         # 源表节点始终落库（含纯 SELECT，保留 READS 语义可见性）
-        for (db, name), tbl in source_tables.items():
-            self._ensure_table_node(doc, self._table_ref(tbl))
+        for ref in source_tables:
+            self._ensure_table_node(doc, ref)
         if target_table is not None:
             tgt_ref = self._table_ref(target_table)
             self._ensure_table_node(doc, tgt_ref)
             existing = {e.id for e in doc.table_lineage}
-            for (db, name), tbl in source_tables.items():
-                edge_id = (f"table-lineage:{sv_id}:{db}.{name}"
-                           f"->{tgt_ref[1]}.{tgt_ref[2]}")
+            for catalog, db, name in source_tables:
+                # 默认 Catalog 的关系 ID 保持兼容，跨 Catalog 的同名表须分别记录。
+                src = f"{db}.{name}" if catalog == self.catalog else f"{catalog}.{db}.{name}"
+                tgt = ".".join(tgt_ref[1:] if tgt_ref[0] == self.catalog else tgt_ref)
+                edge_id = f"table-lineage:{sv_id}:{src}->{tgt}"
                 if edge_id in existing:
                     continue
                 doc.table_lineage.append(TableLineageEdge(
                     id=edge_id,
-                    source_table_id=make_table_id(self.catalog, self.environment, db, name),
+                    source_table_id=make_table_id(catalog, self.environment, db, name),
                     target_table_id=make_table_id(
-                        self.catalog, self.environment, tgt_ref[1], tgt_ref[2]),
+                        tgt_ref[0], self.environment, tgt_ref[1], tgt_ref[2]),
                     process_id=proc_id, sql_version_id=sv_id,
                     operation=operation,
                 ))
@@ -412,10 +418,8 @@ class HiveSqlLineageParser:
             for col in node.columns:  # 补齐分区标记
                 col.is_partition_key = col.name in partition_keys
 
-        # 沉淀同脚本 schema（三级键，与 _hint_columns 查找顺序一致）
-        for key in (f"{ref[0]}.{self.environment}.{ref[1]}.{ref[2]}",
-                    f"{ref[1]}.{ref[2]}", ref[2]):
-            self._runtime_hints.setdefault(key, {}).update(runtime)
+        # 声明具体库的 DDL 不得为另一个库提供裸表名提示。
+        self._runtime_hints[f"{ref[0]}.{self.environment}.{ref[1]}.{ref[2]}"] = runtime
 
         doc.sql_versions.append(SqlVersionNode(
             id=make_sql_version_id(proc_id, sql_hash),
@@ -496,30 +500,42 @@ class HiveSqlLineageParser:
                     ))
                     return 0
 
-        edges = 0
-        for pos, proj in enumerate(projections):
-            expression_sql = proj.sql(dialect="hive")
-            if isinstance(proj, exp.Star):
-                # SELECT *（§6.4）：单源 + Schema 已知才可展开
-                edges += self._expand_star(
-                    proj, scope, target_table, target_cols, pos, proc_id,
-                    sv_id, stmt_index, doc, branch=branch,
-                )
-                continue
-
-            target_col: Optional[str] = None
-            if target_table is not None:
-                if target_cols is not None and pos < len(target_cols):
-                    target_col = target_cols[pos]
-                else:
-                    target_col = proj.alias_or_name or None
-                if target_col is None:
+        if target_table is None:
+            return 0
+        # 先展开星号，再按最终投影位置匹配，防止后续投影覆盖已对齐的列。
+        expanded = []
+        for proj in projections:
+            if isinstance(proj, exp.Star) or (isinstance(proj, exp.Column) and proj.is_star):
+                fields = self._expand_star(proj, scope)
+                if not fields:
                     doc.parse_issues.append(ParseIssue(
-                        issue_code="TARGET_COLUMN_UNRESOLVED", severity="ERROR",
-                        statement_index=stmt_index, expression=expression_sql,
-                        message="无法确定该投影对应的目标字段",
+                        issue_code="SELECT_STAR_UNRESOLVED", severity="ERROR",
+                        statement_index=stmt_index, expression=proj.sql(dialect="hive"),
+                        message="无法确认星号对应的字段和顺序，不生成本分支的字段血缘",
+                        suggestion="提供源表结构或改写为显式字段列表",
                     ))
-                    continue
+                    return 0
+                expanded.extend(fields)
+            else:
+                expanded.append(proj)
+        if target_cols is not None and len(expanded) != len(target_cols):
+            doc.parse_issues.append(ParseIssue(
+                issue_code="INSERT_COLUMN_COUNT_MISMATCH", severity="ERROR", statement_index=stmt_index,
+                message=f"投影字段数 {len(expanded)} 与目标字段数 {len(target_cols)} 不一致",
+            ))
+            return 0
+
+        edges = 0
+        for pos, proj in enumerate(expanded):
+            expression_sql = proj.sql(dialect="hive")
+            target_col = target_cols[pos] if target_cols is not None else proj.alias_or_name
+            if not target_col:
+                doc.parse_issues.append(ParseIssue(
+                    issue_code="TARGET_COLUMN_UNRESOLVED", severity="ERROR",
+                    statement_index=stmt_index, expression=expression_sql,
+                    message="无法确定该投影对应的目标字段",
+                ))
+                continue
 
             relation = self._classify(proj)
             sources, unresolved = self._resolve_expression_columns(proj, scope)
@@ -534,21 +550,17 @@ class HiveSqlLineageParser:
                     ))
                 continue  # 歧义不连边（§6.4）
 
-            if target_table is None:
-                continue  # 纯 SELECT：本 MVP 不产出字段级边，只留表级 READS 语义
-
             tgt_ref = self._table_ref(target_table)
             target_col_id = column_id(
-                self.catalog, self.environment,
+                tgt_ref[0], self.environment,
                 tgt_ref[1], tgt_ref[2], target_col,
             )
             self._ensure_column_node(doc, tgt_ref, target_col)
             source_ids: List[str] = []
-            for db, tbl, col in sources:
-                self._ensure_table_node(doc, (self.catalog, db, tbl))
-                self._ensure_column_node(doc, (self.catalog, db, tbl), col)
+            for ref, col in sources:
+                self._ensure_column_node(doc, ref, col)
                 source_ids.append(column_id(
-                    self.catalog, self.environment, db, tbl, col,
+                    ref[0], self.environment, ref[1], ref[2], col,
                 ))
 
             doc.column_lineage.append(ColumnLineageEdge(
@@ -563,57 +575,21 @@ class HiveSqlLineageParser:
             edges += 1
         return edges
 
-    def _expand_star(self, proj: exp.Star, scope: Scope,
-                     target_table: Optional[exp.Table],
-                     target_cols: Optional[List[str]], pos: int,
-                     proc_id: str, sv_id: str, stmt_index: int,
-                     doc: LineageDocument, branch: int = 0) -> int:
-        sources = [s for s in scope.sources.values() if isinstance(s, exp.Table)]
+    def _expand_star(self, proj: exp.Expression, scope: Scope) -> List[exp.Column]:
+        """只展开当前 FROM/JOIN 中能唯一定位且字段顺序已知的物理表。"""
+        star = proj.this if isinstance(proj, exp.Column) else proj
+        if any(star.args.values()):
+            return []
+        sources = self._from_source_keys(scope)
+        if isinstance(proj, exp.Column) and proj.table:
+            sources = [key for key in sources if key == proj.table]
         if len(sources) != 1:
-            doc.parse_issues.append(ParseIssue(
-                issue_code="SELECT_STAR_UNRESOLVED", severity="ERROR",
-                statement_index=stmt_index, expression="SELECT *",
-                message="多表场景无法可靠展开 SELECT *，不生成字段级血缘",
-                suggestion="改写为显式字段列表",
-            ))
-            return 0
-        tbl = sources[0]
-        ref = self._table_ref(tbl)
-        hint = self._hint_columns(tbl)
-        if hint is None:
-            doc.parse_issues.append(ParseIssue(
-                issue_code="SELECT_STAR_UNRESOLVED", severity="ERROR",
-                statement_index=stmt_index, expression="SELECT *",
-                message="输入表 Schema 未知，无法展开 SELECT *",
-                suggestion="提供标准 JSON 元数据或改写为显式字段列表",
-            ))
-            return 0
-        edges = 0
-        base = pos
-        for offset, col_name in enumerate(hint):
-            if target_table is None:
-                break
-            tgt_col = (target_cols[base + offset]
-                       if target_cols and base + offset < len(target_cols)
-                       else col_name)
-            tgt_ref = self._table_ref(target_table)
-            self._ensure_column_node(doc, tgt_ref, tgt_col)
-            self._ensure_column_node(doc, ref, col_name)
-            doc.column_lineage.append(ColumnLineageEdge(
-                id=f"column-lineage:{sv_id}:b{branch}:star:{base + offset}:{tgt_col}",
-                lineage_group_id=f"group:{sv_id}:b{branch}:star:{base + offset}",
-                source_column_ids=[column_id(
-                    self.catalog, self.environment,
-                    ref[1], ref[2], col_name)],
-                target_column_id=column_id(
-                    self.catalog, self.environment,
-                    tgt_ref[1], tgt_ref[2], tgt_col),
-                relation_type=RelationType.DIRECT,
-                expression=col_name,
-                process_id=proc_id, sql_version_id=sv_id,
-            ))
-            edges += 1
-        return edges
+            return []
+        source = scope.sources[sources[0]]
+        if not isinstance(source, exp.Table):
+            return []
+        hint = self._hint_columns(source) or {}
+        return [exp.column(name, table=sources[0], quoted=True) for name in hint]
 
     # ==================== 控制依赖 ====================
 
@@ -626,7 +602,7 @@ class HiveSqlLineageParser:
             return
         tgt_ref = self._table_ref(target_table)
         target_table_id = make_table_id(
-            self.catalog, self.environment, tgt_ref[1], tgt_ref[2])
+            tgt_ref[0], self.environment, tgt_ref[1], tgt_ref[2])
         seq = 0  # 分支内序号，保证依赖边 ID 唯一（UNION 多分支/同列多条件）
 
         def emit(condition: exp.Expression, dtype: DependencyType) -> None:
@@ -638,15 +614,14 @@ class HiveSqlLineageParser:
                     continue
                 for col in cond.find_all(exp.Column):
                     resolved, _ = self._resolve_column(col, scope)
-                    for db, tbl, name in resolved:
+                    for ref, name in resolved:
                         seq += 1
-                        self._ensure_table_node(doc, (self.catalog, db, tbl))
-                        self._ensure_column_node(doc, (self.catalog, db, tbl), name)
+                        self._ensure_column_node(doc, ref, name)
                         doc.dependency_lineage.append(DependencyEdge(
                             id=(f"dependency:{sv_id}:b{branch}:{seq}:"
-                                f"{dtype.value}:{db}.{tbl}.{name}"),
+                                f"{dtype.value}:{ref[1]}.{ref[2]}.{name}"),
                             source_column_id=column_id(
-                                self.catalog, self.environment, db, tbl, name),
+                                ref[0], self.environment, ref[1], ref[2], name),
                             target_table_id=target_table_id,
                             dependency_type=dtype,
                             expression=cond.sql(dialect="hive")[:500],
@@ -678,7 +653,7 @@ class HiveSqlLineageParser:
                 doc.dependency_lineage.append(DependencyEdge(
                     id=f"dependency:{sv_id}:STATIC_PARTITION:{part_col}",
                     source_column_id=column_id(
-                        self.catalog, self.environment,
+                        tgt_ref[0], self.environment,
                         tgt_ref[1], tgt_ref[2], part_col),
                     target_table_id=target_table_id,
                     dependency_type=DependencyType.PARTITION_FILTER,
@@ -752,26 +727,24 @@ class HiveSqlLineageParser:
 
     def _resolve_expression_columns(self, proj: exp.Expression,
                                       scope: Scope
-                                      ) -> Tuple[List[Tuple[str, str, str]], List[str]]:
+                                      ) -> Tuple[List[_ColumnRef], List[str]]:
         """解析投影表达式里的物理源字段；歧义时返回错误消息列表且不连边。"""
-        sources: List[Tuple[str, str, str]] = []
+        sources: List[_ColumnRef] = []
         unresolved: List[str] = []
         for col in proj.find_all(exp.Column):
             resolved, errors = self._resolve_column(col, scope)
             sources.extend(resolved)
             unresolved.extend(errors)
         # 去重保序
-        seen: Set[Tuple[str, str, str]] = set()
-        unique = [s for s in sources if not (s in seen or seen.add(s))]
-        return unique, unresolved
+        return list(dict.fromkeys(sources)), unresolved
 
     def _resolve_column(self, col: exp.Column, scope: Scope
-                        ) -> Tuple[List[Tuple[str, str, str]], List[str]]:
+                        ) -> Tuple[List[_ColumnRef], List[str]]:
         qualifier = col.table or ""
         if qualifier:
             source = scope.sources.get(qualifier)
             if isinstance(source, exp.Table):
-                return [(source.db or "default", source.name, col.name)], []
+                return [(self._table_ref(source), col.name)], []
             if isinstance(source, Scope):
                 return self._resolve_through_scope(col.name, source)
             return [], [f"未知表别名 {qualifier!r}"]
@@ -779,30 +752,21 @@ class HiveSqlLineageParser:
         # 未限定字段：当前作用域实际 FROM/JOIN 的源里唯一才可解析。
         # 注意：sqlglot 的 CTE 作用域会把兄弟 CTE 也挂进 sources（供引用），
         # 直接遍历全部 sources 会把兄弟 CTE 的同名列误判为歧义（§6.4）
-        candidates: List[Tuple[str, str, str]] = []
+        candidates: List[_ColumnRef] = []
         for key in self._from_source_keys(scope):
             source = scope.sources[key]
             if isinstance(source, exp.Table):
                 hint = self._hint_columns(source)
-                if hint is not None:
-                    if col.name in hint:
-                        candidates.append(
-                            (source.db or "default", source.name, col.name))
-                else:
-                    candidates.append((source.db or "default", source.name, col.name))
+                if hint is None or col.name in hint:
+                    candidates.append((self._table_ref(source), col.name))
             elif isinstance(source, Scope):
                 found, _ = self._resolve_through_scope(col.name, source, quiet=True)
                 candidates.extend(found)
-        unique: List[Tuple[str, str, str]] = []
-        seen: Set[Tuple[str, str, str]] = set()
-        for c in candidates:
-            if c not in seen:
-                seen.add(c)
-                unique.append(c)
+        unique = list(dict.fromkeys(candidates))
         if len(unique) == 1:
             return unique, []
         if len(unique) > 1:
-            tables = sorted({f"{db}.{t}" for db, t, _ in unique})
+            tables = sorted({".".join(ref) for ref, _ in unique})
             return [], [
                 f"未限定字段 {col.name!r} 在多个输入表存在："
                 f"{', '.join(tables)}，无法确定来源"
@@ -833,7 +797,7 @@ class HiveSqlLineageParser:
         return resolved or list(scope.sources)
 
     def _resolve_through_scope(self, name: str, scope: Scope, quiet: bool = False
-                               ) -> Tuple[List[Tuple[str, str, str]], List[str]]:
+                               ) -> Tuple[List[_ColumnRef], List[str]]:
         """穿透 CTE/子查询：按输出列名/别名找到内部表达式再递归。"""
         select = scope.expression
         if not isinstance(select, exp.Select):
@@ -844,7 +808,7 @@ class HiveSqlLineageParser:
                 continue
             if isinstance(proj, exp.Star):
                 # CTE 内 *：继续向下穿透
-                nested: List[Tuple[str, str, str]] = []
+                nested: List[_ColumnRef] = []
                 for s in scope.sources.values():
                     if isinstance(s, Scope):
                         found, _ = self._resolve_through_scope(name, s, quiet=True)
@@ -852,7 +816,7 @@ class HiveSqlLineageParser:
                     elif isinstance(s, exp.Table):
                         hint = self._hint_columns(s)
                         if hint is None or name in hint:
-                            nested.append((s.db or "default", s.name, name))
+                            nested.append((self._table_ref(s), name))
                 return nested, []
             return self._resolve_expression_columns(proj, scope)
         return [], [] if quiet else [f"作用域中不存在输出列 {name!r}"]
@@ -866,16 +830,17 @@ class HiveSqlLineageParser:
 
     def _hint_columns(self, table: exp.Table) -> Optional[Dict[str, str]]:
         """已知 Schema 提示：显式 hint 与同脚本 DDL 沉淀，三级键查找。"""
-        db, name = table.db or "default", table.name
-        keys = (
-            f"{table.catalog or self.catalog}.{self.environment}.{db}.{name}",
-            f"{db}.{name}", name,
-        )
-        for key in keys:
-            if key in self.schema_hint:
-                return self.schema_hint[key]
-            if key in self._runtime_hints:
-                return self._runtime_hints[key]
+        return self._hint_for_ref(self._table_ref(table))
+
+    def _hint_for_ref(self, ref: Tuple[str, str, str]) -> Optional[Dict[str, str]]:
+        catalog, db, name = ref
+        full = f"{catalog}.{self.environment}.{db}.{name}"
+        if full in self.schema_hint:
+            return self.schema_hint[full]
+        if full in self._runtime_hints:
+            return self._runtime_hints[full]
+        if catalog == self.catalog:
+            return self.schema_hint.get(f"{db}.{name}", self.schema_hint.get(name))
         return None
 
     @staticmethod
@@ -900,20 +865,13 @@ class HiveSqlLineageParser:
             table = doc.table_index()[tid]
         cid = column_id(catalog, self.environment, db, name, column)
         if cid not in {c.id for c in table.columns}:
-            hint = self.schema_hint.get(
-                f"{catalog}.{self.environment}.{db}.{name}"
-            ) or self.schema_hint.get(f"{db}.{name}") or self.schema_hint.get(
-                name
-            ) or self._runtime_hints.get(
-                f"{catalog}.{self.environment}.{db}.{name}"
-            ) or self._runtime_hints.get(f"{db}.{name}") or self._runtime_hints.get(
-                name
-            )
-            table.columns.append(ColumnNode(
-                id=cid, name=column,
-                data_type=hint.get(column) if hint else None,
-                ordinal_position=len(table.columns) + 1,
-            ))
+            hint = self._hint_for_ref(ref)
+            # 访问顺序与物理列序号无关，缺少元数据时保留原目录中的定义。
+            node = ColumnNode(id=cid, name=column)
+            if hint and column in hint:
+                node.data_type = hint[column] or None
+                node.ordinal_position = list(hint).index(column) + 1
+            table.columns.append(node)
 
     # ==================== Hash ====================
 
@@ -928,6 +886,6 @@ class HiveSqlLineageParser:
         try:
             statements = sqlglot.parse(sql_text, read="hive")
         except Exception as exc:
-            logger.warning(f"Hive SQL 解析失败：{exc}")
+            logger.warning("Hive SQL 解析失败 ({})", type(exc).__name__)
             return None
         return [s for s in statements if s is not None]

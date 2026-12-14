@@ -8,9 +8,11 @@ from core.observability.instrumentation import measure_graph_pipeline
 
 from .models import SchemaExtractResult
 from .extractors import LiveDBExtractor, OfflineExtractor, OfflineJSONExtractor
+from .extractors.base import max_database_id
 from .enrichment import generate_concepts, infer_relationships
 from .compiler import compile_join_sqls
 from .loader import Neo4jGraphBuilder, normalize_relationships
+from .loader.weight_initializer import TransactionClient
 
 
 class GraphBuilderPipeline:
@@ -29,6 +31,7 @@ class GraphBuilderPipeline:
 
     def extract_from_db(self, db_uri: str, db_type: str = "sqlite",
                         schema: Optional[str] = None) -> SchemaExtractResult:
+        self.result = None
         extractor = LiveDBExtractor(db_uri=db_uri, db_type=db_type, schema=schema)
         try:
             self.result = extractor.extract()
@@ -39,6 +42,7 @@ class GraphBuilderPipeline:
     def extract_from_files(self, ddl_path: Optional[str] = None,
                            database_name: str = "default",
                            db_type: str = "mysql") -> SchemaExtractResult:
+        self.result = None
         if not ddl_path:
             raise ValueError("必须提供 DDL 文件路径")
         extractor = OfflineExtractor(
@@ -49,15 +53,18 @@ class GraphBuilderPipeline:
         )
         self.result = extractor.extract()
         if not self.result.tables:
+            self.result = None
             raise ValueError("DDL 文件中未解析到任何表")
         return self.result
 
     def extract_from_json(self, json_path: Optional[str] = None) -> SchemaExtractResult:
+        self.result = None
         if not json_path:
             raise ValueError("必须提供 JSON 文件路径")
         extractor = OfflineJSONExtractor(json_path=json_path, neo4j_client=self.neo4j_client)
         self.result = extractor.extract()
         if not self.result.tables:
+            self.result = None
             raise ValueError("JSON 文件中未解析到任何表")
         return self.result
 
@@ -97,58 +104,64 @@ class GraphBuilderPipeline:
         if not getattr(client, 'driver', None):
             raise ConnectionError("Neo4j 客户端未连接，无法装载知识图谱")
 
-        logger.info("开始装载到 Neo4j...")
-        loader = Neo4jGraphBuilder(client)
-        # 全部写操作收集为原子批次统一提交；任一步失败则整批不生效
-        with client.atomic_writes():
-            stats = loader.build(self.result)
-            if self.result.concepts:
-                loader.link_concepts_to_tables(self.result.concepts)
+        result = self._bind_targets(client)
 
-        # 批次提交后用真实图数据校验装载结果
-        stats.update(self._verify_load(client))
+        def load_once(tx):
+            # 对写入返回的真实匹配数逐批核验，缺少任一端点时由驱动整体回滚。
+            scoped = TransactionClient(tx)
+            loader = Neo4jGraphBuilder(scoped, verify_counts=True)
+            loader.reserve_targets(result.databases)
+            stats = loader.build(result)
+            loader.link_concepts_to_tables(result.concepts, result.tables)
+            stats["weight_normalized"] = normalize_relationships(scoped, result.relationships)
+            return {**stats, **loader.get_graph_stats()}
 
-        # 权值规范化依赖写入后的图状态，在批次提交后单独执行
-        stats["weight_normalized"] = normalize_relationships(client)
-        return {**stats, **loader.get_graph_stats()}
+        return client.execute_write_transaction(load_once)
 
-    def _verify_load(self, client) -> Dict[str, int]:
-        """提交后按 database_id 范围核对实际写入数量，发现缺写立即报错。"""
-        expected = {
-            'databases': len(self.result.databases),
-            'tables': len(self.result.tables),
-            'columns': sum(len(t.columns) for t in self.result.tables),
-            'relationships': len(self.result.relationships),
-        }
-        db_ids = sorted({
-            d.database_id if d.database_id is not None else d.id
-            for d in self.result.databases
-        })
-        db_ids = [x for x in db_ids if x is not None]
-        if not db_ids or not any(expected.values()):
-            return {k: 0 for k in expected}
+    def _bind_targets(self, client) -> SchemaExtractResult:
+        """补齐抽取和推断阶段缺失的端点 ID，仅可引用本批次声明的库和表。"""
+        result = self.result.model_copy(deep=True)
+        if not result.databases or not result.tables:
+            raise ValueError("没有可装载的数据库或表")
+        ids = {}
+        for database in result.databases:
+            db_id = database.database_id if database.database_id is not None else database.id
+            if db_id is None and result.metadata.get("source_type") == "live_db":
+                db_id = max_database_id(client) + 1
+            if db_id is None or db_id in ids.values() or database.name in ids:
+                raise ValueError("数据库标识缺失或重复")
+            database.database_id = db_id
+            ids[database.name] = db_id
 
-        rows = client.execute_query("""
-            MATCH (d:Database) WHERE d.database_id IN $db_ids
-            WITH count(DISTINCT d) as databases, collect(DISTINCT d.database_id) as ids
-            MATCH (t:Table) WHERE t.database_id IN ids
-            WITH databases, count(DISTINCT t) as tables, ids
-            MATCH (c:Column) WHERE c.database_id IN ids
-            WITH databases, tables, count(DISTINCT c) as columns, ids
-            MATCH (a:Table)-[r:CONNECTS]->(b:Table) WHERE a.database_id IN ids
-            RETURN databases, tables, columns, count(DISTINCT r) as relationships
-        """, {"db_ids": db_ids})
-        actual = rows[0] if rows else {k: 0 for k in expected}
-        failed = [
-            name for name, exp in expected.items()
-            if exp > 0 and actual.get(name, 0) < exp
-        ]
-        if failed:
-            raise RuntimeError(
-                f"Neo4j 装载校验失败：{', '.join(failed)} 写入数量不足"
-                f"（预期 {expected}，实际 {dict(actual)}）"
-            )
-        return {name: actual.get(name, 0) for name in expected}
+        tables = {}
+        for table in result.tables:
+            db_id = ids.get(table.database)
+            key = (table.database, table.name)
+            if db_id is None or table.database_id not in (None, db_id) or key in tables:
+                raise ValueError("表重复或所属数据库不一致")
+            table.database_id = db_id
+            columns = {c.name for c in table.columns}
+            if len(columns) != len(table.columns):
+                raise ValueError("同一张表中存在重名字段")
+            tables[key] = columns
+
+        seen = set()
+        for rel in result.relationships:
+            for side in ("from", "to"):
+                database = getattr(rel, f"{side}_database")
+                key = (database, getattr(rel, f"{side}_table"))
+                db_id = ids.get(database)
+                if key not in tables or getattr(rel, f"{side}_database_id") not in (None, db_id):
+                    raise ValueError("关系端点不在本批次的数据库和表范围内")
+                if tables[key] and getattr(rel, f"{side}_column") not in tables[key]:
+                    raise ValueError("关系端点的字段不在指定表中")
+                setattr(rel, f"{side}_database_id", db_id)
+            edge = (rel.from_database_id, rel.from_table, rel.from_column,
+                    rel.to_database_id, rel.to_table, rel.to_column)
+            if edge in seen:
+                raise ValueError("同一批次出现重复的表关系")
+            seen.add(edge)
+        return result
 
     def run_full_pipeline(self, source_type: Literal["live_db", "offline"] = "live_db",
                           source_config: Optional[Dict] = None,

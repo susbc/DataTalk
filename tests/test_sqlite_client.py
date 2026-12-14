@@ -413,6 +413,22 @@ def test_save_sql_history_generates_session_and_prunes(db_path):
         instance.close()
 
 
+def test_history_save_and_prune_roll_back_together(db_path):
+    instance = SQLiteClient(db_path, history_max_records=1)
+    assert instance.connect()
+    try:
+        first = instance.save_sql_history("旧记录", "SELECT 1")
+        assert first is not None
+        instance.execute_update("""
+            CREATE TRIGGER reject_pruning BEFORE DELETE ON sql_generation_history
+            BEGIN SELECT RAISE(ABORT, 'cannot prune'); END
+        """, raise_on_error=True)
+        assert instance.save_sql_history("新记录", "SELECT 2") is None
+        assert [row["id"] for row in instance.get_history_list()] == [first]
+    finally:
+        instance.close()
+
+
 def test_update_sql_execution_roundtrip_and_guards(client):
     history_id = client.save_sql_history(
         "查询黑名单", "SELECT * FROM risk_blacklist",
@@ -508,6 +524,76 @@ def test_explain_query_guards(client, db_path):
 
 
 # ==================== schema 元数据（仅业务表） ====================
+
+def test_snapshot_after_workbench_initialization_exposes_only_business_tables(client, db_path):
+    from core.conversation.context_manager import ConversationContextManager
+    from core.conversation.store import ConversationStore
+    from core.graph_builder.extractors.live_db_extractor import LiveDBExtractor
+    from core.live_db.metadata_builder import extract_metadata
+
+    ConversationStore(db_path)
+    ConversationContextManager(db_path, require_conversation=True)
+    chat_tables = {"conversations", "chat_messages", "conversation_contexts"}
+    assert chat_tables <= _table_names(client)
+    snapshot = client.get_schema_snapshot()
+    assert {t["table_name"] for t in snapshot["tables"]} == _BUSINESS_TABLES
+    assert {c["table_name"] for c in snapshot["columns"]} == _BUSINESS_TABLES
+    assert len(snapshot["columns"]) == 102
+    stats = client.get_statistics()
+    assert (stats["total_tables"], stats["total_columns"]) == (8, 102)
+    for name in chat_tables:
+        assert client.get_column_schema(name.upper()) == []
+        assert client.get_table_schema(name) == []
+
+    extractor = LiveDBExtractor(db_uri=f"sqlite:///{db_path}")
+    try:
+        assert {t.name for t in extractor.extract().tables} == _BUSINESS_TABLES
+    finally:
+        extractor.close()
+    named = extract_metadata({
+        "id": "sample", "name": "sample", "dialect": "sqlite", "database": db_path,
+    })
+    assert {t.name for t in named.tables} == _BUSINESS_TABLES
+
+
+def test_snapshot_batches_all_tables_and_preserves_identifiers(client):
+    from sqlalchemy import event
+
+    client.execute_update('CREATE TABLE "Weird""Name" ("a,b" INT, z TEXT DEFAULT \'ok\')',
+                          raise_on_error=True)
+    statements = []
+
+    def record(_conn, _cursor, statement, *_args):
+        if statement.strip().upper() != "BEGIN":
+            statements.append(statement)
+
+    event.listen(client.engine, "before_cursor_execute", record)
+    try:
+        snapshot = client.get_schema_snapshot()
+    finally:
+        event.remove(client.engine, "before_cursor_execute", record)
+    assert len(statements) == 1
+    assert len(snapshot["tables"]) == 9
+    assert len(snapshot["columns"]) == 104
+    assert snapshot["relationships"] == []
+    assert client.get_statistics()["total_columns"] == 104
+    columns = client.get_column_schema('weird"name')
+    assert [c["column_name"] for c in columns] == ["a,b", "z"]
+    assert columns[0]["table_name"] == 'Weird"Name'
+    assert columns[1]["default_value"] == "'ok'"
+
+
+def test_existing_conversations_table_does_not_trigger_demo_seeds(db_path):
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE conversations (id INTEGER PRIMARY KEY, topic TEXT)")
+    instance = SQLiteClient(db_path)
+    assert instance.connect()
+    try:
+        assert not _BUSINESS_TABLES.intersection(_table_names(instance))
+        assert _count(instance, "sql_generation_history") == 0
+    finally:
+        instance.close()
+
 
 def test_get_table_schema_returns_business_tables_only(client):
     rows = client.get_table_schema()
@@ -1026,7 +1112,7 @@ def test_fix2_app_own_pending_db_still_converges(db_path, monkeypatch):
 
 
 def test_public_interface_signature_snapshot():
-    """19 公开方法签名冻结守卫（MySQLClient 移除后以静态快照延续 parity 不变量）。
+    """公开方法签名冻结守卫（MySQLClient 移除后以静态快照延续 parity 不变量）。
 
     比对参数名/类别/默认值（不含注解渲染）；任何公开接口变更须显式更新本快照。
     """
@@ -1063,11 +1149,14 @@ def test_public_interface_signature_snapshot():
             ("session_id", pos, None), ("matched_knowledge", pos, None),
             ("retrieval_query", pos, None), ("validation_status", pos, "pending"),
             ("validation_error", pos, None),
+            ("live_dialect", kw, None),
+            ("target_database_id", kw, None), ("sql_dialect", kw, "sqlite"),
             ("semantic_datasource", kw, None), ("semantic_dialect", kw, None),
             ("semantic_version", kw, None), ("semantic_content_sha256", kw, None),
             ("governance_validated", kw, False),
         ],
         "save_governed_sql_history": [("command", pos, empty), ("proof", pos, empty)],
+        "delete_history": [("history_id", pos, empty), ("expected_sql", kw, empty)],
         "finalize_governed_sql_execution": [("command", pos, empty), ("proof", pos, empty)],
         "update_sql_execution": [
             ("history_id", pos, empty), ("execution_status", pos, empty),
@@ -1085,11 +1174,13 @@ def test_public_interface_signature_snapshot():
         ],
         "get_successful_history_for_few_shot": [
             ("limit", pos, 100), ("dialect", kw, None),
+            ("target_database_id", kw, None),
             ("semantic_datasource", kw, None), ("semantic_dialect", kw, None),
             ("semantic_version", kw, None), ("semantic_content_sha256", kw, None),
             ("governance_validated", kw, None),
         ],
         "get_history_detail": [("history_id", pos, empty)],
+        "get_schema_snapshot": [("table_name", pos, None)],
         "get_table_schema": [("table_name", pos, None)],
         "get_column_schema": [("table_name", pos, empty)],
         "get_statistics": [],

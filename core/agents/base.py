@@ -24,6 +24,19 @@ class AgentInput:
     # 多任务场景：上游任务产物
     upstream_artifacts: List[Dict[str, Any]] = field(default_factory=list)
 
+    def selected_database(self, parameters: Optional[Dict[str, Any]] = None) -> str | int | None:
+        """显式选择优先于路由参数与历史任务。数字 0 也是有效的知识库 ID。"""
+        params = self.parameters if parameters is None else parameters
+        for value in (
+            self.context.get("target_database_id"),
+            params.get("database_connection"), params.get("database_id"),
+            (self.context.get("current_task") or {}).get("database_connection_id"),
+            self.context.get("database_connection_id"),
+        ):
+            if value is not None and value != "":
+                return value
+        return None
+
 
 @dataclass
 class AgentContext:

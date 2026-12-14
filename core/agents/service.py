@@ -8,9 +8,9 @@ from __future__ import annotations
 import uuid
 from typing import Any, Dict, Optional
 
-from loguru import logger
-
+from core.conversation.messages import include_in_memory
 from core.live_db import parse_live_target
+from core.utils.log_sanitizer import log_safe_exception
 
 from .base import AgentContext
 from .orchestrator import Orchestrator, OrchestratorConfig
@@ -45,10 +45,16 @@ class DataTalkAgentService:
         message_id: Optional[str] = None,
         target_database_id: str | int | None = None,
         target_dialect: str | None = None,
+        before_message_id: int | None = None,
+        defer_context_update: bool = False,
     ) -> AgentResponse:
         """处理一条用户消息：路由 → 调度 → 上下文更新。"""
         message_id = message_id or uuid.uuid4().hex
-        context_snapshot = self._load_context(conversation_id)
+        # 重试不能继承本轮已修改过的 SQL；消息窗口和结构化任务使用相同的时间边界。
+        context_snapshot = (
+            self._context_before(conversation_id, before_message_id, target_database_id)
+            if before_message_id is not None else self._load_context(conversation_id)
+        )
         target_task_reset = {}
         live_target = None
         if target_database_id is not None:
@@ -82,7 +88,9 @@ class DataTalkAgentService:
                 "recent_columns": task.get("columns") or [],
                 "has_recent_sql": bool(task.get("sql")),
             }
-        recent_messages = self._load_recent_messages(conversation_id, target_database_id=target_database_id)
+        recent_messages = self._load_recent_messages(
+            conversation_id, target_database_id=target_database_id, before_id=before_message_id,
+        )
         if target_database_id is not None and (live_target or target_task_reset or not conversation_context):
             # Unscoped memory may include SQL and factual summaries from the previous database.
             conversation_context = recent_messages
@@ -94,7 +102,7 @@ class DataTalkAgentService:
                 recent_messages=recent_messages,
             )
         except Exception as exc:
-            logger.exception("Router 路由失败")
+            log_safe_exception("router", exc)
             return AgentResponse.error_response(
                 conversation_id=conversation_id,
                 message_id=message_id,
@@ -119,9 +127,43 @@ class DataTalkAgentService:
             response.context_update["task"] = {
                 **target_task_reset, **(response.context_update.get("task") or {}),
             }
-        self._save_context_safe(conversation_id, response)
+        # 工作台在确认问答已入库后提交上下文。
+        if not defer_context_update:
+            self.save_response_context(
+                conversation_id, response, expected_version=context_snapshot.get("version")
+            )
 
         return response
+
+    def _context_before(
+        self, conversation_id: str, before_id: int, target_database_id: str | int | None,
+    ) -> Dict[str, Any]:
+        """从原问题前的同库回复恢复任务，不重复持久化 SQL 或整份提示词。"""
+        if self.conversation_store is None or target_database_id is None:
+            return {}
+        cursor = before_id
+        while messages := self.conversation_store.get_messages(
+            conversation_id, limit=20, before_id=cursor,
+        ):
+            for msg in reversed(messages):
+                meta = msg.get("meta") or {}
+                source = meta.get("database_connection_id", meta.get("db_target"))
+                if source is None or str(source) != str(target_database_id):
+                    return {}
+                if msg.get("role") != "assistant" or not include_in_memory(msg):
+                    continue
+                if msg.get("sql") and not meta.get("history_preview"):
+                    return {
+                        "conversation_id": conversation_id,
+                        "current_task": {
+                            "database_connection_id": source, "dialect": meta.get("dialect"),
+                            "intent": meta.get("intent"), "agent": meta.get("agent"),
+                            "sql": msg["sql"], "requirement": meta.get("user_query"),
+                            "tables": meta.get("task_tables") or [],
+                        },
+                    }
+            cursor = messages[0]["id"]
+        return {}
 
     def _load_context(self, conversation_id: str) -> Dict[str, Any]:
         if self.context_manager is None:
@@ -129,18 +171,22 @@ class DataTalkAgentService:
         try:
             return self.context_manager.get_prompt_context(conversation_id)
         except Exception as exc:
-            logger.warning(f"加载对话上下文失败：{exc}")
+            log_safe_exception("conversation_context_load", exc, level="warning")
             return {}
 
     def _load_recent_messages(
         self, conversation_id: str, limit: int = 10, *, target_database_id: str | int | None = None,
+        before_id: int | None = None,
     ) -> str:
         if self.conversation_store is None:
             return ""
         try:
-            messages = self.conversation_store.get_messages(conversation_id, limit=limit)
+            options = {"before_id": before_id} if before_id is not None else {}
+            messages = self.conversation_store.get_messages(conversation_id, limit=limit, **options)
             lines = []
             for msg in messages[-limit:]:
+                if not include_in_memory(msg):
+                    continue
                 if target_database_id is not None:
                     meta = msg.get("meta") or {}
                     origin = meta.get("database_connection_id", meta.get("db_target"))
@@ -155,17 +201,23 @@ class DataTalkAgentService:
                     lines.append(f"{role}：{content}")
             return "\n".join(lines)
         except Exception as exc:
-            logger.warning(f"加载最近对话失败：{exc}")
+            log_safe_exception("conversation_recent_messages", exc, level="warning")
             return ""
 
-    def _save_context_safe(self, conversation_id: str, response: AgentResponse) -> None:
+    def save_response_context(
+        self, conversation_id: str, response: AgentResponse, *,
+        expected_reply_id: int | None = None, expected_version: int | None = None,
+    ) -> None:
         if self.context_manager is None:
             return
         try:
-            self.context_manager.apply_response(conversation_id, response)
+            self.context_manager.apply_response(
+                conversation_id, response, expected_version=expected_version,
+                expected_reply_id=expected_reply_id,
+            )
         except Exception as exc:
             # 版本冲突等异常仅记录日志，不影响用户响应
-            logger.warning(f"保存对话上下文失败：{type(exc).__name__}: {exc}")
+            log_safe_exception("conversation_context_save", exc, level="warning")
 
 
 def build_default_agent_service(

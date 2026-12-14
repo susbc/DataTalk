@@ -39,7 +39,7 @@ class MetadataQAAgent(BaseAgent):
         try:
             return self._dispatch(agent_input, action, params)
         except Exception as exc:
-            logger.exception("Metadata QA 执行失败")
+            logger.error("Metadata QA 执行失败 ({})", type(exc).__name__)
             return self._error(
                 agent_input,
                 f"元数据查询失败：{type(exc).__name__}",
@@ -82,7 +82,7 @@ class MetadataQAAgent(BaseAgent):
     def _handle_count_tables(self, agent_input: AgentInput, params: Dict[str, Any]) -> AgentResponse:
         database_id = self._resolve_database_id(agent_input, params)
         result = self.context.metadata_service.count_tables(database_id)
-        if failure := self._check_live_result(agent_input, result):
+        if failure := self._check_metadata_result(agent_input, result, allow_partial=True):
             return failure
         count = result.data
         source = result.source_info
@@ -118,7 +118,7 @@ class MetadataQAAgent(BaseAgent):
     def _handle_list_tables(self, agent_input: AgentInput, params: Dict[str, Any]) -> AgentResponse:
         database_id = self._resolve_database_id(agent_input, params)
         result = self.context.metadata_service.list_tables(database_id)
-        if failure := self._check_live_result(agent_input, result):
+        if failure := self._check_metadata_result(agent_input, result, allow_partial=True):
             return failure
         tables = result.data or []
 
@@ -179,7 +179,7 @@ class MetadataQAAgent(BaseAgent):
             )
         table_name = table_names[0]
         result = self.context.metadata_service.get_table_schema(database_id, table_name)
-        if failure := self._check_live_result(agent_input, result):
+        if failure := self._check_metadata_result(agent_input, result):
             return failure
         schema = result.data
         if not schema:
@@ -271,7 +271,7 @@ class MetadataQAAgent(BaseAgent):
             )
         database_id = self._resolve_database_id(agent_input, params)
         result = self.context.metadata_service.search_columns(keyword, database_id)
-        if failure := self._check_live_result(agent_input, result, allow_partial=True):
+        if failure := self._check_metadata_result(agent_input, result, allow_partial=True):
             return failure
         columns = result.data or []
 
@@ -334,14 +334,24 @@ class MetadataQAAgent(BaseAgent):
         depth = int(params.get("depth") or 3)
 
         # 先用表名解析 table_id（Neo4j 血缘查询需要完整 ID）
-        table_id = table_name
-        schema_result = self.context.metadata_service.get_table_schema(
-            self._resolve_database_id(agent_input, params), table_name
+        database_id = self._resolve_database_id(agent_input, params)
+        schema_result = self.context.metadata_service.get_table_schema(database_id, table_name)
+        if failure := self._check_metadata_result(agent_input, schema_result):
+            return failure
+        table = getattr(schema_result.data, "table", None)
+        table_id = getattr(table, "table_id", None)
+        if database_id is not None and not table_id:
+            return AgentResponse.clarify_response(
+                conversation_id=agent_input.conversation_id, message_id=agent_input.message_id,
+                intent=agent_input.intent, agent=self.name,
+                question=f"无法在当前知识库确认表 {table_name}，请核对知识库和表名后重试。",
+            )
+        table_id = table_id or table_name
+        result = self.context.metadata_service.get_table_lineage(
+            table_id, direction, depth, database_id=database_id,
         )
-        if schema_result.data and hasattr(schema_result.data, "table"):
-            table_id = schema_result.data.table.table_id
-
-        result = self.context.metadata_service.get_table_lineage(table_id, direction, depth)
+        if failure := self._check_metadata_result(agent_input, result):
+            return failure
         lineage = result.data
         related = getattr(lineage, "related_tables", []) or []
 
@@ -378,6 +388,7 @@ class MetadataQAAgent(BaseAgent):
                     "intent": agent_input.intent,
                     "agent": self.name,
                     "tables": [table_name],
+                    "database_connection_id": database_id,
                     "last_metadata_object": {"type": "lineage", "table": table_name, "direction": direction},
                 }
             },
@@ -395,7 +406,10 @@ class MetadataQAAgent(BaseAgent):
                 agent=self.name,
             )
         table_name = table_names[0]
-        result = self.context.metadata_service.get_table_relations(table_name)
+        database_id = self._resolve_database_id(agent_input, params)
+        result = self.context.metadata_service.get_table_relations(table_name, database_id=database_id)
+        if failure := self._check_metadata_result(agent_input, result):
+            return failure
         relations = result.data or []
 
         if relations:
@@ -444,6 +458,7 @@ class MetadataQAAgent(BaseAgent):
                     "intent": agent_input.intent,
                     "agent": self.name,
                     "tables": [table_name],
+                    "database_connection_id": database_id,
                     "last_metadata_object": {"type": "relations", "table": table_name},
                 }
             },
@@ -452,6 +467,8 @@ class MetadataQAAgent(BaseAgent):
 
     def _handle_graph_stats(self, agent_input: AgentInput, params: Dict[str, Any]) -> AgentResponse:
         result = self.context.metadata_service.get_graph_statistics()
+        if failure := self._check_metadata_result(agent_input, result):
+            return failure
         stats = result.data
         content = (
             "当前 **Neo4j 知识图谱** 统计如下：\n\n"
@@ -482,6 +499,8 @@ class MetadataQAAgent(BaseAgent):
 
     def _handle_list_databases(self, agent_input: AgentInput, params: Dict[str, Any]) -> AgentResponse:
         result = self.context.metadata_service.list_databases()
+        if failure := self._check_metadata_result(agent_input, result):
+            return failure
         databases = result.data or []
         if databases:
             lines = [f"- **{d.name}**（{d.db_type or '-'}）" for d in databases]
@@ -517,31 +536,30 @@ class MetadataQAAgent(BaseAgent):
 
     @staticmethod
     def _is_live_selection(agent_input: AgentInput) -> bool:
-        return parse_live_target(agent_input.context.get("target_database_id")) is not None
+        return parse_live_target(agent_input.selected_database()) is not None
 
-    def _check_live_result(self, agent_input: AgentInput, result, *, allow_partial: bool = False):
-        if not self._is_live_selection(agent_input):
-            return None
+    def _check_metadata_result(self, agent_input: AgentInput, result, *, allow_partial: bool = False):
         source = result.source_info
-        if source.source == MetadataSource.LIVE_DB and (
-            source.is_complete or (allow_partial and result.data is not None)
-        ):
+        if self._is_live_selection(agent_input):
+            if source.source == MetadataSource.LIVE_DB and (
+                source.is_complete or (allow_partial and result.data is not None)
+            ):
+                return None
+            message = "无法读取所选活体数据库的实时元数据，请检查连接后重试。"
+        elif source.source == MetadataSource.UNKNOWN:
+            message = "无法读取元数据，请检查连接后重试。"
+        else:
             return None
         return AgentResponse.error_response(
             conversation_id=agent_input.conversation_id, message_id=agent_input.message_id,
             intent=agent_input.intent, agent=self.name,
-            error="无法读取所选活体数据库的实时元数据，请检查连接后重试。",
+            error=message, content=message,
             diagnostics={"source_info": source.to_dict()},
         )
 
     @staticmethod
-    def _resolve_database_id(agent_input: AgentInput, params: Dict[str, Any]) -> Optional[str]:
-        return (
-            params.get("database_connection")
-            or params.get("database_id")
-            or agent_input.context.get("current_task", {}).get("database_connection_id")
-            or agent_input.context.get("database_connection_id")
-        )
+    def _resolve_database_id(agent_input: AgentInput, params: Dict[str, Any]) -> str | int | None:
+        return agent_input.selected_database(params)
 
     @staticmethod
     def _format_source_note(source_info: Any, message: Optional[str]) -> str:

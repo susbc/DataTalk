@@ -101,6 +101,19 @@ def test_app_table_block_is_case_insensitive():
         assert scope["valid"] is False, sql
 
 
+@pytest.mark.parametrize("name", ["conversations", "chat_messages", "conversation_contexts"])
+def test_conversation_table_names_reserved_only_for_sqlite(name):
+    scope = validate_query_scope(
+        f"SELECT * FROM main.{name.upper()}", allowed_tables=[name], dialect="sqlite",
+        blocked_tables=["custom_log"],
+    )
+    assert not scope["valid"]
+    assert any("禁止访问内部表" in error for error in scope["errors"])
+    assert validate_query_scope(
+        f"SELECT * FROM {name}", allowed_tables=[name], dialect="mysql",
+    )["valid"]
+
+
 # ==================== 业务表放行 / main schema ====================
 
 def test_business_tables_allowed():

@@ -2,10 +2,16 @@
 Embedding 工厂模块
 支持多种 Embedding 模型提供商
 """
-from typing import List, Optional
+import hashlib
 from collections import OrderedDict
+from threading import Lock
+from typing import List, Optional
 import numpy as np
 from loguru import logger
+from core.provider_catalog import OPENAI_DEFAULT_BASE_URL
+from core.utils.log_sanitizer import log_safe_exception
+
+_OLLAMA_BATCH_SIZE = 32
 
 try:
     from dashscope import TextEmbedding as _DashScopeTextEmbedding
@@ -47,46 +53,44 @@ class EmbeddingFactory:
         self.api_key = api_key
         self.api_base = api_base
         self.dimensions = dimensions
-        self._cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._cache: OrderedDict[bytes, np.ndarray] = OrderedDict()
+        self._cache_lock = Lock()
         self._cache_max_size: int = 10000  # LRU 上限，避免内存无限增长
+        self._cache_persistable = True
 
         # 客户端缓存（避免重复创建）
         self._openai_client = None
         self._ollama_session = None
+        self._ollama_legacy = False
 
         if provider == "dashscope" and not DASHSCOPE_AVAILABLE:
             logger.error("dashscope 未安装，无法使用通义千问 Embedding")
 
+    @property
+    def cache_persistable(self) -> bool:
+        """本实例曾因外部模型不可用而混入本地向量时，不再持久化索引。"""
+        return self._cache_persistable
+
+    def _lookup(self, text: str) -> Optional[np.ndarray]:
+        # 文本可能包含完整用户问题或 SQL，LRU 键只保留摘要。
+        key = hashlib.sha256(text.encode("utf-8")).digest()
+        with self._cache_lock:
+            value = self._cache.get(key)
+            if value is not None:
+                self._cache.move_to_end(key)
+            return value
+
+    def _remember(self, text: str, vector: np.ndarray) -> None:
+        key = hashlib.sha256(text.encode("utf-8")).digest()
+        with self._cache_lock:
+            self._cache[key] = vector
+            self._cache.move_to_end(key)
+            if len(self._cache) > self._cache_max_size:
+                self._cache.popitem(last=False)
+
     def get_embedding(self, text: str) -> np.ndarray:
-        """
-        获取文本的 Embedding 向量
-
-        Args:
-            text: 输入文本
-
-        Returns:
-            np.ndarray: Embedding 向量
-        """
-        # 检查缓存（命中时移到末尾，保持 LRU 顺序）
-        if text in self._cache:
-            self._cache.move_to_end(text)
-            return self._cache[text]
-
-        if self.provider == "dashscope":
-            embedding = self._get_dashscope_embedding(text)
-        elif self.provider == "openai":
-            embedding = self._get_openai_embedding(text)
-        elif self.provider == "ollama":
-            embedding = self._get_ollama_embedding(text)
-        else:
-            logger.warning(f"未知的 Embedding 提供商：{self.provider}，使用 TF-IDF 降级方案")
-            embedding = self._get_tfidf_fallback(text)
-
-        # 缓存结果（LRU 淘汰）
-        self._cache[text] = embedding
-        if len(self._cache) > self._cache_max_size:
-            self._cache.popitem(last=False)
-        return embedding
+        """单条请求复用批量校验及降级策略，返回独立数组避免调用方修改缓存。"""
+        return self.get_embeddings_batch([text])[0]
 
     def get_embeddings_batch(self, texts: List[str]) -> np.ndarray:
         """
@@ -107,9 +111,9 @@ class EmbeddingFactory:
         uncached_indices_by_text = {}
 
         for i, text in enumerate(texts):
-            if text in self._cache:
-                self._cache.move_to_end(text)
-                cached.append((i, self._cache[text]))
+            vector = self._lookup(text)
+            if vector is not None:
+                cached.append((i, vector))
             else:
                 if text not in uncached_indices_by_text:
                     uncached_texts.append(text)
@@ -119,12 +123,20 @@ class EmbeddingFactory:
         # 获取未缓存的
         new_embeddings = []
         if uncached_texts:
-            if self.provider == "dashscope":
-                new_embeddings = self._get_dashscope_embeddings_batch(uncached_texts)
-            elif self.provider == "openai":
-                new_embeddings = self._get_openai_embeddings_batch(uncached_texts)
+            cache_count = len(uncached_texts)
+            if self.provider in {"dashscope", "openai"}:
+                try:
+                    if self.provider == "dashscope":
+                        new_embeddings = self._get_dashscope_embeddings_batch(uncached_texts)
+                    else:
+                        new_embeddings = self._get_openai_embeddings_batch(uncached_texts)
+                except Exception as exc:
+                    log_safe_exception("batch_embedding", exc, level="warning")
+                    # 本地向量只用于当前调用。下一次仍尝试请求对应的模型。
+                    cache_count = 0
+                    new_embeddings = [self._get_tfidf_fallback(t) for t in uncached_texts]
             elif self.provider == "ollama":
-                new_embeddings = self._get_ollama_embeddings_batch(uncached_texts)
+                new_embeddings, cache_count = self._get_ollama_embeddings_batch(uncached_texts)
             else:
                 new_embeddings = np.array([self._get_tfidf_fallback(t) for t in uncached_texts])
 
@@ -133,10 +145,8 @@ class EmbeddingFactory:
                 raise EmbeddingProviderError(
                     f"Embedding 返回数量不匹配：请求 {len(uncached_texts)}，返回 {len(new_embeddings)}"
                 )
-            for text, embedding in zip(uncached_texts, new_embeddings):
-                self._cache[text] = embedding
-                if len(self._cache) > self._cache_max_size:
-                    self._cache.popitem(last=False)
+            for text, embedding in zip(uncached_texts[:cache_count], new_embeddings):
+                self._remember(text, embedding)
 
         # 合并结果。外部 Embedding 失败时会降级到本地 TF-IDF，不同提供商的
         # 实际维度可能不同，因此这里统一做维度对齐，避免索引构建时报 shape 错。
@@ -151,69 +161,36 @@ class EmbeddingFactory:
 
         return result
 
-    def _get_dashscope_embedding(self, text: str) -> np.ndarray:
-        """获取通义千问 Embedding"""
-        if not DASHSCOPE_AVAILABLE:
-            logger.warning("dashscope 不可用，使用 TF-IDF 降级")
-            return self._get_tfidf_fallback(text)
-
-        try:
-            import dashscope
-            # 设置 API Key
-            if self.api_key:
-                dashscope.api_key = self.api_key
-
-            response = _DashScopeTextEmbedding.call(
-                model=self.model,
-                input=text
-            )
-
-            if response.status_code == 200:
-                embedding = response.output['embeddings'][0]['embedding']
-                return np.array(embedding, dtype=np.float32)
-            else:
-                logger.error(f"DashScope API 错误：{response.code} - {response.message}")
-                return self._get_tfidf_fallback(text)
-
-        except Exception as e:
-            logger.error(f"获取 DashScope Embedding 失败：{e}")
-            return self._get_tfidf_fallback(text)
+    @classmethod
+    def _ordered_vectors(cls, pairs, count: int) -> np.ndarray:
+        """按服务端的输入位置对齐。缺失、重复或越界都会使整批失效。"""
+        rows = [None] * count
+        for position, vector in pairs:
+            if (type(position) is not int or not 0 <= position < count
+                    or rows[position] is not None or vector is None):
+                raise EmbeddingProviderError("Embedding 返回的输入位置无效")
+            rows[position] = vector
+        return cls._validated_vectors(rows, count)
 
     def _get_dashscope_embeddings_batch(self, texts: List[str]) -> np.ndarray:
-        """批量获取通义千问 Embedding（DashScope 限制 batch size <= 25）"""
+        """DashScope 每批最多 25 条，text_index 从本批第一条重新计数。"""
         if not DASHSCOPE_AVAILABLE:
-            return np.array([self._get_tfidf_fallback(t) for t in texts])
-
-        try:
-            import dashscope
-            if self.api_key:
-                dashscope.api_key = self.api_key
-
-            # DashScope 限制 batch size 不能超过 25，需要分批处理
-            MAX_BATCH_SIZE = 25
-            all_embeddings = []
-
-            for i in range(0, len(texts), MAX_BATCH_SIZE):
-                batch_texts = texts[i:i + MAX_BATCH_SIZE]
-                response = _DashScopeTextEmbedding.call(
-                    model=self.model,
-                    input=batch_texts  # 支持列表输入
-                )
-
-                if response.status_code == 200:
-                    for item in response.output['embeddings']:
-                        all_embeddings.append(item['embedding'])
-                else:
-                    logger.error(f"DashScope API 错误：{response.code} - {response.message}")
-                    # 失败时使用单个请求降级
-                    for text in batch_texts:
-                        all_embeddings.append(self._get_dashscope_embedding(text).tolist())
-
-            return np.array(all_embeddings, dtype=np.float32)
-
-        except Exception as e:
-            logger.error(f"批量获取 DashScope Embedding 失败：{e}")
-            return np.array([self._get_tfidf_fallback(t) for t in texts])
+            raise EmbeddingProviderError("DashScope 不可用")
+        batches = []
+        for i in range(0, len(texts), 25):
+            batch = texts[i:i + 25]
+            response = _DashScopeTextEmbedding.call(
+                model=self.model, api_key=self.api_key, input=batch,
+            )
+            if response.status_code != 200:
+                raise EmbeddingProviderError("DashScope 向量请求失败")
+            default = 0 if len(batch) == 1 else None
+            pairs = (
+                (item.get("text_index", default), item["embedding"])
+                for item in response.output["embeddings"]
+            )
+            batches.append(self._ordered_vectors(pairs, len(batch)))
+        return np.concatenate(batches, axis=0)
 
     def _get_openai_client(self):
         """获取或创建缓存的 OpenAI 客户端"""
@@ -221,46 +198,16 @@ class EmbeddingFactory:
             import openai
             self._openai_client = openai.OpenAI(
                 api_key=self.api_key,
-                base_url=self.api_base
+                base_url=self.api_base or OPENAI_DEFAULT_BASE_URL,
             )
         return self._openai_client
 
-    def _get_openai_embedding(self, text: str) -> np.ndarray:
-        """获取 OpenAI Embedding"""
-        try:
-            client = self._get_openai_client()
-
-            response = client.embeddings.create(
-                model=self.model or "text-embedding-ada-002",
-                input=text
-            )
-
-            return np.array(response.data[0].embedding, dtype=np.float32)
-
-        except Exception as e:
-            logger.error(f"获取 OpenAI Embedding 失败：{e}")
-            return self._get_tfidf_fallback(text)
-
     def _get_openai_embeddings_batch(self, texts: List[str]) -> np.ndarray:
-        """批量获取 OpenAI Embedding"""
-        try:
-            client = self._get_openai_client()
-
-            # OpenAI API 支持批量输入
-            response = client.embeddings.create(
-                model=self.model or "text-embedding-ada-002",
-                input=texts
-            )
-
-            embeddings = []
-            for item in sorted(response.data, key=lambda x: x.index):
-                embeddings.append(item.embedding)
-
-            return np.array(embeddings, dtype=np.float32)
-
-        except Exception as e:
-            logger.error(f"批量获取 OpenAI Embedding 失败：{e}")
-            return np.array([self._get_tfidf_fallback(t) for t in texts])
+        """批量获取 OpenAI Embedding，拒绝无法对应输入的结果。"""
+        response = self._get_openai_client().embeddings.create(
+            model=self.model or "text-embedding-ada-002", input=texts,
+        )
+        return self._ordered_vectors(((item.index, item.embedding) for item in response.data), len(texts))
 
     def _get_ollama_session(self):
         """获取或创建缓存的 Ollama HTTP 会话（连接池）"""
@@ -271,42 +218,65 @@ class EmbeddingFactory:
             adapter = requests.adapters.HTTPAdapter(
                 pool_connections=10,
                 pool_maxsize=10,
-                max_retries=3
+                max_retries=0
             )
             self._ollama_session.mount('http://', adapter)
             self._ollama_session.mount('https://', adapter)
         return self._ollama_session
 
-    def _get_ollama_embedding(self, text: str) -> np.ndarray:
-        """通过 Ollama REST API 获取 Embedding（使用连接池）"""
-        base_url = self.api_base or "http://localhost:11434"
-        url = f"{base_url}/api/embeddings"
+    @staticmethod
+    def _validated_vectors(raw, count: int) -> np.ndarray:
+        """响应必须与输入一一对应，不接受空向量、多层嵌套或非有限值。"""
+        vectors = np.asarray(raw)
+        if (vectors.ndim != 2 or vectors.shape[0] != count or not vectors.shape[1]
+                or vectors.dtype.kind not in "iuf"):
+            raise EmbeddingProviderError("Embedding 返回的向量形状或类型不正确")
+        vectors = vectors.astype(np.float32, copy=False)
+        if not np.isfinite(vectors).all():
+            raise EmbeddingProviderError("Embedding 返回了非有限向量")
+        return vectors
+
+    def _get_ollama_embeddings_batch(self, texts: List[str]) -> tuple[List[np.ndarray], int]:
+        """返回按输入顺序对齐的向量和可进入 LRU 的成功行数。"""
+        base = (self.api_base or "http://localhost:11434").rstrip("/")
+        dim = self._get_embedding_dim()
+        vectors = []
         try:
             session = self._get_ollama_session()
-            response = session.post(
-                url,
-                json={
-                    "model": self.model,
-                    "prompt": text,
-                },
-                timeout=30
-            )
-            response.raise_for_status()
-            data = response.json()
-            embedding = data.get("embedding", [])
-            if not embedding:
-                raise ValueError(f"Ollama 返回空 embedding: {data}")
-            return np.array(embedding, dtype=np.float32)
-        except Exception as e:
-            logger.error(f"获取 Ollama Embedding 失败：{e}")
-            return self._get_tfidf_fallback(text)
+            if not self._ollama_legacy:
+                for start in range(0, len(texts), _OLLAMA_BATCH_SIZE):
+                    batch = texts[start:start + _OLLAMA_BATCH_SIZE]
+                    response = session.post(
+                        f"{base}/api/embed", json={"model": self.model, "input": batch}, timeout=30,
+                    )
+                    if response.status_code in (404, 405):
+                        # 404 也可能表示模型未安装。只有旧接口成功后才记住兼容模式。
+                        break
+                    response.raise_for_status()
+                    matrix = self._validated_vectors(response.json()["embeddings"], len(batch))
+                    vectors.extend(self._coerce_embedding_dim(row, dim) for row in matrix)
 
-    def _get_ollama_embeddings_batch(self, texts: List[str]) -> np.ndarray:
-        """批量获取 Ollama Embedding（逐条调用，Ollama REST API 不支持批量）"""
-        return np.array([self._get_ollama_embedding(t) for t in texts])
+            # 只有旧版服务走单条接口。首个请求失败即停止，避免逐文档重试。
+            for text in texts[len(vectors):]:
+                response = session.post(
+                    f"{base}/api/embeddings", json={"model": self.model, "prompt": text}, timeout=30,
+                )
+                response.raise_for_status()
+                matrix = self._validated_vectors([response.json()["embedding"]], 1)
+                vectors.append(self._coerce_embedding_dim(matrix[0], dim))
+                self._ollama_legacy = True
+        except Exception as exc:
+            log_safe_exception("ollama_batch_embedding", exc, level="warning")
+
+        # 本轮剩余文本本地降级，后续请求可重试，不能让降级结果占据模型缓存。
+        completed = len(vectors)
+        vectors.extend(self._get_tfidf_fallback(t) for t in texts[completed:])
+        return vectors, completed
 
     def _get_tfidf_fallback(self, text: str) -> np.ndarray:
         """无外部服务时使用稳定的字符哈希向量。"""
+        if self.provider in {"ollama", "dashscope", "openai"}:
+            self._cache_persistable = False
         from sklearn.feature_extraction.text import HashingVectorizer
         target_dim = self._get_embedding_dim()
         if not text:
@@ -364,7 +334,9 @@ class EmbeddingFactory:
 
     def clear_cache(self):
         """清除缓存并关闭 HTTP 会话"""
-        self._cache.clear()
+        with self._cache_lock:
+            self._cache.clear()
+        self._ollama_legacy = False
         # 关闭 HTTP 会话和客户端
         if self._ollama_session is not None:
             try:

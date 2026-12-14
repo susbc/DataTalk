@@ -3,7 +3,12 @@
 实现 BM25 + FAISS 向量检索的两路混合检索算法
 支持真实 Embedding 模型和动态 Few-Shot 检索
 """
+import json
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from threading import RLock
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -20,6 +25,8 @@ except ImportError:
 # 导入 Embedding 工厂
 from ..embedding_factory import EmbeddingFactory
 from ..history.identity import GovernedHistoryIdentity
+from ..utils.log_sanitizer import log_safe_exception
+from .vector_cache import VectorCache, embedding_identity, save_arrays
 
 
 def _default_embedding_factory() -> EmbeddingFactory:
@@ -67,12 +74,11 @@ class TextPreprocessor:
         for w in words:
             if not w:
                 continue
-            if len(w) > 1 or w.isdigit():
-                # 如果包含中文字符，进行字符级分词
-                if self._CHINESE_RE.search(w):
-                    result.extend(list(w))
-                else:
-                    result.append(w)
+            # 库表名和字段名允许单字母或单汉字。
+            if self._CHINESE_RE.search(w):
+                result.extend(list(w))
+            else:
+                result.append(w)
 
         return result
 
@@ -97,7 +103,7 @@ class DenseVectorEmbedder:
         self.embedding_matrix = None
         self.documents: List[str] = []
 
-    def build_index(self, documents: List[str]):
+    def build_index(self, documents: List[str], *, vector_cache: Optional[VectorCache] = None):
         """
         构建向量索引 - 使用真实 Embedding 模型
 
@@ -123,8 +129,20 @@ class DenseVectorEmbedder:
 
         # 使用真实 Embedding 模型计算向量
         logger.info(f"调用 {self.embedding_factory.provider}/{self.embedding_factory.model} 计算 Embedding...")
-        self.embedding_matrix = self._compute_embeddings(documents)
-        self.embedding_dim = self.embedding_matrix.shape[1]
+        matrix = (
+            vector_cache.resolve(documents, self._compute_embeddings)
+            if vector_cache is not None else self._compute_embeddings(documents)
+        )
+        self.build_from_vectors(documents, matrix)
+
+    def build_from_vectors(self, documents: List[str], matrix: np.ndarray) -> None:
+        """当前文档与磁盘恢复共用 FAISS 构建逻辑，原生索引文件不作为输入。"""
+        if (matrix.dtype != np.float32 or matrix.ndim != 2 or matrix.shape[0] != len(documents)
+                or not matrix.shape[1] or not np.isfinite(matrix).all()):
+            raise ValueError("索引向量与文档不匹配")
+        self.documents = list(documents)
+        self.embedding_matrix = matrix
+        self.embedding_dim = matrix.shape[1]
 
         # 构建 FAISS 索引
         emb_dim = self.embedding_matrix.shape[1]
@@ -206,6 +224,15 @@ class DenseVectorEmbedder:
         return len(self.documents)
 
 
+@dataclass(frozen=True)
+class _IndexSnapshot:
+    documents: List[str]
+    metadata: List[Dict]
+    tokens: List[List[str]]
+    bm25: Optional[BM25Okapi]
+    dense: DenseVectorEmbedder
+
+
 class HybridRetriever:
     """BM25 + FAISS 两路混合检索器"""
 
@@ -238,19 +265,35 @@ class HybridRetriever:
             self.dense_weight /= total_weight
 
         self.preprocessor = TextPreprocessor()
-        self.bm25_model = None
-        self.documents: List[str] = []
-        self.tokenized_docs: List[List[str]] = []
-        self.doc_metadata: List[Dict] = []
-
-        # FAISS 向量检索器 - 使用真实 Embedding 模型
-        self.dense_embedder = DenseVectorEmbedder(
+        self._writer_lock = RLock()
+        self._snapshot = _IndexSnapshot([], [], [], None, DenseVectorEmbedder(
             embedding_factory=embedding_factory,
             embedding_dim=embedding_dim,
             index_type=index_type,
-        )
+        ))
 
-    def index_documents(self, documents: List[str], metadata: Optional[List[Dict]] = None):
+    @property
+    def documents(self):
+        return self._snapshot.documents
+
+    @property
+    def doc_metadata(self):
+        return self._snapshot.metadata
+
+    @property
+    def tokenized_docs(self):
+        return self._snapshot.tokens
+
+    @property
+    def bm25_model(self):
+        return self._snapshot.bm25
+
+    @property
+    def dense_embedder(self):
+        return self._snapshot.dense
+
+    def index_documents(self, documents: List[str], metadata: Optional[List[Dict]] = None,
+                        *, vector_cache: Optional[VectorCache] = None):
         """
         索引文档
 
@@ -263,61 +306,98 @@ class HybridRetriever:
         if metadata is not None and len(metadata) != len(documents):
             raise ValueError("metadata 数量必须与 documents 数量一致")
 
-        self.documents = list(documents)
-        self.doc_metadata = [dict(item) for item in metadata] if metadata is not None else [{} for _ in documents]
+        with self._writer_lock:
+            rows = [dict(item) for item in metadata] if metadata is not None else [{} for _ in documents]
+            candidate = self._prepare_index(list(documents), rows)
+            candidate.dense.build_index(candidate.documents, vector_cache=vector_cache)
+            self._snapshot = candidate
 
-        if not self.documents:
-            self.tokenized_docs = []
-            self.bm25_model = None
-            self.dense_embedder.build_index([])
-            return
+    def _prepare_index(self, documents: List[str], metadata: List[Dict]) -> _IndexSnapshot:
+        """构建期间仍可读取原索引，所有组件成功后再一起发布。"""
+        tokens = [self.preprocessor.tokenize(doc) for doc in documents]
+        model = BM25Okapi(tokens, k1=self.bm25_k1, b=self.bm25_b) if any(tokens) else None
+        old = self.dense_embedder
+        dense = DenseVectorEmbedder(old.embedding_factory, old.embedding_dim, old.index_type)
+        dense.documents = documents
+        return _IndexSnapshot(documents, metadata, tokens, model, dense)
 
-        # 预处理和分词
-        self.tokenized_docs = [self.preprocessor.tokenize(doc) for doc in documents]
+    def _scoped_bm25(self, model, tokens: list[str], candidates) -> np.ndarray:
+        """复用分词与词频，文档频率和平均长度只统计当前候选集。"""
+        if model is None:
+            return np.zeros(len(candidates))
+        lengths = np.asarray([model.doc_len[i] for i in candidates], dtype=float)
+        scores = np.zeros_like(lengths)
+        avg_length = lengths.mean()
+        if not avg_length:
+            return scores
+        norm = self.bm25_k1 * (1 - self.bm25_b + self.bm25_b * lengths / avg_length)
+        for term in tokens:
+            if term not in model.idf:
+                continue
+            counts = np.asarray([model.doc_freqs[i].get(term, 0) for i in candidates])
+            hits = counts > 0
+            df = np.count_nonzero(hits)
+            if df:
+                # 使用非负 BM25 IDF，小库中仅有一张表时命中也应得到正分。
+                idf = np.log1p((len(candidates) - df + 0.5) / (df + 0.5))
+                scores[hits] += idf * counts[hits] * (self.bm25_k1 + 1) / (counts[hits] + norm[hits])
+        return scores
 
-        # 构建 BM25 模型
-        self.bm25_model = BM25Okapi(self.tokenized_docs, k1=self.bm25_k1, b=self.bm25_b)
-        logger.info("BM25 模型构建完成")
-
-        # 构建 FAISS 向量索引
-        self.dense_embedder.build_index(documents)
-        logger.info("两路索引构建完成 (BM25 + FAISS)")
-
-    def search(self, query: str, top_k: int = 5) -> List[Tuple[Dict, float]]:
+    def search(
+        self, query: str, top_k: int = 5, *, metadata_filter: Callable[[Dict], bool] | None = None,
+    ) -> List[Tuple[Dict, float]]:
         """
         搜索文档 - 两路混合检索 (BM25 + FAISS 向量)
 
         Args:
             query: 查询文本
             top_k: 返回结果数量
+            metadata_filter: 在两路打分及排名前限定可用文档
 
         Returns:
             List[Tuple[Dict, float]]: (文档元数据，相似度分数) 列表
         """
         if top_k <= 0 or not query or not query.strip():
             return []
-        if not self.documents or not self.bm25_model:
+        snapshot = self._snapshot
+        if not snapshot.documents:
             logger.warning("检索器未初始化，返回空结果")
             return []
 
-        # 预处理查询
+        # 先确定候选范围，避免其他库占满 BM25 或向量检索的前 K 名。
+        candidates = None
+        if metadata_filter is not None:
+            candidates = [i for i, item in enumerate(snapshot.metadata) if metadata_filter(item)]
+            if not candidates:
+                return []
+
         tokenized_query = self.preprocessor.tokenize(query)
+        count = len(snapshot.documents)
+        bm25_scores = self._scoped_bm25(
+            snapshot.bm25, tokenized_query, range(count) if candidates is None else candidates,
+        )
 
-        # 1. BM25 分数
-        bm25_scores = self.bm25_model.get_scores(tokenized_query)
-
-        # 2. FAISS 向量相似度分数（限制搜索上限以提升性能）
-        if FAISS_AVAILABLE and self.dense_embedder.index is not None:
-            faiss_k = min(len(self.documents), 100)  # FAISS 搜索上限 100
-            dense_indices, dense_scores = self.dense_embedder.search(query, top_k=faiss_k)
-            # 将向量分数映射到文档索引（稀疏映射）
-            dense_vec = np.zeros(len(self.documents), dtype=np.float32)
-            for idx, score in zip(dense_indices, dense_scores):
-                if 0 <= idx < len(self.documents) and score > 0:
-                    dense_vec[idx] = score
-            dense_scores = dense_vec
+        dense = snapshot.dense
+        if not FAISS_AVAILABLE or dense.index is None:
+            dense_scores = np.zeros_like(bm25_scores)
+        elif candidates is not None and dense.embedding_matrix is not None:
+            # 已归一化的文档向量可直接计算内积，分批取行避免复制整份向量矩阵。
+            vector = dense._compute_single_embedding(query)
+            dense_scores = np.empty(len(candidates), dtype=np.float32)
+            for start in range(0, len(candidates), 1024):
+                batch = candidates[start:start + 1024]
+                dense_scores[start:start + len(batch)] = dense.embedding_matrix[batch] @ vector
+            np.maximum(dense_scores, 0, out=dense_scores)
         else:
-            dense_scores = np.zeros(len(self.documents))
+            # 无范围限制时保持原有搜索上限。旧磁盘索引可能只有 FAISS 文件。
+            limit = count if candidates is not None else min(count, 100)
+            indices, scores = dense.search(query, top_k=limit)
+            dense_scores = np.zeros(count, dtype=np.float32)
+            for idx, score in zip(indices, scores):
+                if 0 <= idx < count and score > 0:
+                    dense_scores[idx] = score
+            if candidates is not None:
+                dense_scores = dense_scores[candidates]
 
         # 归一化分数到 [0, 1] 范围
         bm25_norm = self._normalize_scores(bm25_scores)
@@ -331,19 +411,23 @@ class HybridRetriever:
         top_indices = np.argsort(final_scores)[::-1][:top_k]
 
         results = []
-        for idx in top_indices:
-            if final_scores[idx] > 0:
-                metadata = self.doc_metadata[idx].copy()
-                metadata['content'] = self.documents[idx]
+        for rank in top_indices:
+            if final_scores[rank] > 0:
+                idx = candidates[rank] if candidates is not None else rank
+                metadata = snapshot.metadata[idx].copy()
+                metadata['content'] = snapshot.documents[idx]
                 metadata['index'] = int(idx)
                 # 添加各路分数详情
                 metadata['scores'] = {
-                    'bm25': float(bm25_norm[idx]),
-                    'dense': float(dense_norm[idx]),
-                    'final': float(final_scores[idx])
+                    'bm25': float(bm25_norm[rank]),
+                    'dense': float(dense_norm[rank]),
+                    'final': float(final_scores[rank])
                 }
-                results.append((metadata, float(final_scores[idx])))
+                results.append((metadata, float(final_scores[rank])))
 
+        # 模型调用期间可能发生重建，不能把失效的表继续送入当前请求。
+        if snapshot is not self._snapshot:
+            return []
         logger.info(f"检索到 {len(results)} 个相关文档 (BM25+FAISS)")
         return results
 
@@ -361,7 +445,8 @@ class HybridRetriever:
         if len(scores) == 0:
             return np.asarray(scores)
 
-        min_score = np.min(scores)
+        # 所选库的文档可能全部命中，仍以零为基准，避免最小正分被当作未命中。
+        min_score = min(0, np.min(scores))
         max_score = np.max(scores)
 
         if max_score == min_score:
@@ -377,9 +462,8 @@ class HybridRetriever:
             document: 文档内容
             metadata: 文档元数据
         """
-        documents = [*self.documents, document]
-        metadata_items = [*self.doc_metadata, metadata or {}]
-        self.index_documents(documents, metadata_items)
+        with self._writer_lock:
+            self.index_documents([*self.documents, document], [*self.doc_metadata, metadata or {}])
 
     def remove_document(self, index: int):
         """
@@ -388,92 +472,68 @@ class HybridRetriever:
         Args:
             index: 文档索引
         """
-        if 0 <= index < len(self.documents):
-            documents = [doc for i, doc in enumerate(self.documents) if i != index]
-            metadata_items = [item for i, item in enumerate(self.doc_metadata) if i != index]
-            self.index_documents(documents, metadata_items)
+        with self._writer_lock:
+            if 0 <= index < len(self.documents):
+                documents = [doc for i, doc in enumerate(self.documents) if i != index]
+                metadata_items = [item for i, item in enumerate(self.doc_metadata) if i != index]
+                self.index_documents(documents, metadata_items)
 
     def get_document_count(self) -> int:
         """获取文档数量"""
         return len(self.documents)
 
     def save_index(self, directory: str) -> bool:
-        """
-        持久化索引到磁盘（BM25 模型 + 文档 + 元数据 + FAISS 索引）
-
-        Args:
-            directory: 保存目录路径
-
-        Returns:
-            bool: 是否成功
-        """
-        import json
-        import os
-
+        """原子保存手动导出的文档、元数据及对应向量，不与自动缓存混用。"""
         try:
-            os.makedirs(directory, exist_ok=True)
-            with open(os.path.join(directory, "documents.json"), "w", encoding="utf-8") as f:
-                json.dump({"documents": self.documents, "metadata": self.doc_metadata}, f, ensure_ascii=False)
-            if self.dense_embedder.index is not None:
-                import faiss
-                faiss.write_index(self.dense_embedder.index, os.path.join(directory, "faiss.index"))
-                if self.dense_embedder.embedding_matrix is not None:
-                    np.save(os.path.join(directory, "embedding_matrix.npy"), self.dense_embedder.embedding_matrix)
-            logger.info(f"索引已持久化到 {directory}")
+            with self._writer_lock:
+                snapshot = self._snapshot
+                dense = snapshot.dense
+                factory = dense.embedding_factory
+                manifest = {"documents": snapshot.documents, "metadata": snapshot.metadata}
+                vectors = np.empty((0, 0), dtype=np.float32)
+                if dense.embedding_matrix is not None and factory.cache_persistable:
+                    vectors = dense.embedding_matrix
+                    manifest["embedding"] = embedding_identity(factory)
+                save_arrays(
+                    Path(directory) / "hybrid-v1.npz",
+                    manifest=json.dumps(manifest, ensure_ascii=False), vectors=vectors,
+                )
             return True
-        except Exception as e:
-            logger.error(f"索引持久化失败：{e}")
+        except Exception as exc:
+            log_safe_exception("save_retrieval_index", exc, level="warning")
             return False
 
     def load_index(self, directory: str) -> bool:
-        """
-        从磁盘加载持久化的索引
-
-        Args:
-            directory: 索引目录路径
-
-        Returns:
-            bool: 是否成功加载
-        """
-        import json
-        import os
-
+        """旧版分文件索引无法校验模型或向量顺序，仅恢复其文档及 BM25。"""
         try:
-            docs_path = os.path.join(directory, "documents.json")
-            faiss_path = os.path.join(directory, "faiss.index")
-            if not os.path.exists(docs_path):
-                return False
-            with open(docs_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            documents = data.get("documents")
-            metadata = data.get("metadata")
-            if not isinstance(documents, list) or not isinstance(metadata, list):
-                raise ValueError("索引缓存格式无效")
-            if len(documents) != len(metadata):
-                raise ValueError("索引缓存中的文档与元数据数量不一致")
-            self.documents = documents
-            self.doc_metadata = metadata
-            self.tokenized_docs = [self.preprocessor.tokenize(doc) for doc in self.documents]
-            self.bm25_model = (
-                BM25Okapi(self.tokenized_docs, k1=self.bm25_k1, b=self.bm25_b)
-                if self.tokenized_docs else None
-            )
-            self.dense_embedder.index = None
-            self.dense_embedder.embedding_matrix = None
-            self.dense_embedder.documents = self.documents
-            if os.path.exists(faiss_path) and FAISS_AVAILABLE:
-                import faiss
-                self.dense_embedder.index = faiss.read_index(faiss_path)
-                emb_path = os.path.join(directory, "embedding_matrix.npy")
-                if os.path.exists(emb_path):
-                    self.dense_embedder.embedding_matrix = np.load(emb_path)
-                    self.dense_embedder.embedding_dim = self.dense_embedder.embedding_matrix.shape[1]
-                if self.dense_embedder.index.ntotal != len(self.documents):
-                    raise ValueError("FAISS 索引与文档数量不一致")
-            logger.info(f"索引已从 {directory} 加载（{len(self.documents)} 个文档）")
-            return True
-        except Exception as e:
-            logger.error(f"索引加载失败：{e}")
+            with self._writer_lock:
+                path = Path(directory) / "hybrid-v1.npz"
+                vectors = None
+                if path.is_file():
+                    with np.load(path, allow_pickle=False) as archive:
+                        data = json.loads(archive["manifest"].item())
+                        vectors = archive["vectors"]
+                else:
+                    legacy = Path(directory) / "documents.json"
+                    if not legacy.is_file():
+                        return False
+                    data = json.loads(legacy.read_text(encoding="utf-8"))
+                docs, metadata = data["documents"], data["metadata"]
+                if (not isinstance(docs, list) or not isinstance(metadata, list)
+                        or len(docs) != len(metadata) or not all(isinstance(d, str) for d in docs)
+                        or not all(isinstance(m, dict) for m in metadata)):
+                    raise ValueError("索引文档或元数据格式无效")
+                candidate = self._prepare_index(docs, metadata)
+                dense = candidate.dense
+                if (vectors is not None and FAISS_AVAILABLE and dense.index_type
+                        and data.get("embedding") == embedding_identity(dense.embedding_factory)):
+                    if vectors.shape != (len(docs), dense.embedding_factory._get_embedding_dim()):
+                        raise ValueError("索引向量与当前模型维度不匹配")
+                    dense.build_from_vectors(docs, vectors)
+                self._snapshot = candidate
+                return True
+        except Exception as exc:
+            log_safe_exception("load_retrieval_index", exc, level="warning")
             return False
 
 
@@ -506,8 +566,21 @@ class KnowledgeRetriever:
         self.few_shot_top_k = config.get('few_shot_top_k', 3)
         self.few_shot_min_similarity = config.get('few_shot_min_similarity', 0.5)
         self.history_index: Optional[faiss.IndexFlatIP] = None
-        self.history_embeddings: List[np.ndarray] = []
+        self.history_embeddings: list[np.ndarray] | np.ndarray = []
         self.history_records: List[Dict] = []  # 存储成功历史记录
+        self._history_lock = RLock()
+        self._history_capacity = 100
+        self._history_reader: Callable[..., List[Dict]] | None = None
+
+    def bind_few_shot_history(
+        self, reader: Callable[..., List[Dict]], *, capacity: int, dialect: str, governed: bool,
+    ) -> None:
+        """每次检索都从应用库复核示例，其他进程删改记录后同样生效。"""
+        with self._history_lock:
+            self._history_reader = reader
+            self._history_capacity = min(100, capacity)
+            self._history_dialect = dialect
+            self._history_governed = governed
 
     def build_index(self, knowledge_nodes: List[Dict]):
         """
@@ -545,108 +618,154 @@ class KnowledgeRetriever:
         self.retriever.index_documents(documents, metadata)
         logger.info(f"知识库索引构建完成，共 {len(documents)} 个节点")
 
+    @staticmethod
+    def _eligible_example(record: Dict, identity: GovernedHistoryIdentity | None) -> bool:
+        if (
+            record.get('validation_status') != 'success'
+            or record.get('execution_status') != 'success'
+            or not record.get('user_query')
+            or not record.get('generated_sql')
+        ):
+            return False
+        if identity is not None:
+            return identity.matches(record)
+        return (
+            not record.get('is_live_target')
+            and not record.get('governance_validated')
+            and all(record.get(field) is None for field in (
+                'semantic_datasource', 'semantic_dialect', 'semantic_version', 'semantic_content_sha256',
+            ))
+        )
+
+    def _replace_history(self, records: List[Dict]) -> None:
+        """在锁内成对替换记录与索引，复用未变问题的向量。"""
+        records = records[:self._history_capacity]
+        if not records or not FAISS_AVAILABLE:
+            self.history_index = None
+            self.history_embeddings = []
+            self.history_records = []
+            return
+        if records == self.history_records:
+            return
+        vectors = {
+            row['user_query']: embedding
+            for row, embedding in zip(self.history_records, self.history_embeddings)
+        }
+        queries = [r['user_query'] for r in records]
+        missing = list(dict.fromkeys(q for q in queries if q not in vectors))
+        if missing:
+            new = (
+                [self.embedding_factory.get_embedding(missing[0])] if len(missing) == 1
+                else self.embedding_factory.get_embeddings_batch(missing)
+            )
+            vectors.update(zip(missing, new, strict=True))
+        dimension = len(vectors[queries[0]])
+        embeddings = np.array([
+            vectors[q] if len(vectors[q]) == dimension
+            else self.embedding_factory._coerce_embedding_dim(vectors[q], dimension)
+            for q in queries
+        ], dtype=np.float32)
+        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+        embeddings /= np.where(norms == 0, 1, norms)
+        index = faiss.IndexFlatIP(dimension)
+        index.add(embeddings)
+        self.history_records = records
+        self.history_embeddings = embeddings
+        self.history_index = index
+
     def build_few_shot_index(
         self,
         history_records: List[Dict],
         *,
         governance_identity: GovernedHistoryIdentity | None = None,
     ):
-        """
-        从历史成功记录构建 Few-Shot 示例索引
+        """重建成功示例池，普通模式不接受带治理身份的记录。"""
+        with self._history_lock:
+            self._replace_history([
+                r for r in history_records if self._eligible_example(r, governance_identity)
+            ])
 
-        Args:
-            history_records: 历史记录列表，每条记录包含 user_query 和 generated_sql
-        """
-        self.history_index = None
-        self.history_embeddings = []
-        self.history_records = []
-
-        if not FAISS_AVAILABLE:
-            logger.warning("FAISS 不可用，无法构建 Few-Shot 索引")
-            return
-
-        # 筛选成功的记录
-        successful_records = [
-            r for r in history_records
-            if r.get('validation_status') == 'success'
-            and r.get('execution_status') == 'success'
-            and (
-                governance_identity is None
-                or governance_identity.matches(r)
+    def _read_history(
+        self, dialect: str | None, target_database_id: str | None,
+        identity: GovernedHistoryIdentity | None,
+    ) -> List[Dict]:
+        """两次复核均使用本次请求的方言、来源或治理身份。"""
+        if identity is not None:
+            rows = self._history_reader(
+                limit=self._history_capacity, **identity.storage_fields(validated=True)
             )
-        ]
+        else:
+            rows = self._history_reader(
+                limit=self._history_capacity, dialect=dialect or self._history_dialect,
+                target_database_id=target_database_id,
+            )
+        return [r for r in rows if self._eligible_example(r, identity)]
 
-        if len(successful_records) < 1:
-            logger.warning("没有成功的历史记录，无法构建 Few-Shot 索引")
-            return
+    @staticmethod
+    def _example_key(record: Dict) -> tuple:
+        return record['id'], record['user_query'], record['generated_sql']
 
-        logger.info(f"构建 Few-Shot 索引：{len(successful_records)} 条成功历史记录")
-
-        self.history_records = successful_records
-        queries = [r.get('user_query', '') for r in successful_records]
-
-        # 计算查询的 Embedding
-        import faiss
-        embeddings = self.embedding_factory.get_embeddings_batch(queries)
-
-        # L2 归一化
-        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
-        norms[norms == 0] = 1
-        embeddings = embeddings / norms
-        self.history_embeddings = embeddings
-
-        # 构建 FAISS 索引
-        emb_dim = embeddings.shape[1]
-        self.history_index = faiss.IndexFlatIP(emb_dim)
-        self.history_index.add(embeddings)
-
-        logger.info(f"Few-Shot 索引构建完成，维度={emb_dim}")
-
-    def retrieve_few_shot_examples(self, query: str, top_k: Optional[int] = None) -> List[Dict]:
-        """
-        检索最相似的 Few-Shot 示例
-
-        Args:
-            query: 当前查询
-            top_k: 返回数量，默认使用配置的 few_shot_top_k
-
-        Returns:
-            List[Dict]: 历史 Q&A 示例列表
-        """
-        if not FAISS_AVAILABLE or self.history_index is None:
-            logger.warning("Few-Shot 索引未构建，返回空示例")
-            return []
-
+    def retrieve_few_shot_examples(
+        self, query: str, top_k: Optional[int] = None, *, dialect: str | None = None,
+        target_database_id: str | int | None = None,
+        governance_identity: GovernedHistoryIdentity | None = None,
+    ) -> List[Dict]:
+        """按本次请求的历史快照检索。索引与记录一并读取，避免并发切库时错配。"""
         k = self.few_shot_top_k if top_k is None else top_k
-        if k <= 0 or not query or not query.strip():
+        if not FAISS_AVAILABLE or k <= 0 or not query or not query.strip():
             return []
-        k = min(k, len(self.history_records))
-
-        # 计算查询向量
+        target = str(target_database_id) if target_database_id is not None else None
+        reader = getattr(self, '_history_reader', None)
+        if reader is not None:
+            with self._history_lock:
+                if self._history_governed != (governance_identity is not None):
+                    return []
+                if self._history_governed and not self.history_records:
+                    return []
+                rows = self._read_history(dialect, target, governance_identity)
+                if governance_identity is not None:
+                    # 仅剔除本进程已晋升的失效记录，禁止从审计表重新晋升。
+                    valid = {self._example_key(r) for r in rows}
+                    rows = [
+                        r for r in self.history_records
+                        if governance_identity.matches(r) and self._example_key(r) in valid
+                    ]
+                self._replace_history(rows)
+                index, records = self.history_index, self.history_records
+        else:
+            index, records = self.history_index, self.history_records
+        if index is None:
+            return []
         query_embedding = self.embedding_factory._coerce_embedding_dim(
-            self.embedding_factory.get_embedding(query), self.history_index.d
+            self.embedding_factory.get_embedding(query), index.d
         )
         norm = np.linalg.norm(query_embedding)
         if norm > 0:
             query_embedding = query_embedding / norm
 
-        # 搜索
-        scores, indices = self.history_index.search(
-            query_embedding.reshape(1, -1),
-            k
-        )
-
+        # 向量生成期间其他窗口可能删除、淘汰或修订示例。复核只缩小本次候选集，
+        # 避免把新内容配上旧向量，也不能覆盖另一请求刚切换的缓存。
+        scores, indices = index.search(query_embedding.reshape(1, -1), len(records))
+        valid = None
+        if reader is not None:
+            with self._history_lock:
+                if self._history_reader is not reader:
+                    return []
+                rows = self._read_history(dialect, target, governance_identity)
+                valid = {self._example_key(r) for r in rows}
+                if self.history_records is records:
+                    self._replace_history([r for r in records if self._example_key(r) in valid])
         examples = []
         for idx, score in zip(indices[0], scores[0]):
             if (
-                0 <= idx < len(self.history_records)
+                0 <= idx < len(records)
                 and score >= self.few_shot_min_similarity
+                and records[idx].get('target_database_id') == target
+                and (valid is None or self._example_key(records[idx]) in valid)
             ):
-                record = self.history_records[idx].copy()
-                record['similarity_score'] = float(score)
-                examples.append(record)
-
-        logger.info(f"检索到 {len(examples)} 个 Few-Shot 示例")
+                examples.append(dict(records[idx], similarity_score=float(score)))
+                if len(examples) == k:
+                    break
         return examples
 
     def add_history_record(
@@ -655,65 +774,27 @@ class KnowledgeRetriever:
         *,
         governance_identity: GovernedHistoryIdentity | None = None,
     ):
-        """
-        添加单条历史记录到 Few-Shot 索引
-
-        Args:
-            record: 历史记录，包含 user_query 和 generated_sql
-        """
-        if not FAISS_AVAILABLE:
+        """增量晋升成功记录。最多缓存最近 100 条，且不超过历史保留上限。"""
+        if not FAISS_AVAILABLE or not self._eligible_example(record, governance_identity):
             return
-
-        # 只添加成功的记录
-        if (
-            record.get('validation_status') != 'success'
-            or record.get('execution_status') != 'success'
-            or (
-                governance_identity is not None
-                and not governance_identity.matches(record)
-            )
-        ):
-            return
-
-        record_id = record.get('id')
-        if record_id is not None and any(
-            existing.get('id') == record_id for existing in self.history_records
-        ):
-            return
-
-        # 计算 Embedding
-        query = record.get('user_query', '')
-        if not query:
-            return
-        embedding = self.embedding_factory.get_embedding(query)
-        if self.history_index is not None:
-            embedding = self.embedding_factory._coerce_embedding_dim(
-                embedding, self.history_index.d
-            )
-        norm = np.linalg.norm(embedding)
-        if norm > 0:
-            embedding = embedding / norm
-
-        # 添加到索引
-        if self.history_index is None:
-            import faiss
-            emb_dim = embedding.shape[0]
-            self.history_index = faiss.IndexFlatIP(emb_dim)
-            self.history_embeddings = []
-            self.history_records = []
-        self.history_index.add(embedding.reshape(1, -1))
-        # 兼容 numpy 数组和列表
-        if isinstance(self.history_embeddings, np.ndarray):
-            self.history_embeddings = np.vstack([self.history_embeddings, embedding])
-        else:
-            self.history_embeddings.append(embedding)
-        self.history_records.append(record)
-
-        logger.debug(f"添加历史记录到 Few-Shot 索引，当前共 {len(self.history_records)} 条")
+        # 查询结果和检索上下文不参与示例排序，也不驻留内存。
+        example = {key: record.get(key) for key in (
+            'id', 'user_query', 'generated_sql', 'validation_status', 'execution_status',
+            'target_database_id', 'semantic_datasource', 'semantic_dialect',
+            'semantic_version', 'semantic_content_sha256', 'governance_validated',
+        )}
+        if 'tenant_id' in record:
+            example['tenant_id'] = record['tenant_id']
+        with self._history_lock:
+            others = [
+                r for r in self.history_records
+                if record.get('id') is None or r.get('id') != record['id']
+            ]
+            self._replace_history([example, *others])
 
     def retrieve(self, query: str, top_k: int = 5,
                 node_type_filter: Optional[str] = None,
-                database_id_filter: Optional[int] = None) -> List[Tuple[Dict, float]]:
+                database_id_filter: str | int | None = None) -> List[Tuple[Dict, float]]:
         """
         检索知识库
 
@@ -728,26 +809,34 @@ class KnowledgeRetriever:
         """
         if top_k <= 0:
             return []
-        results = self.retriever.search(query, top_k * 2)  # 先多取一些
+        if database_id_filter is not None and type(database_id_filter) not in (str, int):
+            return []
+        if not node_type_filter and database_id_filter is None:
+            return self.retriever.search(query, top_k)
 
-        # 过滤
-        if node_type_filter:
-            results = [(m, s) for m, s in results
-                      if m.get('node_type') == node_type_filter]
+        def matches(item: Dict) -> bool:
+            if node_type_filter and item.get('node_type') != node_type_filter:
+                return False
+            # db_id 仅兼容没有 database_id 的旧文档，不能覆盖明确的归属。
+            source = item.get('database_id')
+            if source is None:
+                source = item.get('db_id')
+            # SQLite 和图谱都可能使用整数 0。Python 中 False 和 0.0 也与 0 相等。
+            return database_id_filter is None or (
+                type(source) is type(database_id_filter) and source == database_id_filter
+            )
 
-        # 按数据库 ID 过滤
-        if database_id_filter is not None:
-            results = [(m, s) for m, s in results
-                      if m.get('database_id') == database_id_filter or m.get('db_id') == database_id_filter]
+        return self.retriever.search(query, top_k, metadata_filter=matches)
 
-        # 返回 top_k
-        return results[:top_k]
-
-    def retrieve_all(self, query: str, top_k: int = 5, database_id: Optional[int] = None) -> List[Tuple[Dict, float]]:
+    def retrieve_all(self, query: str, top_k: int = 5, database_id: str | int | None = None) -> List[Tuple[Dict, float]]:
         """检索所有类型的节点"""
         return self.retrieve(query, top_k, database_id_filter=database_id)
 
-    def get_few_shot_examples_formatted(self, query: str, top_k: int = 3) -> str:
+    def get_few_shot_examples_formatted(
+        self, query: str, top_k: int = 3, *, dialect: str | None = None,
+        target_database_id: str | int | None = None,
+        governance_identity: GovernedHistoryIdentity | None = None,
+    ) -> str:
         """
         获取格式化的 Few-Shot 示例字符串，用于注入 Prompt
 
@@ -758,7 +847,10 @@ class KnowledgeRetriever:
         Returns:
             str: 格式化的示例字符串
         """
-        examples = self.retrieve_few_shot_examples(query, top_k)
+        examples = self.retrieve_few_shot_examples(
+            query, top_k, dialect=dialect, target_database_id=target_database_id,
+            governance_identity=governance_identity,
+        )
 
         if not examples:
             return "暂无历史示例"

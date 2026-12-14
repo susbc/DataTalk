@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -41,6 +43,54 @@ def registry(base_url):
     return RemoteAgentRegistry({
         "metadata_qa_agent": RemoteAgentRegistration("metadata_qa_agent", base_url, AGENT_VERSION)
     })
+
+
+@pytest.mark.asyncio
+async def test_initial_task_commit_precedes_events_and_domain_query():
+    from core.a2a_agents.contracts import make_send_request
+    from core.a2a_agents.server import MetadataAgentExecutor
+
+    oidc = LocalOIDC()
+    op = stable_metadata_task_id(request())
+    identity = oidc.verifier().verify(oidc.issue(op, "first-save"))
+    params = make_send_request(request(), task_id=op)
+    params.message.task_id = remote_task_id(identity.tenant_id, op)
+    ctx = SimpleNamespace(
+        call_context=SimpleNamespace(state={"delegation": identity}),
+        _request=params, current_task=None,
+        task_id=params.message.task_id, context_id=params.message.context_id,
+    )
+    domain = FakeMetadata()
+    store = AsyncMock()
+    store.save.side_effect = OSError("write failed")
+    executor = MetadataAgentExecutor(
+        MetadataQAAgent(AgentContext(metadata_service=domain)), task_store=store,
+    )
+    queue = AsyncMock()
+    with pytest.raises(OSError, match="write failed"):
+        await executor.execute(ctx, queue)
+    store.save.assert_awaited_once()
+    queue.enqueue_event.assert_not_awaited()
+    assert not domain.calls
+
+
+@pytest.mark.asyncio
+async def test_loopback_agent_uses_a_direct_connection(monkeypatch):
+    oidc = LocalOIDC()
+    app = build_metadata_a2a_application(
+        MetadataQAAgent(AgentContext(metadata_service=FakeMetadata())),
+        base_url="http://127.0.0.1", verifier=oidc.verifier(),
+    )
+    with running_uvicorn(app) as (base_url, _):
+        app.state.agent_card.supported_interfaces[0].url = f"{base_url}/rpc"
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+        monkeypatch.setenv("NO_PROXY", "example.invalid")
+        client = AsyncMetadataA2AClient(registry(base_url), oidc.issue)
+        try:
+            result = await client.execute(request(), run_id="local-direct")
+            assert result.status.value == "completed"
+        finally:
+            await client.close()
 
 
 def test_duplicate_submission_returns_original_task_and_rejects_binding_changes():

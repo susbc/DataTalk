@@ -1,9 +1,11 @@
 """
 关系推断器
 """
+from collections import Counter
 from typing import List
 from loguru import logger
 
+from ..extractors.base import BaseExtractor
 from ..models import SchemaExtractResult, RelationshipIR
 from core.llm_factory import create_llm
 
@@ -13,7 +15,7 @@ PROMPT = """分析以下数据库表结构，推断表之间的主外键关系�
 表结构：
 {schema_info}
 
-以 JSON 数组输出：[{"from_table": "表 A", "from_column": "字段", "to_table": "表 B", "to_column": "id"}]
+以 JSON 数组输出：[{{"from_table": "表 A", "from_column": "字段", "to_table": "表 B", "to_column": "id"}}]
 """
 
 
@@ -28,9 +30,12 @@ class RelationInferencer:
         if result.relationships:
             return result.relationships
 
+        # 模型只返回裸表名。重名表不能安全地解析，交由显式映射处理。
+        counts = Counter(t.name for t in result.tables)
+        tables = {t.name: t for t in result.tables if counts[t.name] == 1}
         schema_info = "\n".join([
             f"- {t.name}: {[c.name + ('[PK]' if c.is_primary_key else '') for c in t.columns[:10]]}"
-            for t in result.tables
+            for t in tables.values()
         ])
         prompt = PROMPT.format(schema_info=schema_info)
 
@@ -47,45 +52,30 @@ class RelationInferencer:
             data = json.loads(json_match.group() if json_match else content)
 
             relationships = []
-            for rel_data in data:
-                from_table = rel_data.get("from_table")
-                to_table = rel_data.get("to_table")
-                from_tbl = next((t for t in result.tables if t.name == from_table), None)
-                to_tbl = next((t for t in result.tables if t.name == to_table), None)
-
-                if from_tbl and to_tbl:
-                    rel = RelationshipIR(
-                        from_database=from_tbl.database, from_table=from_table,
-                        from_column=rel_data.get("from_column", "id"),
-                        to_database=to_tbl.database, to_table=to_table,
-                        to_column=rel_data.get("to_column", "id"),
-                        relationship_type="foreign_key", join_type="LEFT JOIN"
-                    )
-                    relationships.append(rel)
+            seen = set()
+            for row in data:
+                left = tables.get(row.get("from_table"))
+                right = tables.get(row.get("to_table"))
+                if not left or not right or left is right:
+                    continue
+                if (left.database, left.database_id) != (right.database, right.database_id):
+                    continue
+                source, target = row.get("from_column"), row.get("to_column")
+                key = (left.name, source, right.name, target)
+                if key in seen or source not in {c.name for c in left.columns} or target not in {c.name for c in right.columns}:
+                    continue
+                seen.add(key)
+                relationships.append(RelationshipIR(
+                    from_database=left.database, from_database_id=left.database_id,
+                    from_table=left.name, from_column=source,
+                    to_database=right.database, to_database_id=right.database_id,
+                    to_table=right.name, to_column=target,
+                ))
             return relationships
 
-        except Exception as e:
-            logger.error(f"LLM 推断关系失败：{e}")
-            return self._fallback(result)
-
-    def _fallback(self, result: SchemaExtractResult) -> List[RelationshipIR]:
-        relationships = []
-        for table in result.tables:
-            for col in table.columns:
-                if col.name.endswith('_id') and not col.is_primary_key:
-                    potential_ref = col.name[:-3]
-                    for target in result.tables:
-                        if potential_ref.lower() in target.name.lower():
-                            rel = RelationshipIR(
-                                from_database=table.database, from_table=table.name,
-                                from_column=col.name,
-                                to_database=table.database, to_table=target.name,
-                                to_column='id',
-                                relationship_type="foreign_key", join_type="LEFT JOIN"
-                            )
-                            relationships.append(rel)
-                            break
-        return relationships
+        except Exception as exc:
+            logger.warning("模型推断关系失败 ({})", type(exc).__name__)
+            return BaseExtractor._infer_relationships_from_schema(result)
 
 
 def infer_relationships(result: SchemaExtractResult, **kwargs) -> List[RelationshipIR]:

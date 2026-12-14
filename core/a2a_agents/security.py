@@ -1,6 +1,8 @@
 """OIDC/JWT 验证与受限身份委派；不将 Agent Card 当作授权凭证。"""
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import time
 from contextvars import ContextVar
@@ -36,7 +38,14 @@ class DelegationIdentity:
 
     @property
     def owner(self) -> str:
-        return f"{self.tenant_id}:{self.user_subject}"
+        """同一运行中的有效委派。令牌刷新和操作 ID 到远端 Task ID 的切换不改变所有者。"""
+        binding = [
+            "datatalk-delegation-v1", self.issuer, self.audience, self.tenant_id,
+            self.user_subject, self.service_subject, self.run_id, sorted(self.scopes),
+            sorted(self.allowed_databases), sorted(self.allowed_tables),
+            sorted(self.allowed_datasources), self.allow_global_graph_stats,
+        ]
+        return hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
 
 
 # 仅在线程上下文内传递当前令牌；不进入 Message、Task、Checkpoint 或日志。

@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from loguru import logger
 
+from ..chain.prompts import IncrementalSQLQuery
 from ..chain.sql_chain import QueryRewriteChain, SQLGenerationChain
 from ..config_validation import RuntimeConfigurationError, validate_history_max_records
 from ..history.identity import GovernedHistoryIdentity
@@ -51,6 +52,7 @@ class _GovernedHistoryBinding:
     identity: GovernedHistoryIdentity
     validation_succeeded: bool
     expires_at: float
+    target_database_id: str | None
 
 
 class SQLGenerator:
@@ -77,6 +79,20 @@ class SQLGenerator:
             self.config.get('history_max_records', 1000),
             key="history_max_records",
         )
+        reader = getattr(db_client, 'get_successful_history_for_few_shot', None)
+        if (
+            isinstance(knowledge_retriever, KnowledgeRetriever)
+            and callable(reader)
+            and self.config.get('few_shot_enabled', True)
+        ):
+            db_capacity = getattr(db_client, 'history_max_records', None)
+            capacity = min(history_capacity, db_capacity) if isinstance(db_capacity, int) else history_capacity
+            knowledge_retriever.bind_few_shot_history(
+                reader,
+                capacity=capacity,
+                dialect=self.config.get('sql_dialect', 'sqlite'),
+                governed=correctness_pipeline is not None,
+            )
         binding_ttl = self.config.get(
             'governed_history_binding_ttl_seconds', 900
         )
@@ -110,13 +126,13 @@ class SQLGenerator:
 
     def _prepare_query_sync(self, user_query: str) -> str:
         """查询改写（同步版本，避免 asyncio.run 事件循环冲突）"""
-        if self.rewrite_chain:
+        if self.rewrite_chain and not isinstance(user_query, IncrementalSQLQuery):
             return self.rewrite_chain.rewrite(user_query)
         return user_query
 
     async def _prepare_query_async(self, user_query: str) -> str:
         """异步改写查询。"""
-        if self.rewrite_chain:
+        if self.rewrite_chain and not isinstance(user_query, IncrementalSQLQuery):
             return await self.rewrite_chain.rewrite_async(user_query)
         return user_query
 
@@ -129,8 +145,8 @@ class SQLGenerator:
             if target is None or (target_dialect and target_dialect != target[0]):
                 raise LiveDbError("活体数据库身份与方言不匹配")
             return target[0], target_database_id
-        if target_dialect:
-            return target_dialect, target_database_id
+        if target_dialect or target_database_id is not None:
+            return target_dialect or self.config.get('sql_dialect', 'sqlite'), target_database_id
         if self.dialect_detector:
             return self.dialect_detector.detect_from_query(user_query)
         return self.config.get('sql_dialect', 'sqlite'), None
@@ -165,19 +181,65 @@ class SQLGenerator:
                 max_length=getattr(self.sql_chain, 'prompt_max_length', 4000),
             )
 
-    def _get_few_shot_examples(self, query: str) -> str:
-        """获取 Few-Shot 示例"""
-        if self.knowledge_retriever.history_index is None:
+    def _get_few_shot_examples(
+        self, query: str, *, dialect: str | None = None, target_database_id: str | int | None = None,
+        governance_identity: GovernedHistoryIdentity | None = None,
+    ) -> str:
+        """从当前查询的知识库和方言获取示例。索引异常时不回退旧示例。"""
+        retriever = self.knowledge_retriever
+        if retriever is None or not self.config.get('few_shot_enabled', True):
             return ""
-        return self.knowledge_retriever.get_few_shot_examples_formatted(
-            query, top_k=self.config.get('few_shot_top_k', 3)
+        top_k = self.config.get('few_shot_top_k', 3)
+        if not isinstance(retriever, KnowledgeRetriever):
+            # 独立的 MCP 适配器自行绑定检索源。
+            if retriever.history_index is None:
+                return ""
+            return retriever.get_few_shot_examples_formatted(query, top_k=top_k)
+        try:
+            return retriever.get_few_shot_examples_formatted(
+                query, top_k=top_k, dialect=dialect, target_database_id=target_database_id,
+                governance_identity=governance_identity,
+            )
+        except Exception as exc:
+            log_safe_exception("few_shot_retrieval", exc, level="warning")
+            return ""
+
+    def _prompt_examples(self, ctx: Dict, identity: GovernedHistoryIdentity | None) -> str:
+        """固定语义身份后，在发给模型前复核示例。"""
+        if not ctx.get('use_few_shot'):
+            return ""
+        return self._get_few_shot_examples(
+            ctx['final_query'], dialect=ctx['detected_dialect'],
+            target_database_id=ctx['detected_database_id'], governance_identity=identity,
         )
 
-    def _retrieve_knowledge(self, query: str, database_id: Optional[int]) -> List:
-        """检索知识库"""
-        results = self.knowledge_retriever.retrieve_all(
+    def _retrieve_knowledge(self, query: str, database_id: str | int | None, schema_info: Dict) -> List:
+        """索引仅提供候选和排名，表、字段及说明以这次读取的结构为准。"""
+        candidates = self.knowledge_retriever.retrieve_all(
             query, top_k=self.sql_chain.retrieval_top_k, database_id=database_id
         )
+        if not candidates:
+            return []
+        descriptions = {
+            (t["table_name"], None): t.get("table_comment") for t in schema_info.get("tables", [])
+        }
+        descriptions.update({
+            (c.get("table_name"), c["column_name"]): c.get("column_comment")
+            for c in schema_info.get("columns", []) if c.get("column_name")
+        })
+        results = []
+        for node, score in candidates:
+            source = node.get("database_id")
+            if database_id is not None and (source if source is not None else node.get("db_id")) != database_id:
+                continue
+            kind, name = node.get("node_type"), node.get("name")
+            if kind in ("table", "column"):
+                key = (name, None) if kind == "table" else (node.get("table_name"), name)
+                if key not in descriptions:
+                    continue
+                description = descriptions[key] or ""
+                node = {**node, "description": description, "content": f"{name} {description}".strip()}
+            results.append((node, score))
         logger.info(f"检索到 {len(results)} 个相关知识节点")
         return results
 
@@ -188,9 +250,13 @@ class SQLGenerator:
         retrieval_query: str,
         session_id: Optional[str],
         governance_identity: GovernedHistoryIdentity | None = None,
+        *,
+        dialect: str = "sqlite",
     ):
         """保存待执行历史；仅执行成功的记录才会进入 Few-Shot。"""
         if not self.db_client or not result.get('sql'):
+            return
+        if self.correctness_pipeline is None and not self.config.get('history_auto_save', True):
             return
         validation = result.get('validation')
         if validation:
@@ -208,6 +274,7 @@ class SQLGenerator:
             validation_status = 'pending'
             validation_error = result.get('error')
         if governance_identity is None:
+            live_target = parse_live_target(result.get('target_database_id'))
             history_id = self.db_client.save_sql_history(
                 user_query=user_query,
                 generated_sql=result['sql'],
@@ -216,6 +283,9 @@ class SQLGenerator:
                 retrieval_query=retrieval_query,
                 validation_status=validation_status,
                 validation_error=validation_error,
+                live_dialect=live_target[0] if live_target else None,
+                target_database_id=None if live_target else result.get('target_database_id'),
+                sql_dialect=dialect,
             )
         elif self._history_proof_issuer is not None:
             command = GovernedHistorySave(
@@ -261,6 +331,7 @@ class SQLGenerator:
                     generated_sql=result['sql'],
                     user_query=user_query,
                     identity=governance_identity,
+                    target_database_id=result.get('target_database_id'),
                 )
 
     def _identity_digest(self, domain: str, value: str) -> str:
@@ -269,12 +340,17 @@ class SQLGenerator:
             self._governed_history_digest_key, payload, "sha256"
         ).hex()
 
-    def _canonical_sql(self, sql: str) -> str | None:
+    @staticmethod
+    def _canonical_sql(sql: str, dialect: str) -> str | None:
         try:
             import sqlglot
 
-            dialect = self.sql_chain.dialect
-            return sqlglot.parse_one(sql, read=dialect).sql(dialect=dialect)
+            statement = sqlglot.parse_one(sql, read=dialect)
+            if dialect == "sqlite":
+                # SQLite 执行原文。按方言重写会合并 NUMERIC 和 REAL 等不同的类型，
+                # 使改过的查询结果被记入原 SQL 的历史。
+                return sql.strip().removesuffix(";").rstrip()
+            return statement.sql(dialect=dialect)
         except Exception:
             return None
 
@@ -286,8 +362,9 @@ class SQLGenerator:
         generated_sql: str,
         user_query: str,
         identity: GovernedHistoryIdentity,
+        target_database_id: str | int | None,
     ) -> None:
-        canonical_sql = self._canonical_sql(generated_sql)
+        canonical_sql = self._canonical_sql(generated_sql, identity.dialect)
         if canonical_sql is None:
             return
         now = self._clock()
@@ -298,6 +375,7 @@ class SQLGenerator:
             identity=identity,
             validation_succeeded=True,
             expires_at=now + self._governed_history_binding_ttl_seconds,
+            target_database_id=str(target_database_id) if target_database_id is not None else None,
         )
         with self._governed_history_lock:
             self._prune_governed_history_bindings_locked(now)
@@ -339,11 +417,11 @@ class SQLGenerator:
         semantic_version: str | None,
         content_sha256: str | None,
         governance_identity: GovernedHistoryIdentity,
-    ) -> bool:
+    ) -> _GovernedHistoryBinding | None:
         """Consume a matching local capability; absence always fails closed."""
-        canonical_sql = self._canonical_sql(sql)
+        canonical_sql = self._canonical_sql(sql, governance_identity.dialect)
         if canonical_sql is None or not isinstance(user_query, str):
-            return False
+            return None
         expected_session = self._identity_digest("session", session_id)
         expected_sql = self._identity_digest("sql", canonical_sql)
         expected_question = self._identity_digest("question", user_query)
@@ -352,7 +430,7 @@ class SQLGenerator:
             self._prune_governed_history_bindings_locked(now)
             binding = self._governed_history_bindings.get(history_id)
             if binding is None:
-                return False
+                return None
             if (
                 not binding.validation_succeeded
                 or not compare_digest(binding.session_sha256, expected_session)
@@ -362,10 +440,10 @@ class SQLGenerator:
                 or binding.identity.semantic_version != semantic_version
                 or binding.identity.content_sha256 != content_sha256
             ):
-                return False
+                return None
             self._governed_history_bindings.pop(history_id, None)
             self._mark_governed_history_unavailable_locked(history_id)
-            return True
+            return binding
 
     def _promote_history_to_few_shot(
         self,
@@ -373,9 +451,12 @@ class SQLGenerator:
         *,
         expected_history: Mapping[str, Any],
         governance_identity: GovernedHistoryIdentity | None,
+        dialect: str,
     ) -> None:
         """将真实执行成功的历史记录加入 Few-Shot 索引。"""
         if governance_identity is not None:
+            if parse_live_target(expected_history.get('target_database_id')):
+                return
             promoted = dict(expected_history)
             promoted.update(
                 {
@@ -389,6 +470,9 @@ class SQLGenerator:
                 governance_identity=governance_identity,
             )
             return
+        # 普通活体目标不使用本地 Few-Shot，成功执行也不能写入该索引。
+        if expected_history.get('is_live_target') or dialect != 'sqlite':
+            return
         history = self.db_client.get_history_detail(history_id)
         if (
             isinstance(history, Mapping)
@@ -397,7 +481,7 @@ class SQLGenerator:
             and isinstance(history.get('generated_sql'), str)
             and isinstance(expected_history.get('generated_sql'), str)
             and self._same_sql(
-                history['generated_sql'], expected_history['generated_sql']
+                history['generated_sql'], expected_history['generated_sql'], dialect
             )
             and history.get('validation_status') == 'success'
             and history.get('execution_status') == 'success'
@@ -413,6 +497,8 @@ class SQLGenerator:
         user_query: str | None,
         semantic_version: str | None,
         content_sha256: str | None,
+        dialect: str,
+        live_dialect: str | None,
         governance_identity: GovernedHistoryIdentity | None = None,
     ) -> tuple[
         Mapping[str, Any] | None,
@@ -429,8 +515,14 @@ class SQLGenerator:
             return None, None, '执行历史与当前会话或 SQL 不匹配'
         if history.get('validation_status') != 'success':
             return None, None, '执行历史未通过校验'
+        marker = history.get('is_live_target')
+        if (self.correctness_pipeline is None or marker is not None) and (
+            bool(marker) != bool(live_dialect)
+            or (live_dialect and history.get('sql_dialect') != live_dialect)
+        ):
+            return None, None, '执行历史与当前数据库目标不匹配'
         stored_sql = history.get('generated_sql')
-        if not isinstance(stored_sql, str) or not self._same_sql(stored_sql, sql):
+        if not isinstance(stored_sql, str) or not self._same_sql(stored_sql, sql, dialect):
             return None, None, '执行历史与当前会话或 SQL 不匹配'
 
         identity = None
@@ -460,13 +552,15 @@ class SQLGenerator:
                 content_sha256=content_sha256,
                 governance_identity=identity,
             )
-            if local_binding is not True:
+            if local_binding is None:
                 return None, None, '执行历史与当前治理上下文不匹配'
+            # 治理示例的知识库身份仅取自本进程已消费的生成绑定。
+            history = dict(history, target_database_id=local_binding.target_database_id)
         return history, identity, None
 
-    def _same_sql(self, left: str, right: str) -> bool:
-        left_canonical = self._canonical_sql(left)
-        right_canonical = self._canonical_sql(right)
+    def _same_sql(self, left: str, right: str, dialect: str) -> bool:
+        left_canonical = self._canonical_sql(left, dialect)
+        right_canonical = self._canonical_sql(right, dialect)
         return left_canonical is not None and left_canonical == right_canonical
 
     def _history_context_error(
@@ -536,11 +630,13 @@ class SQLGenerator:
 
     def _validate_generation_result(self, result: Dict, dialect: str,
                                     allowed_tables: Optional[List[str]] = None,
-                                    allowed_schemas: Optional[List[str]] = None) -> Dict:
+                                    allowed_schemas: Optional[List[str]] = None,
+                                    visible_table_names: Optional[List[str]] = None,
+                                    *, require_scope_validation: bool = False) -> Dict:
         """为提取成功的 SQL 附加真实校验结果，供历史与 UI 复用。"""
         if result.get('status') != 'success' or not result.get('sql'):
             return result
-        if not self.config.get('sql_validation_enabled', True):
+        if not require_scope_validation and not self.config.get('sql_validation_enabled', True):
             return result
 
         sql = result['sql']
@@ -557,8 +653,11 @@ class SQLGenerator:
         else:
             result['validation'] = validate_sql(sql, dialect=dialect)
             if result['validation'].get('valid'):
-                if self.config.get('sql_scope_enforcement', True):
-                    scope_tables, scope_schemas = allowed_tables, allowed_schemas
+                if require_scope_validation or self.config.get('sql_scope_enforcement', True):
+                    scope_tables = (
+                        visible_table_names if visible_table_names is not None else allowed_tables
+                    )
+                    scope_schemas = allowed_schemas
                 else:
                     # R12: 同执行路径——scope off 仅跳过业务白名单，黑名单无条件生效。
                     scope_tables, scope_schemas = None, None
@@ -573,7 +672,19 @@ class SQLGenerator:
                     result['validation']['valid'] = False
                     result['validation']['execution_valid'] = False
                     result['validation']['errors'].extend(scope['errors'])
+                elif visible_table_names is not None:
+                    # 可见表名仅在当前请求校验使用，消息只携带 SQL 实际引用的可见表。
+                    result['allowed_tables'] = self._visible_references(visible_table_names, scope)
+        if not result['validation'].get('valid'):
+            errors = result['validation'].get('errors') or []
+            result['status'] = 'error'
+            result['error'] = errors[0] if errors else 'SQL 校验未通过'
         return result
+
+    @staticmethod
+    def _visible_references(names: List[str], scope: Dict[str, Any]) -> List[str]:
+        referenced = {name.rsplit('.', 1)[-1] for name in scope['tables']}
+        return sorted(name for name in names if name.lower() in referenced)
 
     def _attach_execution_scope(self, result: Dict, ctx: Dict[str, Any]) -> None:
         """将本次生成使用的 Schema 边界附在结果上，供执行阶段复核。"""
@@ -581,12 +692,25 @@ class SQLGenerator:
             table.get('table_name') or table.get('name')
             for table in ctx['schema_info'].get('tables', [])
         }
-        result['allowed_tables'] = sorted(name for name in tables if name)
         if parse_live_target(ctx.get('detected_database_id')):
             database = ctx['schema_info'].get('schema')
         else:
             database = getattr(self.db_client, 'database', None) if self.db_client else None
         result['allowed_schemas'] = [database] if database else []
+        # 治理模式下首次校验、自动修复和执行授权必须使用同一份表范围。
+        # 在首次校验前补入候选 SQL 引用、但无需向模型展示字段的可见关联表。
+        visible = ctx.get('visible_table_names')
+        sql = result.get('sql')
+        if (self.correctness_pipeline is not None and visible and sql
+                and len(sql) <= self.config.get('sql_max_length', 2000)):
+            scope = validate_query_scope(
+                sql, dialect=self._parse_dialect(ctx['detected_dialect']),
+                allowed_tables=visible, allowed_schemas=result['allowed_schemas'],
+                blocked_tables=self.config.get('sql_blocked_tables'),
+            )
+            if scope['valid']:
+                tables.update(self._visible_references(visible, scope))
+        result['allowed_tables'] = sorted(name for name in tables if name)
         result['target_database_id'] = ctx.get('detected_database_id')
 
     def _prepare_governed_context(
@@ -790,17 +914,25 @@ class SQLGenerator:
                                 use_few_shot: bool) -> Dict[str, Any]:
         """在查询改写完成后组装检索、Schema 与方言上下文。"""
         live_target = parse_live_target(detected_database_id)
+        visible_table_names = None
         if live_target:
             if self.live_manager is None or (live_target[1] is not None and self.correctness_pipeline is not None):
                 raise LiveDbError("活体数据库未装配或未绑定当前语义治理规则")
-            schema_info = self.live_manager.get_target_schema(detected_database_id)
+            schema_info = self.live_manager.get_target_schema(
+                detected_database_id,
+                user_query=final_query,
+                retrieval_top_k=getattr(self.sql_chain, 'retrieval_top_k', 5),
+            )
+            visible_table_names = schema_info.pop('visible_table_names', None)
             if not schema_info.get('tables'):
                 raise LiveDbError("活体数据库没有可用的表结构")
-            knowledge_results, few_shot_examples = [], ""
+            knowledge_results = []
         else:
-            knowledge_results = self._retrieve_knowledge(final_query, detected_database_id)
-            few_shot_examples = self._get_few_shot_examples(final_query) if use_few_shot else ""
             schema_info = self._get_schema_info(database_id=detected_database_id)
+            if (detected_database_id is not None and self.neo4j_client is not None
+                    and not schema_info.get('tables')):
+                raise ValueError("目标知识库没有可用的表结构")
+            knowledge_results = self._retrieve_knowledge(final_query, detected_database_id, schema_info)
         # 活体库品牌方言映射到协议母方言后再切换（prompts/解析共用 sql_chain.dialect）
         self._switch_dialect_if_needed(self._parse_dialect(detected_dialect))
         self._attach_lineage_notes(
@@ -809,8 +941,9 @@ class SQLGenerator:
             'final_query': final_query,
             'detected_dialect': detected_dialect,
             'detected_database_id': detected_database_id,
+            'visible_table_names': visible_table_names,
             'knowledge_results': knowledge_results,
-            'few_shot_examples': few_shot_examples,
+            'use_few_shot': use_few_shot and not live_target,
             'schema_info': schema_info,
         }
 
@@ -894,7 +1027,7 @@ class SQLGenerator:
                 schema_info=ctx['schema_info'],
                 knowledge_results=ctx['knowledge_results'],
                 session_id=session_id,
-                few_shot_examples=ctx['few_shot_examples'],
+                few_shot_examples=self._prompt_examples(ctx, governance_identity),
                 conversation_context=conversation_context,
             )
             if self.correctness_pipeline is not None:
@@ -915,6 +1048,7 @@ class SQLGenerator:
                     self._parse_dialect(ctx['detected_dialect']),
                     result['allowed_tables'],
                     result['allowed_schemas'],
+                    visible_table_names=ctx.get('visible_table_names'),
                 )
         except Exception as exc:
             result = self._generation_failure_payload(
@@ -935,6 +1069,7 @@ class SQLGenerator:
                 ctx['final_query'],
                 session_id,
                 governance_identity,
+                dialect=ctx.get('detected_dialect', 'sqlite'),
             )
 
         return result
@@ -979,7 +1114,7 @@ class SQLGenerator:
                 schema_info=ctx['schema_info'],
                 knowledge_results=ctx['knowledge_results'],
                 session_id=session_id,
-                few_shot_examples=ctx['few_shot_examples'],
+                few_shot_examples=self._prompt_examples(ctx, governance_identity),
                 conversation_context=conversation_context,
             )
             if self.correctness_pipeline is not None:
@@ -1000,6 +1135,7 @@ class SQLGenerator:
                     self._parse_dialect(ctx['detected_dialect']),
                     result['allowed_tables'],
                     result['allowed_schemas'],
+                    visible_table_names=ctx.get('visible_table_names'),
                 )
         except Exception as exc:
             result = self._generation_failure_payload(
@@ -1020,6 +1156,7 @@ class SQLGenerator:
                 ctx['final_query'],
                 session_id,
                 governance_identity,
+                dialect=ctx.get('detected_dialect', 'sqlite'),
             )
 
         return result
@@ -1064,8 +1201,11 @@ class SQLGenerator:
                 return self._get_schema_from_live(database_id[5:])
             logger.warning("活体库 Schema 不可用：live_manager 未装配")
             return {'tables': [], 'columns': [], 'relationships': []}
-        if self.neo4j_client and getattr(self.neo4j_client, 'driver', None):
-            return self._get_schema_from_neo4j(database_id)
+        if self.neo4j_client is not None:
+            if getattr(self.neo4j_client, 'driver', None):
+                return self._get_schema_from_neo4j(database_id)
+            if database_id is not None:
+                return {'tables': [], 'columns': [], 'relationships': []}
         if self.db_client:
             return self._get_schema_from_db(database_id)
         return {'tables': [], 'columns': [], 'relationships': []}
@@ -1088,7 +1228,7 @@ class SQLGenerator:
                 # 同时兼容旧版 HAS_TABLE/HAS_COLUMN 与血缘 CONTAINS 结构。
                 tables_result = self.neo4j_client.execute_query("""
                     MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t:Table)
-                    WHERE d.database_id = $database_id OR d.id = $database_id
+                    WHERE d.database_id = $database_id OR (d.database_id IS NULL AND d.id = $database_id)
                     OPTIONAL MATCH (t)-[:HAS_COLUMN|CONTAINS]->(c:Column)
                     RETURN t.id as table_id, t.name as table_name,
                            coalesce(t.description, t.comment) as table_comment,
@@ -1114,19 +1254,25 @@ class SQLGenerator:
                         if col.get('column_name'):
                             all_columns.append(dict(col))
 
-                # CONNECTS 只保留与当前库表相关的业务关系。
+                # 两个端点都必须属于选定知识库。与知识库选择器一致，优先用 database_id。
                 rel_result = self.neo4j_client.execute_query("""
                     MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(scoped:Table)
-                    WHERE d.database_id = $database_id OR d.id = $database_id
+                    WHERE d.database_id = $database_id OR (d.database_id IS NULL AND d.id = $database_id)
                     WITH collect(DISTINCT scoped) AS scope_tables
                     MATCH (t1:Table)-[r:CONNECTS]->(t2:Table)
-                    WHERE t1 IN scope_tables OR t2 IN scope_tables
+                    WHERE t1 IN scope_tables AND t2 IN scope_tables
                     RETURN t1.name as from_table, t2.name as to_table,
                            r.relationship_type as type, r.join_type as join_type,
                            r.join_sql as join_sql, r.from_column as from_column,
                            r.to_column as to_column, r.weight as weight,
                            r.extra_condition as extra_condition
                 """, {"database_id": database_id})
+                # 两次查询之间图谱可能发生变化，只向模型展示本次表清单中已有的关系。
+                names = {table['table_name'] for table in tables}
+                rel_result = [
+                    rel for rel in rel_result or []
+                    if rel.get('from_table') in names and rel.get('to_table') in names
+                ]
             else:
                 tables_result = self.neo4j_client.execute_query("""
                     MATCH (t:Table)
@@ -1167,16 +1313,23 @@ class SQLGenerator:
                 'columns': all_columns,
                 'relationships': rel_result or []
             }
-        except Exception as e:
-            logger.warning(f"从 Neo4j 获取 Schema 失败：{e}，回退到 SQLite")
-            return self._get_schema_from_db(database_id)
+        except Exception as exc:
+            log_safe_exception("neo4j_schema_read", exc, level="warning")
+            # 显式选择的知识库不可用时，不能用 SQLite 同名表的字段替代。
+            if database_id is not None:
+                return {'tables': [], 'columns': [], 'relationships': []}
+            return self._get_schema_from_db()
 
     def _get_schema_from_db(self, database_id: Optional[int] = None) -> Dict:
         """从 SQLite 获取 Schema 信息"""
         if not self.db_client:
             return {'tables': [], 'columns': [], 'relationships': []}
 
-        tables = self.db_client.get_table_schema()
+        # 应用 SQLite 客户端一次读取表和字段。兼容只提供分表查询的外部适配器。
+        snapshot = self.db_client.get_schema_snapshot() if isinstance(self.db_client, SQLiteClient) else None
+        if snapshot is not None and (database_id is None or not self.neo4j_client):
+            return snapshot
+        tables = snapshot['tables'] if snapshot is not None else self.db_client.get_table_schema()
         if database_id is not None and self.neo4j_client:
             try:
                 result = self.neo4j_client.execute_query("""
@@ -1186,12 +1339,17 @@ class SQLGenerator:
                 table_names = [r["table_name"] for r in result]
                 tables = [t for t in tables if t['table_name'] in table_names]
             except Exception as e:
-                logger.warning(f"从 Neo4j 过滤表失败：{e}")
+                log_safe_exception("neo4j_schema_filter", e, level="warning")
+                return {'tables': [], 'columns': [], 'relationships': []}
 
-        all_columns = []
-        for table in tables:
-            columns = self.db_client.get_column_schema(table['table_name'])
-            all_columns.extend(columns)
+        if snapshot is not None:
+            names = {table['table_name'] for table in tables}
+            all_columns = [col for col in snapshot['columns'] if col['table_name'] in names]
+        else:
+            all_columns = [
+                col for table in tables
+                for col in self.db_client.get_column_schema(table['table_name'])
+            ]
 
         return {'tables': tables, 'columns': all_columns, 'relationships': []}
 
@@ -1217,6 +1375,8 @@ class SQLGenerator:
             if target is None or target[1] is not None:
                 return {'status': 'error', 'error': '所选活体数据库未授权直接执行 SQL', 'data': None}
             live_dialect = target[0]
+        # 用户可能在生成后切换会话或数据库，执行方言只取决于本条消息的目标。
+        execution_dialect = self._parse_dialect(live_dialect) if live_dialect else "sqlite"
 
         if self.correctness_pipeline is not None:
             if not user_query or not semantic_version or not content_sha256:
@@ -1280,6 +1440,8 @@ class SQLGenerator:
             else:
                 history, _history_identity, history_error = self._bound_history(
                     history_id,
+                    dialect=execution_dialect,
+                    live_dialect=live_dialect,
                     session_id=session_id,
                     sql=sql,
                     user_query=user_query,
@@ -1298,7 +1460,9 @@ class SQLGenerator:
         logger.info("准备执行 SQL：sql_id={}", text_fingerprint(sql))
 
         try:
-            safety_error = self._get_query_safety_error(sql, allowed_tables, allowed_schemas)
+            safety_error = self._get_query_safety_error(
+                sql, allowed_tables, allowed_schemas, dialect=execution_dialect
+            )
             if safety_error:
                 if history_id is not None and history is not None:
                     self._update_bound_history(
@@ -1316,7 +1480,7 @@ class SQLGenerator:
                     sql,
                     max_rows=max_rows,
                     timeout_ms=0,
-                    dialect=self._parse_dialect(live_dialect),
+                    dialect=execution_dialect,
                 )
                 try:
                     results, truncated = self.live_manager.execute(
@@ -1330,14 +1494,18 @@ class SQLGenerator:
                         )
                     return {'status': 'error', 'error': str(exc), 'data': None}
             else:
+                # SQLite 的超时由客户端看门狗实现。未配置时沿用客户端默认值。
+                timeout_ms = self.config.get('sql_query_timeout_ms')
                 constrained_sql = constrain_read_query(
                     sql,
                     max_rows=max_rows,
-                    timeout_ms=int(self.config.get('sql_query_timeout_ms', 10000)),
-                    dialect=self.sql_chain.dialect,
+                    dialect=execution_dialect,
                 )
+                options = {}
+                if timeout_ms is not None and isinstance(self.db_client, SQLiteClient):
+                    options["timeout_ms"] = timeout_ms
                 results, truncated = self.db_client.execute_query_limited(
-                    constrained_sql, max_rows=max_rows
+                    constrained_sql, max_rows=max_rows, **options
                 )
 
             if history_id is not None and history is not None:
@@ -1357,11 +1525,17 @@ class SQLGenerator:
                         'error': '执行记录状态更新失败',
                         'data': None,
                     }
-                self._promote_history_to_few_shot(
-                    history_id,
-                    expected_history=history,
-                    governance_identity=_history_identity,
-                )
+                if self.config.get('few_shot_enabled', True) and self.knowledge_retriever is not None:
+                    try:
+                        self._promote_history_to_few_shot(
+                            history_id,
+                            expected_history=history,
+                            governance_identity=_history_identity,
+                            dialect=execution_dialect,
+                        )
+                    except Exception as exc:
+                        # 查询和历史写入已成功，示例索引故障不应改写执行结果。
+                        log_safe_exception("few_shot_index_update", exc, level="warning")
 
             return {
                 'status': 'success', 'error': None,
@@ -1379,17 +1553,18 @@ class SQLGenerator:
                 )
             return {'status': 'fail', 'error': public_error, 'data': None}
 
-    def _is_safe_query(self, sql: str) -> bool:
+    def _is_safe_query(self, sql: str, dialect: str = "sqlite") -> bool:
         """检查 SQL 是否为单条、无副作用的只读查询。"""
         max_length = self.config.get('sql_max_length', 2000)
         if max_length and len(sql) > max_length:
             return False
-        return is_safe_read_query(sql, dialect=self.sql_chain.dialect)
+        return is_safe_read_query(sql, dialect=dialect)
 
     def _get_query_safety_error(self, sql: str,
                                 allowed_tables: Optional[List[str]],
-                                allowed_schemas: Optional[List[str]]) -> Optional[str]:
-        if not self._is_safe_query(sql):
+                                allowed_schemas: Optional[List[str]],
+                                *, dialect: str = "sqlite") -> Optional[str]:
+        if not self._is_safe_query(sql, dialect):
             return '仅允许执行符合长度限制的单条只读 SELECT 查询'
         if self.config.get('sql_scope_enforcement', True):
             if allowed_tables is None and self.db_client is not None:
@@ -1412,12 +1587,44 @@ class SQLGenerator:
             allowed_tables=allowed_tables,
             allowed_schemas=allowed_schemas,
             blocked_tables=self.config.get('sql_blocked_tables'),
-            dialect=self.sql_chain.dialect,
+            dialect=dialect,
         )
         return '；'.join(scope['errors']) if not scope['valid'] else None
 
-    def fix_and_retry(self, history_id: int, error: str) -> Dict[str, Any]:
-        """修复 SQL 并重试"""
+    def _repair_schema(self, history: Mapping[str, Any], dialect: str) -> Optional[Dict]:
+        """只向修复模型提供原 SQL 引用且当前来源仍可见的表。"""
+        target = history.get('target_database_id')
+        if target is None:
+            schema = self._get_schema_from_db()
+        elif str(target).startswith('live:') or not getattr(self.neo4j_client, 'driver', None):
+            return None
+        else:
+            schema = self._get_schema_info(database_id=target)
+        if not schema.get('tables'):
+            return None
+
+        names = [table['table_name'] for table in schema['tables'] if table.get('table_name')]
+        database = getattr(self.db_client, 'database', None)
+        scope = validate_query_scope(
+            history['generated_sql'], dialect=dialect,
+            allowed_tables=names, allowed_schemas=[database] if database else [],
+            blocked_tables=self.config.get('sql_blocked_tables'),
+        )
+        if not scope['valid']:
+            return None
+        used = set(self._visible_references(names, scope))
+        return {
+            'tables': [t for t in schema['tables'] if t.get('table_name') in used],
+            'columns': [c for c in schema.get('columns', []) if c.get('table_name') in used],
+            'relationships': [
+                rel for rel in schema.get('relationships', [])
+                if rel.get('from_table') in used and rel.get('to_table') in used
+            ],
+        }
+
+    def fix_and_retry(self, history_id: int, error: str, *,
+                      session_id: Optional[str] = None) -> Dict[str, Any]:
+        """修复本会话的普通本地查询。原历史保留，修复结果按生成流程独立校验和记录。"""
         if self.correctness_pipeline is not None:
             return {
                 'status': 'error',
@@ -1426,25 +1633,56 @@ class SQLGenerator:
             }
         if not self.db_client:
             return {'status': 'error', 'error': 'SQLite 客户端未连接'}
+        unavailable = {
+            'status': 'error', 'data': None,
+            'error': '无法确认原 SQL 的会话、目标或表范围，请选择原目标重新生成 SQL',
+        }
+        if not session_id:
+            return unavailable
         history = self.db_client.get_history_detail(history_id)
-        if not history:
-            return {'status': 'error', 'error': '历史记录不存在'}
+        # 活体历史只保存方言，不保存连接身份。旧版未知来源和治理记录同样不能转成本地执行。
+        if (not history or history.get('session_id') != session_id
+                or history.get('is_live_target') != 0
+                or history.get('governance_validated')
+                or any(history.get(key) is not None for key in (
+                    'semantic_datasource', 'semantic_dialect', 'semantic_version', 'semantic_content_sha256',
+                ))
+                or not history.get('sql_dialect') or not history.get('generated_sql')):
+            return unavailable
+        dialect = self._parse_dialect(history['sql_dialect'])
+        if not self._is_safe_query(history['generated_sql'], dialect):
+            return unavailable
+        schema = self._repair_schema(history, dialect)
+        if schema is None:
+            return unavailable
 
-        original_sql = history.get('generated_sql', '')
-        schema_info = self._get_schema_info()
-
-        fix_result = self.sql_chain.fix_sql(sql=original_sql, error=error, schema_info=schema_info)
-        if fix_result['status'] != 'success':
-            return fix_result
-
-        self.db_client.execute_update(
-            """UPDATE sql_generation_history
-               SET generated_sql = :generated_sql, validation_status = 'pending'
-               WHERE id = :history_id""",
-            {"generated_sql": fix_result['sql'], "history_id": history_id},
-            raise_on_error=True,
+        candidate = self.sql_chain.fix_sql(
+            sql=history['generated_sql'], error=error, schema_info=schema, dialect=dialect,
         )
-        return self.execute_sql(fix_result['sql'], history_id)
+        if candidate.get('status') != 'success' or not candidate.get('sql'):
+            return candidate
+        self._attach_execution_scope(candidate, {
+            'schema_info': schema, 'detected_database_id': history.get('target_database_id'),
+        })
+        self._validate_generation_result(
+            candidate, dialect, candidate['allowed_tables'], candidate['allowed_schemas'],
+            require_scope_validation=True,
+        )
+        if not candidate.get('validation', {}).get('valid'):
+            return {'status': 'error', 'data': None, 'error': candidate.get('error') or '修复校验失败'}
+        # 在模型调用期间删除或更改过的历史不能继续执行。
+        if self.db_client.get_history_detail(history_id) != history:
+            return unavailable
+        self._save_history_and_few_shot(
+            history['user_query'], candidate, history.get('retrieval_query') or history['user_query'],
+            session_id, dialect=history['sql_dialect'],
+        )
+        execution = self.execute_sql(
+            candidate['sql'], history_id=candidate.get('history_id'), session_id=session_id,
+            user_query=history['user_query'], allowed_tables=candidate['allowed_tables'],
+            allowed_schemas=candidate['allowed_schemas'],
+        )
+        return {**candidate, **execution, 'source_history_id': history_id}
 
     def get_statistics(self) -> Dict:
         """获取统计信息"""
@@ -1514,6 +1752,8 @@ def create_sql_generator(
         correctness_pipeline=correctness_pipeline,
         history_proof_issuer=history_proof_issuer,
     )
+    # 工厂沿用配置方言，不自动选取图谱中的第一个库。显式选库时从原图谱读取结构。
+    generator.neo4j_client = neo4j_client
 
     # 5. 构建知识库索引
     if documents:
@@ -1527,7 +1767,7 @@ def create_sql_generator(
                 knowledge_retriever.build_few_shot_index([])
             else:
                 history_records = db_client.get_successful_history_for_few_shot(
-                    limit=100,
+                    limit=min(100, config.get('history_max_records', 1000)),
                     dialect=config.get('sql_dialect', 'sqlite'),
                 )
                 knowledge_retriever.build_few_shot_index(history_records)

@@ -25,11 +25,7 @@ AGENT_VERSION = "1.0.0"
 def _permits_remote_metadata_target(agent_input: AgentInput) -> bool:
     params = agent_input.parameters or {}
     state = agent_input.context or {}
-    task = state.get("current_task") or {}
-    database_id = (
-        params.get("database_connection") or params.get("database_id")
-        or task.get("database_connection_id") or state.get("database_connection_id")
-    )
+    database_id = agent_input.selected_database()
     action = params.get("action") or state.get("route_action")
     return is_remote_metadata_target_allowed(database_id, column_search=action == "search_columns")
 
@@ -93,10 +89,11 @@ def owner_from_context(context: Any) -> str:
 class MetadataAgentExecutor:
     """A2A AgentExecutor：只调用现有 MetadataQAAgent.execute，不重写领域逻辑。"""
 
-    def __init__(self, agent: BaseAgent, *, timeout_seconds: float = 10.0):
+    def __init__(self, agent: BaseAgent, *, task_store: Any, timeout_seconds: float = 10.0):
         if agent.name != AGENT_NAME:
             raise ValueError("E3 只允许服务化 Metadata QA Agent")
         self.agent = agent
+        self.task_store = task_store
         self.timeout_seconds = timeout_seconds
         self._cancelled: dict[str, asyncio.Event] = {}
         self._responses: dict[tuple[str, str], tuple[str, AgentResponse]] = {}
@@ -109,26 +106,29 @@ class MetadataAgentExecutor:
         updater = TaskUpdater(event_queue, context.task_id, context.context_id)
         identity = identity_from_context(context)
         operation_id, request_hash = request_binding(context._request, identity)
+        agent_input = agent_input_from_request(context._request, expected_task_id=context.task_id)
+        if payload_sha256(agent_input.__dict__) != request_hash:
+            raise A2AContractError("AgentInput 与幂等请求摘要不一致")
         if context.current_task is None:
             initial = Task(id=context.task_id, context_id=context.context_id)
             initial.status.state = TaskState.TASK_STATE_SUBMITTED
             initial.status.timestamp.GetCurrentTime()
             initial.metadata["datatalk"] = {
                 "idempotency_key": operation_id, "request_sha256": request_hash,
-                "run_id": identity.run_id,
+                "run_id": identity.run_id, "owner_sha256": identity.owner,
             }
+            # SDK 在另一个协程消费事件后才保存任务。领域查询开始前必须已可按幂等键恢复，
+            # 否则此时进程退出会只剩操作键，重启后无法找到原任务。
+            await self.task_store.save(initial, context.call_context)
             await event_queue.enqueue_event(initial)
+        else:
+            validate_task_binding(context.current_task, OperationRecord.bind(identity, request_hash))
         cancel_event = self._cancelled.setdefault(context.task_id, asyncio.Event())
         from core.observability.metrics import metrics
         metrics.set_gauge("datatalk_active_tasks", len(self._cancelled),
                           operation="metadata_a2a")
         try:
-            agent_input = agent_input_from_request(
-                context._request, expected_task_id=context.task_id,
-            )
-            if payload_sha256(agent_input.__dict__) != request_hash:
-                raise A2AContractError("AgentInput 与幂等请求摘要不一致")
-            idem_key = (identity.tenant_id, operation_id)
+            idem_key = (identity.owner, operation_id)
             async with self._response_lock:
                 previous = self._responses.get(idem_key)
             if previous is not None:
@@ -208,33 +208,64 @@ class AuthorizedRequestHandlerMixin:
             raise A2AAuthenticationError("缺少已验证委派身份")
         return identity
 
-    @classmethod
-    def _check_task(cls, context: Any, task_id: str) -> None:
-        if cls._identity(context).task_id != task_id:
+    async def _check_task(self, context: Any, task_id: str, *, get_request=None):
+        from a2a.utils.errors import TaskNotFoundError
+
+        identity = self._identity(context)
+        if identity.task_id != task_id:
             raise A2AAuthenticationError("委派令牌不能访问其他 Task")
+        # 查询时直接复用 SDK 已应用历史长度限制的结果，避免重复读取或检查后再取另一版本。
+        task = (await super().on_get_task(get_request, context) if get_request is not None
+                else await self.task_store.get(task_id, context))
+        if task is None:
+            raise TaskNotFoundError
+        binding = task_binding(task)
+        if (
+            binding.get("owner_sha256") != identity.owner or binding.get("run_id") != identity.run_id
+            or remote_task_id(identity.tenant_id, binding.get("idempotency_key")) != task_id
+        ):
+            raise A2AAuthenticationError("任务委派已变更或缺少绑定，请新建任务")
+        return task
 
     async def on_get_task(self, params, context):
-        self._check_task(context, params.id)
-        return await super().on_get_task(params, context)
+        return await self._check_task(context, params.id, get_request=params)
 
     async def on_cancel_task(self, params, context):
-        self._check_task(context, params.id)
+        await self._check_task(context, params.id)
         return await super().on_cancel_task(params, context)
 
+    async def on_subscribe_to_task(self, params, context):
+        await self._check_task(context, params.id)
+        async for event in super().on_subscribe_to_task(params, context):
+            yield event
+
     async def on_list_tasks(self, params, context):
+        from a2a.server.tasks import InMemoryTaskStore
+        from a2a.utils.task import apply_history_length, validate_history_length, validate_page_size
+
         identity = self._identity(context)
         if not params.context_id or params.page_size > 100:
             raise A2AAuthenticationError("恢复列表必须限定 Context 且单页不超过 100")
-        response = await super().on_list_tasks(params, context)
-        # 该入口只用于按当前操作键恢复，不向委派主体开放其他任务枚举。
-        tasks = [
-            task for task in response.tasks
-            if task_binding(task).get("idempotency_key") == identity.task_id
-        ]
-        del response.tasks[:]
-        response.tasks.extend(tasks)
-        response.total_size = len(tasks)
-        response.next_page_token = ""
+        validate_history_length(params)
+        if params.HasField("page_size"):
+            validate_page_size(params.page_size)
+
+        # 委派只对应一个操作。先按租户和操作键精确读取，避免先分页再过滤
+        # 导致旧任务永远落在第一页之外。持久 TaskStore 仍通过 context 核对所有者。
+        task_id = remote_task_id(identity.tenant_id, identity.task_id)
+        task = await self.task_store.get(task_id, context)
+        # 请求内的单项视图复用 SDK 的状态、时间戳、游标和默认页大小语义。
+        view = InMemoryTaskStore(owner_resolver=owner_from_context, use_copying=False)
+        if task is not None and task.id == task_id and task.context_id == params.context_id:
+            binding = task_binding(task)
+            if (binding.get("idempotency_key") == identity.task_id
+                    and binding.get("owner_sha256") == identity.owner
+                    and binding.get("run_id") == identity.run_id):
+                await view.save(apply_history_length(task, params), context)
+        response = await view.list(params, context)
+        if not params.include_artifacts:
+            for item in response.tasks:
+                item.ClearField("artifacts")
         return response
 
 
@@ -244,6 +275,9 @@ class IdempotentRequestHandlerMixin:
     async def _claim_operation(self, params, context):
         identity = self._identity(context)
         operation_id, request_hash = request_binding(params, identity)
+        # 终态任务会直接返回，认领前也要验证请求正文与声明的摘要一致。
+        expected = remote_task_id(identity.tenant_id, operation_id) if params.message.task_id else ""
+        agent_input_from_request(params, expected_task_id=expected)
         return await self.operation_store.claim(identity, request_hash)
 
     def _operation_active(self, task_id: str) -> bool:
@@ -258,7 +292,7 @@ class IdempotentRequestHandlerMixin:
         task.status.timestamp.GetCurrentTime()
         task.metadata["datatalk"] = {
             "idempotency_key": record.operation_id,
-            "request_sha256": record.request_sha256, "run_id": record.run_id,
+            "request_sha256": record.request_sha256, "run_id": record.run_id, "owner_sha256": record.owner,
         }
         return task
 
@@ -377,7 +411,7 @@ def build_metadata_a2a_application(
         SQLOperationStore(store.engine) if hasattr(store, "engine") else InMemoryOperationStore()
     )
     handler = RequestHandler(
-        MetadataAgentExecutor(agent, timeout_seconds=timeout_seconds), store, card,
+        MetadataAgentExecutor(agent, task_store=store, timeout_seconds=timeout_seconds), store, card,
         request_context_builder=OperationRequestContextBuilder(task_store=store),
         validate_input_modes=True,
     )

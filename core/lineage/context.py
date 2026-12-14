@@ -64,7 +64,7 @@ class LineageContextBuilder:
         try:
             return self._build(question, extra_table_ids or [], database_id)
         except Exception as exc:  # 图谱查询失败绝不阻断生成主链路
-            logger.warning(f"血缘上下文构建失败，跳过：{exc}")
+            logger.warning("血缘上下文构建失败，跳过 ({})", type(exc).__name__)
             return ""
 
     def _build(self, question: str, extra_table_ids: List[str],
@@ -72,11 +72,13 @@ class LineageContextBuilder:
         terms = extract_terms(question)
         candidates = self.repo.search_tables(
             terms, limit=_MAX_CANDIDATE_TABLES, database_id=database_id)
-        # 已在 schema 里的表（生成侧已选定的库表）强制纳入上下文
+        # 额外 ID 只用于填补候选空位，仍需在当前库内确认归属。
         known = {row["id"] for row in candidates}
         for tid in extra_table_ids:
+            if len(candidates) >= _MAX_CANDIDATE_TABLES:
+                break
             if tid not in known:
-                row = self._table_row(tid)
+                row = self._table_row(tid, database_id)
                 if row:
                     candidates.append(row)
                 known.add(tid)
@@ -85,13 +87,13 @@ class LineageContextBuilder:
 
         lines: List[str] = []
         for row in candidates[:_MAX_CANDIDATE_TABLES]:
-            lines.append(self._render_table(row))
+            lines.append(self._render_table(row, database_id))
         return "\n".join(lines)
 
-    def _table_row(self, table_id: str) -> Optional[Dict[str, Any]]:
+    def _table_row(self, table_id: str, database_id: Any) -> Optional[Dict[str, Any]]:
         """按完整 ID 取单行表结构（与 search_tables 输出同构）。"""
         try:
-            cols = self.repo.table_columns(table_id)
+            cols = self.repo.table_columns(table_id, database_id=database_id)
             if not cols:
                 return None
             return {
@@ -106,7 +108,7 @@ class LineageContextBuilder:
         except Exception:
             return None
 
-    def _render_table(self, row: Dict[str, Any]) -> str:
+    def _render_table(self, row: Dict[str, Any], database_id: Any) -> str:
         name = row.get("name") or str(row.get("qualified_name", ""))
         head = f"### 表 {name}"
         if row.get("comment"):
@@ -124,12 +126,12 @@ class LineageContextBuilder:
                 f"（查询时务必带分区过滤，如 dt='yyyy-MM-dd'）"
                 f" [source_type=CATALOG, confidence=1.0, verification=PENDING]")
 
-        columns = row.get("_columns") or self.repo.table_columns(row["id"])
+        columns = row.get("_columns") or self.repo.table_columns(row["id"], database_id=database_id)
         pk = [c["name"] for c in columns if c.get("is_primary_key")]
         if pk:
             parts.append(f"- 主键：{', '.join(pk)}")
 
-        join_keys = self.repo.table_join_keys(row["id"])
+        join_keys = self.repo.table_join_keys(row["id"], database_id=database_id)
         if join_keys:
             keys = "、".join(f"{k['name']}（{k['usage_count']} 次关联）"
                             for k in join_keys[:3])
@@ -137,7 +139,7 @@ class LineageContextBuilder:
                          f" [source_type=SQL_PARSE, confidence=1.0, verification=PENDING]")
 
         rules = self.repo.column_lineage_for_table(
-            row["id"], limit=_MAX_LINEAGE_RULES)
+            row["id"], limit=_MAX_LINEAGE_RULES, database_id=database_id)
         if rules:
             parts.append("- 字段加工口径：")
             seen = set()

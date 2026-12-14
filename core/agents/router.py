@@ -240,6 +240,20 @@ class RouterAgent:
         if optimize_hit:
             return optimize_hit
 
+        # 关联表、列出结果也可能是生成指令的一部分。
+        if re.search(
+            r"(?:生成|编写|写|generate\b|write\b)\s*(?:一条|一个|一段|an?)?\s*"
+            r"(?:(?:mysql|sqlite|postgresql|查询)\s*)?sql(?![a-z_])", query_lower,
+        ):
+            return RouteResult(
+                intent=INTENT_SQL_GENERATE,
+                confidence=0.95,
+                agent=INTENT_TO_AGENT[INTENT_SQL_GENERATE],
+                action="generate_sql",
+                parameters={"query_requirement": query},
+                reason="明确要求生成 SQL",
+            )
+
         # 规则 3：明确元数据问讯
         metadata_hit = self._match_metadata_qa(
             query_lower, current_task, recent_tables,
@@ -249,7 +263,7 @@ class RouterAgent:
             return metadata_hit
 
         # 规则 4：上下文继承的增量 SQL 修改
-        inherit_hit = self._match_inherited_sql_generate(query_lower, current_task)
+        inherit_hit = self._match_inherited_sql_generate(query, current_task)
         if inherit_hit:
             return inherit_hit
 
@@ -347,14 +361,24 @@ class RouterAgent:
         *,
         explicit_target_query: str | None = None,
     ) -> Optional[RouteResult]:
+        # 单数指代不能从联表结果中任取一张表。
+        if (len(current_task.get("tables") or []) > 1
+                and re.search(r"它|这[个张]表|刚才的表|上面的表", query_lower)
+                and re.search(r"字段|结构|类型|注释", query_lower)
+                and not self._extract_table_names(query_lower, [], {})):
+            return RouteResult.clarify(
+                "上一轮涉及多张表，请指定要查看的表名。",
+                confidence=0.95, reason="指代的表不明确",
+            )
+
         # 高置信度元数据模式
         high_patterns = [
             (r"有多少张表|表数量|几张表", "count_tables"),
-            (r"有哪些表|所有表|表列表|列出.*表", "list_tables"),
+            (r"有哪些表|所有表|表列表|列出.*表(?:名|清单)?[吗呢？?。]*$", "list_tables"),
             (r"表.{0,2}结构|字段列表|有哪些字段|多少字段|字段数量", "table_schema"),
             (r"字段类型|是什么类型|字段注释", "column_info"),
             (r"上游|下游|血缘|lineage", "lineage"),
-            (r"关联|join 关系|连接关系|有什么关系", "table_relations"),
+            (r"关联关系|如何关联|怎么关联|关联了?哪些|有关联|关联[吗呢？?。]*$|join 关系|连接关系|有什么关系", "table_relations"),
             (r"知识图谱.*多少|图谱.*统计|graph.*stat", "graph_stats"),
             (r"包含.*字段|哪些表.*字段", "search_columns"),
         ]
@@ -403,7 +427,7 @@ class RouterAgent:
         return None
 
     def _match_inherited_sql_generate(
-        self, query_lower: str, current_task: Dict[str, Any]
+        self, query: str, current_task: Dict[str, Any]
     ) -> Optional[RouteResult]:
         if not current_task.get("sql") and current_task.get("intent") != INTENT_SQL_GENERATE:
             return None
@@ -413,7 +437,7 @@ class RouterAgent:
             "再", "改成", "改为", "增加", "添加", "去掉", "删除", "按.*分组",
             "只看", "过滤", "限制", "排序", "分页", "前.*条",
         ]
-        if not any(re.search(k, query_lower) for k in modify_keywords):
+        if not any(re.search(k, query) for k in modify_keywords):
             return None
 
         return RouteResult(
@@ -422,7 +446,7 @@ class RouterAgent:
             agent=INTENT_TO_AGENT[INTENT_SQL_GENERATE],
             action="incremental_modify_sql",
             parameters={
-                "query_requirement": query_lower,
+                "query_requirement": query,
                 "sql": current_task.get("sql"),
                 "database_connection": current_task.get("database_connection_id"),
                 "source_dialect": current_task.get("dialect"),

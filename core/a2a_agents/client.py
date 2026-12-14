@@ -74,7 +74,12 @@ class AsyncMetadataA2AClient:
         from a2a.client import ClientConfig, ClientFactory
         from a2a.utils.constants import TransportProtocol
 
-        self._http = httpx.AsyncClient(timeout=self.timeout_seconds)
+        # 注册表仅允许回环地址使用 HTTP。直连本机服务，避免系统代理接收委派令牌
+        # 或把进程中断转换为无法识别的网关响应。远程 HTTPS 仍沿用环境配置。
+        registration = self.registry.get_registration("metadata_qa_agent")
+        self._http = httpx.AsyncClient(
+            timeout=self.timeout_seconds, trust_env=not registration.base_url.lower().startswith("http://"),
+        )
         try:
             self.card = await self.registry.discover("metadata_qa_agent", httpx_client=self._http)
             self._client = ClientFactory(ClientConfig(

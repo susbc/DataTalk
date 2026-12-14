@@ -111,6 +111,8 @@ def test_same_dialect_returns_unchanged_sql():
 def test_unresolved_function_marks_partial_conversion():
     response = make_agent().execute(make_input("SELECT EXPLODE(items) FROM orders"))
     assert response.data["conversion_status"] == "partial"
+    assert "sql" not in response.context_update["task"]
+    assert "dialect" not in response.context_update["task"]
     assert any(i["name"] == "EXPLODE" for i in response.data["compatibility_issues"])
     assert response.data["executable"] is False
     assert not any(a.type == Artifact.SQL for a in response.artifacts)

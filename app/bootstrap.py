@@ -23,6 +23,7 @@ from config import (
     GRAPH_MAX_EDGES,
     GRAPH_MAX_NODES,
     GRAPH_MAX_STRING_LENGTH,
+    HISTORY_AUTO_SAVE,
     HISTORY_MAX_RECORDS,
     INDEX_CACHE_DIR,
     INDEX_CACHE_ENABLED,
@@ -76,6 +77,7 @@ def initialize_system():
 
     app_ctx = ApplicationContext(config={
         'sqlite_path': SQLITE_PATH,
+        'history_auto_save': HISTORY_AUTO_SAVE,
         'history_max_records': HISTORY_MAX_RECORDS,
         'governed_history_binding_ttl_seconds': GOVERNED_HISTORY_BINDING_TTL_SECONDS,
         'neo4j_enabled': NEO4J_ENABLED, 'neo4j_uri': NEO4J_URI,

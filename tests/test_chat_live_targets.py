@@ -114,6 +114,100 @@ def test_removed_live_target_requires_an_explicit_switch(live_target, tmp_path):
     assert store.get_conversation(cid)["database_id"] == GRAPH["id"]
 
 
+def test_execution_cards_follow_the_selected_database_and_availability(tmp_path):
+    store = ConversationStore(str(tmp_path / "chat.db"))
+    live = {"id": "live:mysql", "name": "MySQL", "dialect": "mysql", "can_execute": True}
+    targets = [live]
+    manager = SimpleNamespace(list_legacy_targets=lambda: targets)
+    cid = store.create_conversation(database_id=live["id"])
+    local_id = store.add_message(cid, "assistant", sql="SELECT 1", status="success", meta={
+        "database_connection_id": GRAPH["id"],
+    })
+    live_id = store.add_message(cid, "assistant", sql="SELECT 2", status="success", meta={
+        "database_connection_id": live["id"], "db_target": live["id"], "execution_allowed": True,
+    })
+    app = _launch_chat(store, manager, RecordingAgent(), conversation_id=cid, graph_choices=[GRAPH])
+    assert not app.button(key=f"exec_{live_id}").disabled
+    assert app.button(key=f"exec_{local_id}").disabled
+    app.selectbox(key=f"live_db_sel_{cid}").select("不直连（使用知识库）").run()
+    assert not app.exception and not app.button(key=f"exec_{local_id}").disabled
+    assert app.button(key=f"exec_{live_id}").disabled
+    store.set_database(cid, live["id"])
+    targets.clear()
+    app.run()
+    assert not app.exception and app.chat_input[0].disabled
+    assert all(app.button(key=f"exec_{mid}").disabled for mid in (local_id, live_id))
+
+
+@pytest.mark.parametrize("database_id", ["deleted-graph", None])
+def test_missing_or_unknown_graph_requires_explicit_selection(tmp_path, database_id):
+    store = ConversationStore(str(tmp_path / "chat.db"))
+    cid = store.create_conversation(database_id=database_id)
+    store.add_message(cid, "user", content="旧问题")
+    store.add_message(cid, "assistant", sql="SELECT 1", meta={"history_preview": True})
+    app = _launch_chat(store, None, RecordingAgent(), conversation_id=cid, graph_choices=[GRAPH])
+    app.run()
+    assert not app.exception
+    assert app.chat_input[0].disabled
+    assert store.get_conversation(cid)["database_id"] == database_id
+    app.selectbox(key=f"db_sel_{cid}").select(GRAPH["label"]).run()
+    assert not app.exception and not app.chat_input[0].disabled
+    assert store.get_conversation(cid)["database_id"] == GRAPH["id"]
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_same_named_targets_are_disambiguated_by_id(tmp_path, live):
+    store = ConversationStore(str(tmp_path / "chat.db"))
+    prefix = "live:sqlite:" if live else ""
+    choices = [{**GRAPH, "id": prefix + name, "can_execute": False} for name in ("a", "b")]
+    cid = store.create_conversation(database_id=choices[0]["id"])
+    manager = SimpleNamespace(list_legacy_targets=lambda: choices) if live else None
+    app = _launch_chat(store, manager, RecordingAgent(), conversation_id=cid,
+                       graph_choices=[] if live else choices)
+    selector = app.selectbox(key=f"{'live_' if live else ''}db_sel_{cid}")
+    assert selector.value.endswith(f"[{prefix}a]")
+    assert store.get_conversation(cid)["database_id"] == prefix + "a"
+    selector.select(next(opt for opt in selector.options if opt.endswith(f"[{prefix}b]"))).run()
+    assert not app.exception and store.get_conversation(cid)["database_id"] == prefix + "b"
+
+
+@pytest.mark.parametrize("change", ["database", "answer", "delete"])
+def test_stale_chat_input_does_not_use_an_unseen_database_or_answer(tmp_path, change):
+    store = ConversationStore(str(tmp_path / "chat.db"))
+    cid = store.create_conversation(database_id=GRAPH["id"])
+    other = {**GRAPH, "id": "products", "label": "商品库 (mysql)"}
+    agent = RecordingAgent()
+    app = _launch_chat(store, None, agent, conversation_id=cid, graph_choices=[GRAPH, other])
+    if change == "database":
+        store.set_database(cid, other["id"])
+    elif change == "answer":
+        store.add_message(cid, "user", content="查询商品")
+        store.add_message(cid, "assistant", sql="SELECT * FROM products")
+    else:
+        store.delete_conversation(cid)
+    app.chat_input[0].set_value("再把金额翻倍").run()
+    assert not app.exception and not agent.requests
+    assert any("重新提问" in warning.value for warning in app.warning)
+    assert len(store.list_conversations()) == (0 if change == "delete" else 1)
+
+
+def test_old_history_retry_requires_an_explicit_click_after_an_external_switch(tmp_path):
+    store = ConversationStore(str(tmp_path / "chat.db"))
+    cid = store.create_conversation(database_id=GRAPH["id"])
+    store.add_message(cid, "user", content="查询订单")
+    mid = store.add_message(cid, "assistant", sql="SELECT 1", meta={"history_preview": True})
+    other = {**GRAPH, "id": "products", "label": "商品库 (mysql)"}
+    agent = RecordingAgent()
+    app = _launch_chat(store, None, agent, conversation_id=cid, graph_choices=[GRAPH, other])
+    store.set_database(cid, other["id"])
+    app.button(key=f"regen_{mid}").click().run()
+    assert not app.exception and not agent.requests
+    assert store.get_message(mid)
+    app.button(key=f"regen_{mid}").click().run()
+    assert not app.exception and len(agent.requests) == 1
+    assert agent.requests[0]["target_database_id"] == other["id"]
+
+
 def test_graph_request_does_not_reuse_memory_from_a_live_target(live_target, tmp_path):
     _, _, manager, target_id = live_target
     store = ConversationStore(str(tmp_path / "conversations.db"))
@@ -166,3 +260,41 @@ def test_live_optimizer_prefers_sql_in_current_question(live_target):
         intent="sql_optimize", context={"target_database_id": target_id, "current_task": {"sql": old_sql}},
     )
     assert optimizer._resolve_sql(request, {"sql": old_sql}) == new_sql
+
+
+def test_legacy_invalid_sql_stays_visible_with_reason_but_execution_disabled(tmp_path):
+    store = ConversationStore(str(tmp_path / "chat.db"))
+    cid = store.create_conversation(database_id=GRAPH["id"])
+    mid = store.add_message(cid, "assistant", status="success", sql="SELECT unknown_field", meta={
+        "artifacts": [{"type": "sql", "data": {
+            "validation": {"valid": False, "errors": ["字段无效"]},
+        }}],
+    })
+    app = _launch_chat(store, None, RecordingAgent(), conversation_id=cid, graph_choices=[GRAPH])
+    assert app.button(key=f"exec_{mid}").disabled
+    assert any(warning.value == "字段无效" for warning in app.warning)
+    assert any("unknown_field" in code.value for code in app.code)
+
+
+def test_chat_pages_messages_and_reuses_csv_for_unchanged_results(tmp_path, monkeypatch):
+    from app.pages import chat
+
+    monkeypatch.setattr(chat, "_MESSAGE_PAGE_SIZE", 2)
+    csv_calls = []
+    monkeypatch.setattr(chat, "_to_csv", lambda data: csv_calls.append(data) or b"id")
+    store = ConversationStore(str(tmp_path / "chat.db"))
+    cid = store.create_conversation(database_id=GRAPH["id"])
+    first = store.add_message(cid, "assistant", status="success", sql="SELECT 1")
+    store.add_message(cid, "user", content="新问题")
+    last = store.add_message(cid, "assistant", status="executed", sql="SELECT 2")
+    app = _launch_chat(store, None, RecordingAgent(), conversation_id=cid, graph_choices=[GRAPH])
+    assert f"exec_{first}" not in {button.key for button in app.button}
+    app.session_state["app_context"].sql_generator = SimpleNamespace(
+        execute_sql=lambda **kwargs: {"status": "success", "data": [{"id": 2}], "row_count": 1},
+    )
+    app.button(key=f"exec_{last}").click().run()
+    app.run()
+    app.button(key=f"chat_older_{cid}").click().run()
+    app.run()
+    assert not app.exception and app.button(key=f"exec_{first}")
+    assert csv_calls == [[{"id": 2}]]
