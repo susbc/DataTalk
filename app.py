@@ -54,7 +54,7 @@ st.set_page_config(
 inject_icon_styles()
 
 # ==================== 会话状态初始化（须先于全局样式，确保夜间模式偏好已就绪） ====================
-from app.state import init_session_state
+from app.state import init_session_state, prepare_database_catalog
 
 init_session_state()
 
@@ -65,13 +65,17 @@ inject_global_styles()
 
 # ==================== 侧边栏（含功能导航） ====================
 from app.sidebar import render_sidebar
+from app.graph_updates import follow_graph_updates, show_index_warning
 
-nav = render_sidebar()
+follow_graph_updates(st.session_state.get("app_context"))
+catalog = prepare_database_catalog(st.session_state.get("app_context"))
+nav = render_sidebar(catalog)
 
 # ==================== 页面路由 ====================
 if nav == "SQL 对话":
     from app.pages.chat import show_chat
-    show_chat()
+    show_index_warning()
+    show_chat(catalog)
 elif nav == "知识库管理":
     from app.pages.knowledge_management import show_knowledge_management
     show_knowledge_management()

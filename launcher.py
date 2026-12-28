@@ -28,6 +28,12 @@ import time
 import webbrowser
 from pathlib import Path
 
+# 冻结版复用桌面可执行文件。必须早于配置、日志和 Streamlit 初始化。
+if __name__ == "__main__" and sys.argv[1:] == ["--live-db-probe"]:
+    from core.live_db.probe_worker import worker_main
+
+    raise SystemExit(worker_main())
+
 from loguru import logger
 
 import config

@@ -21,10 +21,12 @@ from typing import Any, Dict, List, Optional, Set
 from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 
+from core.database_id import same_database_id
 from core.live_db import LIVE_DB_DIALECTS, parse_live_target
 from core.metadata.models import MetadataSource
 from core.metadata.service import MetadataServiceError
 
+from ..utils.deadline import invoke_model
 from ..utils.log_sanitizer import log_safe_exception
 from .base import AgentInput, BaseAgent
 from .prompts.sql_optimizer import (
@@ -32,6 +34,7 @@ from .prompts.sql_optimizer import (
     SQL_OPTIMIZATION_SYSTEM_PROMPT,
 )
 from .response import AgentResponse, AgentStatus, Artifact
+from .sql_input import split_sql_request
 
 
 @dataclass
@@ -197,8 +200,11 @@ class SQLOptimizationAgent(BaseAgent):
         issues: List[SQLIssue] = []
         try:
             import sqlglot
+            from sqlglot import exp
+            from sqlglot.optimizer.scope import traverse_scope
 
             parsed = sqlglot.parse_one(sql, read=self._parse_dialect(dialect))
+            scopes = traverse_scope(parsed)
         except Exception as exc:
             logger.warning(f"SQL 解析失败，使用启发式分析：{exc}")
             return self._heuristic_analysis(sql)
@@ -212,10 +218,6 @@ class SQLOptimizationAgent(BaseAgent):
                 location="SELECT 子句",
                 suggestion="明确列出需要的字段，避免读取不必要的数据",
             ))
-
-        # 2. 缺少分区过滤检测
-        partition_issues = self._detect_missing_partition_filter(parsed)
-        issues.extend(partition_issues)
 
         # 3. 子查询检测
         subquery_count = self._count_subqueries(parsed)
@@ -239,7 +241,7 @@ class SQLOptimizationAgent(BaseAgent):
             ))
 
         # 5. 大表 JOIN 风险
-        join_count = self._count_joins(parsed)
+        join_count = max((len(s.expression.args.get("joins") or ()) for s in scopes), default=0)
         if join_count >= 3:
             issues.append(SQLIssue(
                 type="large_join",
@@ -249,18 +251,32 @@ class SQLOptimizationAgent(BaseAgent):
                 suggestion="检查 JOIN 顺序，优先过滤数据量小的表；确认 JOIN 条件是否使用索引字段",
             ))
 
-        # 6. 无过滤条件的全表扫描风险
-        if not self._has_where_clause(parsed) and not self._has_limit(parsed):
+        # WHERE、LIMIT 和 ORDER BY 只对所属查询块有效。窗口排序不是结果排序。
+        unfiltered = []
+        unlimited_sort = False
+        for scope in scopes:
+            block = scope.expression
+            if block.args.get("limit") is not None:
+                continue
+            if block.args.get("order") and (scope.references or isinstance(block, exp.SetOperation)):
+                unlimited_sort = True
+            if isinstance(block, exp.Select) and not block.args.get("where"):
+                unfiltered.extend(
+                    table.name for alias, table in scope.references
+                    if isinstance(scope.sources.get(alias), exp.Table) and table.name
+                )
+        if unfiltered:
+            names = "、".join(dict.fromkeys(unfiltered))
             issues.append(SQLIssue(
                 type="full_table_scan",
-                severity="high",
-                description="查询缺少 WHERE 过滤条件和 LIMIT，可能存在全表扫描风险",
+                severity="medium",
+                description=f"{names} 所在查询块没有 WHERE 和 LIMIT，请结合执行计划核对扫描范围",
                 location="WHERE 子句",
-                suggestion="添加适当的过滤条件或 LIMIT，避免全表扫描",
+                suggestion="检查索引和分区裁剪。只有业务允许时才缩小查询范围",
             ))
 
         # 7. ORDER BY 无 LIMIT 检测
-        if self._has_order_by(parsed) and not self._has_limit(parsed):
+        if unlimited_sort:
             issues.append(SQLIssue(
                 type="order_by_without_limit",
                 severity="medium",
@@ -321,29 +337,9 @@ class SQLOptimizationAgent(BaseAgent):
         from sqlglot import expressions as exp
         for select in parsed.find_all(exp.Select):
             for projection in select.expressions:
-                if isinstance(projection, exp.Star):
+                if projection.is_star:
                     return True
         return False
-
-    @staticmethod
-    def _detect_missing_partition_filter(parsed) -> List[SQLIssue]:
-        # 当前实现为通用检测，具体分区字段需结合 Schema 信息进一步判断
-        # 这里仅检测是否包含明显的分区字段过滤（如 dt、date、ds 等）
-        issues = []
-        from sqlglot import expressions as exp
-
-        partition_keywords = {"dt", "ds", "date", "partition_date", "part_dt"}
-        where_columns = set()
-        for where in parsed.find_all(exp.Where):
-            for column in where.find_all(exp.Column):
-                where_columns.add(column.name.lower())
-
-        # 如果查询涉及表但没有 WHERE，在静态分析中已单独报告
-        # 这里检测是否使用了常见分区字段
-        if where_columns and not any(k in where_columns for k in partition_keywords):
-            # 不直接报告，因为并非所有表都有分区字段；由 Schema 上下文进一步判断
-            pass
-        return issues
 
     @staticmethod
     def _count_subqueries(parsed) -> int:
@@ -357,26 +353,6 @@ class SQLOptimizationAgent(BaseAgent):
             if select.args.get("distinct"):
                 return True
         return False
-
-    @staticmethod
-    def _count_joins(parsed) -> int:
-        from sqlglot import expressions as exp
-        return len(list(parsed.find_all(exp.Join)))
-
-    @staticmethod
-    def _has_where_clause(parsed) -> bool:
-        from sqlglot import expressions as exp
-        return any(True for _ in parsed.find_all(exp.Where))
-
-    @staticmethod
-    def _has_limit(parsed) -> bool:
-        from sqlglot import expressions as exp
-        return any(True for _ in parsed.find_all(exp.Limit))
-
-    @staticmethod
-    def _has_order_by(parsed) -> bool:
-        from sqlglot import expressions as exp
-        return any(True for _ in parsed.find_all(exp.Order))
 
     @staticmethod
     def _detect_repeated_tables(parsed) -> List[str]:
@@ -530,7 +506,7 @@ class SQLOptimizationAgent(BaseAgent):
         prompt += f"\n\n静态分析已识别的问题：\n{issues_text}"
 
         try:
-            response = llm.invoke([
+            response = invoke_model(llm, [
                 SystemMessage(content=SQL_OPTIMIZATION_SYSTEM_PROMPT),
                 HumanMessage(content=prompt),
             ])
@@ -845,7 +821,8 @@ class SQLOptimizationAgent(BaseAgent):
                 if artifact.get("type") != Artifact.SQL:
                     continue
                 upstream_data = artifact.get("data") or {}
-                if parse_live_target(database_id) and upstream_data.get("database_id") != database_id:
+                if (not same_database_id(upstream_data.get("database_id"), database_id)
+                        or upstream_data.get("sql") != original_sql):
                     continue
                 for key in (
                     "history_id", "allowed_tables", "allowed_schemas", "user_query",
@@ -874,6 +851,7 @@ class SQLOptimizationAgent(BaseAgent):
                 "task": {
                     "intent": agent_input.intent,
                     "agent": self.name,
+                    "discussion_sql": None if can_return_executable_sql else original_sql,
                     **({"sql": optimized_sql} if can_return_executable_sql else {}),
                     "dialect": dialect,
                     **({"database_connection_id": database_id} if database_id is not None else {}),
@@ -907,18 +885,17 @@ class SQLOptimizationAgent(BaseAgent):
 
     @staticmethod
     def _resolve_sql(agent_input: AgentInput, params: Dict[str, Any]) -> Optional[str]:
-        text = agent_input.user_query or ""
-        fenced = re.search(r"```(?:sql)?\s*(.*?)```", text, re.IGNORECASE | re.DOTALL)
-        if fenced and re.search(r"\b(?:SELECT|WITH)\b", fenced.group(1), re.IGNORECASE):
-            explicit_sql = fenced.group(1).strip()
-        else:
-            match = re.search(r"\b(?:SELECT|WITH)\b[\s\S]*$", text, re.IGNORECASE)
-            explicit_sql = match.group(0).strip() if match else None
-        if explicit_sql and parse_live_target(agent_input.context.get("target_database_id")):
-            return explicit_sql
+        explicit_sql, _ = split_sql_request(agent_input.user_query)
+        if explicit_sql is not None:
+            return explicit_sql if re.search(r"\b(?:SELECT|WITH)\b", explicit_sql, re.I) else None
+        task = agent_input.context.get("current_task") or {}
+        if task.get("discussion_sql") and (
+            agent_input.context_reference.get("inherited_sql") or not params.get("sql")
+        ):
+            return task["discussion_sql"]
         if params.get("sql"):
             return str(params["sql"]).strip()
-        current_sql = agent_input.context.get("current_task", {}).get("sql")
+        current_sql = task.get("sql")
         if current_sql:
             return str(current_sql).strip()
         for artifact in reversed(agent_input.upstream_artifacts or []):
@@ -929,7 +906,7 @@ class SQLOptimizationAgent(BaseAgent):
                 return str(data["optimized_sql"]).strip()
             if data.get("converted_sql"):
                 return str(data["converted_sql"]).strip()
-        return explicit_sql
+        return None
 
     @classmethod
     def _resolve_dialect(cls, agent_input: AgentInput, params: Dict[str, Any]) -> str:

@@ -22,8 +22,9 @@ def test_previous_execution_cannot_be_falsely_matched(result_page, change):
             page.mid, "executed", row_count=old["row_count"], duration_ms=old["duration_ms"],
         )
     elif change == "switch_back":
-        other.set_database(page.cid, "products")
-        other.set_database(page.cid, "orders")
+        page.app.selectbox(key=f"db_sel_{page.cid}").select("products").run()
+        assert page.app.session_state["current_conversation_id"] != page.cid
+        page.app.session_state["current_conversation_id"] = page.cid
     elif change == "session":
         page.app.session_state["session_id"] = "another-session"
     elif change == "unbound":

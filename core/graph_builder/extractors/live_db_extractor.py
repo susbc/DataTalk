@@ -52,6 +52,7 @@ class LiveDBExtractor(BaseExtractor):
 
         result = SchemaExtractResult()
         result.metadata["source_type"] = "live_db"
+        result.metadata["db_type"] = self.db_type
 
         # SQLite 单文件库的 schema 恒为 main（与 SQLiteClient.database 一致）。
         db = DatabaseIR(name=self.schema or "main", db_type=self.db_type)
@@ -97,10 +98,9 @@ class LiveDBExtractor(BaseExtractor):
                 ))
             result.tables.append(table)
 
-        fk_relationships = self._sqlite_fk_relationships(inspector, result)
+        fk_relationships, fk_columns = self._sqlite_fk_relationships(inspector, result)
         inferred = self._infer_relationships_from_schema(result)
         # 声明外键是其源列的权威关系；启发式只补充没有声明外键的列
-        fk_columns = {(r.from_table, r.from_column) for r in fk_relationships}
         result.relationships = fk_relationships + [
             r for r in inferred if (r.from_table, r.from_column) not in fk_columns
         ]
@@ -109,21 +109,23 @@ class LiveDBExtractor(BaseExtractor):
         """声明外键 → RelationshipIR；仅保留指向已抽取业务表的外键（排除应用表/自环）。"""
         db_name = result.databases[0].name
         extracted = {t.name.lower(): t for t in result.tables}
-        relationships = []
+        relationships, reserved = [], set()
         for table in result.tables:
             for fk in inspector.get_foreign_keys(table.name):
+                constrained = fk.get("constrained_columns") or []
+                reserved.update((table.name, name) for name in constrained)
                 referred = fk.get("referred_table")
                 if not referred or referred.lower() == table.name.lower():
                     continue
                 target = extracted.get(referred.lower())
                 if target is None:  # 指向应用表或未抽取的表
                     continue
-                constrained = fk.get("constrained_columns") or []
                 # SQLite 允许省略被引用列（默认指向对方主键）
                 referred_cols = fk.get("referred_columns") or [
                     c.name for c in target.columns if c.is_primary_key
                 ]
-                for from_col, to_col in zip(constrained, referred_cols):
+                if len(constrained) == len(referred_cols) == 1:
+                    from_col, to_col = constrained[0], referred_cols[0]
                     relationships.append(RelationshipIR(
                         from_database=db_name,
                         from_table=table.name,
@@ -134,4 +136,4 @@ class LiveDBExtractor(BaseExtractor):
                         relationship_type="foreign_key",
                         join_type="LEFT JOIN",
                     ))
-        return relationships
+        return relationships, reserved

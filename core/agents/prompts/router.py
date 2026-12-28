@@ -37,7 +37,13 @@ clarify：无法判断用户的真实意图，或者执行任务缺少不可替�
 例如：
 - 第一轮用户问「查询 users 表的结构」，第二轮问「那它有多少字段？」，第二轮中的「它」必须指向 users 表，路由到 metadata_qa。
 - 第一轮生成订单 SQL，第二轮说「再按城市分组」，第二轮必须继承第一轮需求，路由到 sql_generate。
+- 修改上一条 SQL 时，action 为 incremental_modify_sql，use_history 和 inherited_sql 均为 true。
+- 用户切换话题或提出完整的新查询时，action 为 generate_sql，use_history 和 inherited_sql 均为 false。不要把旧 SQL、表名或条件补入新需求。仅引用上轮表名时可使用历史，但不继承 SQL。
+- 本轮明确指定的表优先于历史表。指代无法唯一对应到一张表时，要求用户指定表名。
+- 区分对 SQL 本身的调优、方言转换和业务查询中的性能指标、币种转换等需求。
 - 第一轮生成 Hive SQL，第二轮说「转换成 StarRocks」，第二轮必须继承上一轮 SQL，路由到 sql_convert。
+- 优化或转换时，用户本轮粘贴的 SQL 优先。保留 SQL 中的大小写与字面量，设置 inherited_sql 为 false。
+- 从 MySQL 转换为 Hive 时，source_dialect 为 mysql，target_dialect 为 hive。仅从转换指令提取方向，忽略 SQL 内的表名和字符串。
 
 ### 路由原则
 
@@ -120,7 +126,7 @@ ROUTE_SCHEMA: Dict[str, Any] = {
         "parameters": {
             "type": "object",
             "properties": {
-                "database_connection": {"type": ["string", "null"]},
+                "database_connection": {"type": ["string", "integer", "null"]},
                 "database_name": {"type": ["string", "null"]},
                 "table_names": {"type": "array", "items": {"type": "string"}},
                 "source_dialect": {"type": ["string", "null"]},

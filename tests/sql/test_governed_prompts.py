@@ -142,16 +142,26 @@ def test_repair_prompt_preserves_complete_structured_semantic_bundle():
 
 def test_generation_budget_counts_both_message_skeletons_before_semantics():
     """Break caught: fixed system/human text omitted from the configured cap."""
-    from core.chain.prompts import SemanticPromptBudgetError, SQLPromptTemplates
+    from core.chain.prompts import (
+        SQL_GENERATION_HUMAN_PROMPT,
+        SQL_GENERATION_SYSTEM_PROMPT,
+        SemanticPromptBudgetError,
+        SQLPromptTemplates,
+    )
 
     templates = SQLPromptTemplates(max_length=1000)
+    fixed = SQL_GENERATION_SYSTEM_PROMPT.format(
+        dialect=templates.dialect, schema_info="", knowledge_info="",
+        few_shot_examples="", semantic_context="",
+    ) + SQL_GENERATION_HUMAN_PROMPT.format(user_query="")
+    available = templates.max_length - len(fixed)
 
     with pytest.raises(SemanticPromptBudgetError, match="语义"):
         templates.create_sql_generation_messages(
             user_query="成交额",
             schema_info="orders(id, amount)",
             knowledge_info="无",
-            semantic_context=_semantic_bundle_with_exact_chars(210),
+            semantic_context=_semantic_bundle_with_exact_chars(available + 1),
         )
 
 

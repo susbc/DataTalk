@@ -16,6 +16,7 @@ from loguru import logger
 from sqlglot import exp
 
 from ..sql.validator import is_safe_read_query, validate_sql
+from ..utils.deadline import invoke_model
 from ..utils.log_sanitizer import log_safe_exception
 from .base import AgentInput, BaseAgent
 from .dialect_registry import (
@@ -28,6 +29,7 @@ from .prompts.dialect_converter import (
     DIALECT_CONVERSION_SYSTEM_PROMPT,
 )
 from .response import AgentResponse, AgentStatus, Artifact
+from .sql_input import split_sql_request
 
 
 class DialectConversionAgent(BaseAgent):
@@ -362,7 +364,7 @@ class DialectConversionAgent(BaseAgent):
             baseline=baseline,
         )
         try:
-            response = self.context.llm.invoke([
+            response = invoke_model(self.context.llm, [
                 SystemMessage(content=DIALECT_CONVERSION_SYSTEM_PROMPT),
                 HumanMessage(content=prompt),
             ])
@@ -606,6 +608,9 @@ class DialectConversionAgent(BaseAgent):
 
     @staticmethod
     def _resolve_sql(agent_input: AgentInput) -> Optional[str]:
+        explicit_sql, _ = split_sql_request(agent_input.user_query)
+        if explicit_sql is not None:
+            return explicit_sql
         params = agent_input.parameters or {}
         if params.get("sql"):
             return str(params["sql"]).strip()
@@ -620,18 +625,4 @@ class DialectConversionAgent(BaseAgent):
                 return str(data["optimized_sql"]).strip()
             if artifact.get("type") == "dialect_conversion" and data.get("converted_sql"):
                 return str(data["converted_sql"]).strip()
-        return DialectConversionAgent._extract_sql_from_text(agent_input.user_query)
-
-    @staticmethod
-    def _extract_sql_from_text(text: str) -> Optional[str]:
-        if not text:
-            return None
-        fenced = re.search(r"```(?:sql)?\s*(.*?)```", text, re.IGNORECASE | re.DOTALL)
-        if fenced and re.search(r"\b(?:SELECT|WITH|INSERT|UPDATE|DELETE|CREATE)\b", fenced.group(1), re.IGNORECASE):
-            return fenced.group(1).strip()
-        match = re.search(
-            r"\b(?:SELECT|WITH|INSERT|UPDATE|DELETE|CREATE)\b[\s\S]*$",
-            text,
-            re.IGNORECASE,
-        )
-        return match.group(0).strip() if match else None
+        return None

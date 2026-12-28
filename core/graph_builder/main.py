@@ -7,9 +7,14 @@ from loguru import logger
 from core.observability.instrumentation import measure_graph_pipeline
 
 from .models import SchemaExtractResult
+from .ddl_concepts import reserve_ddl_concepts
+from .ddl_review import DDLSuggestions
+from .ddl_targets import DDLTarget, bind_ddl
 from .extractors import LiveDBExtractor, OfflineExtractor, OfflineJSONExtractor
 from .extractors.base import max_database_id
+from .extractors.offline_extractor import DDLPreview
 from .enrichment import generate_concepts, infer_relationships
+from .enrichment.scope import concept_tables, relation_tables
 from .compiler import compile_join_sqls
 from .loader import Neo4jGraphBuilder, normalize_relationships
 from .loader.weight_initializer import TransactionClient
@@ -26,12 +31,17 @@ class GraphBuilderPipeline:
         self.llm_model = llm_model
         self.llm_config = llm_config or {}
         self.dialect = dialect
+        self._reset()
+
+    def _reset(self) -> None:
         self.result: Optional[SchemaExtractResult] = None
-        logger.info(f"流水线初始化 - LLM: {llm_provider}/{llm_model}")
+        self.enrichment_status: Literal["skipped", "executed", "degraded"] = "skipped"
+        self.loaded_database_id: str | int | None = None
+        self._ddl_ai_concepts = False
 
     def extract_from_db(self, db_uri: str, db_type: str = "sqlite",
                         schema: Optional[str] = None) -> SchemaExtractResult:
-        self.result = None
+        self._reset()
         extractor = LiveDBExtractor(db_uri=db_uri, db_type=db_type, schema=schema)
         try:
             self.result = extractor.extract()
@@ -42,7 +52,7 @@ class GraphBuilderPipeline:
     def extract_from_files(self, ddl_path: Optional[str] = None,
                            database_name: str = "default",
                            db_type: str = "mysql") -> SchemaExtractResult:
-        self.result = None
+        self._reset()
         if not ddl_path:
             raise ValueError("必须提供 DDL 文件路径")
         extractor = OfflineExtractor(
@@ -57,8 +67,16 @@ class GraphBuilderPipeline:
             raise ValueError("DDL 文件中未解析到任何表")
         return self.result
 
+    def preview_ddl(self, content: str, database_name: str = "default") -> DDLPreview:
+        """预览只分配批内编号，无需连接图数据库。只允许完整通过的结果进入流水线。"""
+        self._reset()
+        preview = OfflineExtractor(database_name=database_name, db_type=self.dialect).preview(content)
+        if preview.result.tables and not preview.errors:
+            self.result = preview.result
+        return preview
+
     def extract_from_json(self, json_path: Optional[str] = None) -> SchemaExtractResult:
-        self.result = None
+        self._reset()
         if not json_path:
             raise ValueError("必须提供 JSON 文件路径")
         extractor = OfflineJSONExtractor(json_path=json_path, neo4j_client=self.neo4j_client)
@@ -72,20 +90,38 @@ class GraphBuilderPipeline:
         if not self.result:
             raise ValueError("请先执行 extract 操作")
 
-        if enable_concepts:
-            logger.info("开始生成业务概念...")
-            self.result.concepts = generate_concepts(
-                self.result, llm_provider=self.llm_provider,
-                model=self.llm_model, **self.llm_config
-            )
-
-        if enable_relations and not self.result.relationships:
-            logger.info("开始推断表关系...")
-            self.result.relationships = infer_relationships(
-                self.result, llm_provider=self.llm_provider,
-                model=self.llm_model, **self.llm_config
-            )
+        self.enrichment_status = "skipped"
+        concepts = enable_concepts and bool(concept_tables(self.result))
+        relations = enable_relations and bool(relation_tables(self.result))
+        if not concepts and not relations:
+            return self
+        # 模型创建、调用、内容校验均可能失败。全部通过后才替换，降级时保留原始结构和规则关系。
+        options = {**self.llm_config, "llm_provider": self.llm_provider, "model": self.llm_model, "strict": True}
+        try:
+            tags = generate_concepts(self.result, **options) if concepts else self.result.concepts
+            edges = infer_relationships(self.result, **options) if relations else self.result.relationships
+        except Exception:
+            logger.warning("AI 增强不可用，保留原始抽取结果")
+            self.enrichment_status = "degraded"
+            return self
+        self.result.concepts, self.result.relationships = tags, edges
+        if concepts and self.result.metadata.get("source_type") == "offline":
+            self._ddl_ai_concepts = True
+        self.enrichment_status = "executed"
         return self
+
+    def suggest_ddl(self) -> DDLSuggestions:
+        """在独立流水线上生成建议，当前流水线仍只含本次解析的 DDL 和规则关系。"""
+        scratch = GraphBuilderPipeline(
+            llm_provider=self.llm_provider, llm_model=self.llm_model,
+            llm_config=self.llm_config, dialect=self.dialect,
+        )
+        return DDLSuggestions.generate(self.result, scratch)
+
+    def accept_ddl(self, suggestions: DDLSuggestions, *, concepts: set[int], joins: set[int]) -> None:
+        self.result = suggestions.accepted(self.result, concepts, joins)
+        self._ddl_ai_concepts = bool(self.result.concepts)
+        self.enrichment_status = suggestions.status
 
     def compile(self):
         if not self.result:
@@ -95,7 +131,9 @@ class GraphBuilderPipeline:
         return self
 
     @measure_graph_pipeline
-    def load(self, neo4j_client=None) -> Dict[str, int]:
+    def load(self, neo4j_client=None, *, reviewed_ddl: tuple[DDLTarget, ...] | None = None,
+             include_graph_stats: bool = True) -> Dict[str, int]:
+        self.loaded_database_id = None
         if not self.result:
             raise ValueError("请先执行 extract 操作")
         client = neo4j_client or self.neo4j_client
@@ -104,23 +142,34 @@ class GraphBuilderPipeline:
         if not getattr(client, 'driver', None):
             raise ConnectionError("Neo4j 客户端未连接，无法装载知识图谱")
 
-        result = self._bind_targets(client)
+        source = self._bind_targets(client)
 
         def load_once(tx):
             # 对写入返回的真实匹配数逐批核验，缺少任一端点时由驱动整体回滚。
             scoped = TransactionClient(tx)
+            result = (bind_ddl(scoped, source, reviewed_ddl)
+                      if source.metadata.get("source_type") == "offline" else source)
             loader = Neo4jGraphBuilder(scoped, verify_counts=True)
             loader.reserve_targets(result.databases)
+            if source.metadata.get("source_type") == "offline" and self._ddl_ai_concepts:
+                reserve_ddl_concepts(scoped, result)
             stats = loader.build(result)
             loader.link_concepts_to_tables(result.concepts, result.tables)
             stats["weight_normalized"] = normalize_relationships(scoped, result.relationships)
-            return {**stats, **loader.get_graph_stats()}
+            if include_graph_stats:
+                stats.update(loader.get_graph_stats())
+            key = result.databases[0].database_id if len(result.databases) == 1 else None
+            return stats, key
 
-        return client.execute_write_transaction(load_once)
+        # 仅接收成功提交的事务所分配的持久 ID，不使用预览中的临时编号。
+        stats, self.loaded_database_id = client.execute_write_transaction(load_once)
+        return stats
 
     def _bind_targets(self, client) -> SchemaExtractResult:
         """补齐抽取和推断阶段缺失的端点 ID，仅可引用本批次声明的库和表。"""
         result = self.result.model_copy(deep=True)
+        if result.metadata.get("source_type") == "offline" and result.metadata.get("ddl_errors"):
+            raise ValueError("DDL 存在解析错误，禁止部分写入")
         if not result.databases or not result.tables:
             raise ValueError("没有可装载的数据库或表")
         ids = {}
@@ -200,7 +249,8 @@ class GraphBuilderPipeline:
         return {
             "extract": {"databases": len(self.result.databases), "tables": len(self.result.tables),
                        "columns": sum(len(t.columns) for t in self.result.tables)},
-            "enrichment": {"concepts": len(self.result.concepts), "relationships": len(self.result.relationships)},
+            "enrichment": {"status": self.enrichment_status, "concepts": len(self.result.concepts),
+                           "relationships": len(self.result.relationships)},
             "load": stats
         }
 

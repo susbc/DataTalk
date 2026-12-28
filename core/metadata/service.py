@@ -18,6 +18,7 @@ from typing import Any, List, Optional
 from loguru import logger
 
 from core.live_db import parse_live_target
+from core.knowledge.visibility import ACTIVE_JOIN, JOIN_KEY_TYPES, usable_join
 from core.observability.instrumentation import measure_metadata_methods
 
 from .models import (
@@ -32,6 +33,15 @@ from .models import (
     TableSchema,
     now_source,
 )
+
+
+def _graph_comment(row: dict) -> str | None:
+    """与图谱检索、生成提示保持相同优先级；空白说明不能挡住补充的注释。"""
+    for key in ("description", "comment"):
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
 
 
 class MetadataServiceError(RuntimeError):
@@ -129,6 +139,7 @@ class MetadataService:
                         """
                         MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t:Table)
                         WHERE coalesce(d.database_id, d.id) = $database_id
+                          AND NOT coalesce(t.schema_retired, false)
                         WITH DISTINCT t
                         RETURN t.id AS id, t.name AS name, t.comment AS comment,
                                t.description AS description, t.data_grain AS data_grain,
@@ -142,6 +153,7 @@ class MetadataService:
                     rows = self.neo4j_client.execute_query(
                         """
                         MATCH (t:Table)
+                        WHERE NOT coalesce(t.schema_retired, false)
                         RETURN t.id AS id, t.name AS name, t.comment AS comment,
                                t.description AS description, t.data_grain AS data_grain,
                                t.partition_keys AS partition_keys
@@ -154,7 +166,7 @@ class MetadataService:
                         table_id=str(row.get("id") or row.get("name")),
                         name=row.get("name") or "",
                         database_id=database_id,
-                        comment=row.get("comment") or row.get("description"),
+                        comment=_graph_comment(row),
                         data_grain=row.get("data_grain"),
                         partition_keys=list(row.get("partition_keys") or []),
                         source_info=now_source(MetadataSource.NEO4J, is_complete=True),
@@ -211,12 +223,13 @@ class MetadataService:
                 table_rows = self.neo4j_client.execute_query(
                     """
                     MATCH (t:Table {name: $table_name})
-                    WHERE $database_id IS NULL OR EXISTS {
+                    WHERE NOT coalesce(t.schema_retired, false) AND ($database_id IS NULL OR EXISTS {
                         MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t)
                         WHERE coalesce(d.database_id, d.id) = $database_id
-                    }
+                    })
                     WITH t LIMIT 1
                     OPTIONAL MATCH (t)-[:HAS_COLUMN|CONTAINS]->(c:Column)
+                    WHERE NOT coalesce(c.schema_retired, false)
                     WITH DISTINCT t, c ORDER BY c.ordinal_position
                     RETURN t.id AS id, t.name AS name, t.comment AS comment,
                            t.description AS description, t.data_grain AS data_grain,
@@ -234,7 +247,7 @@ class MetadataService:
                         table_id=str(row.get("id") or table_name),
                         name=row.get("name") or table_name,
                         database_id=database_id,
-                        comment=row.get("comment") or row.get("description"),
+                        comment=_graph_comment(row),
                         data_grain=row.get("data_grain"),
                         partition_keys=list(row.get("partition_keys") or []),
                         source_info=now_source(MetadataSource.NEO4J, is_complete=True),
@@ -327,6 +340,7 @@ class MetadataService:
                     })
                       AND (toLower(c.name) CONTAINS toLower($keyword)
                            OR toLower(COALESCE(c.comment, '')) CONTAINS toLower($keyword))
+                      AND NOT coalesce(t.schema_retired, false) AND NOT coalesce(c.schema_retired, false)
                     """ + table_filter + """
                     WITH DISTINCT t, c
                     RETURN c.id AS id, c.name AS name, c.data_type AS data_type,
@@ -344,7 +358,7 @@ class MetadataService:
                         name=row.get("name") or "",
                         table_name=row.get("table_name"),
                         data_type=row.get("data_type") or row.get("type"),
-                        comment=row.get("comment") or row.get("description"),
+                        comment=_graph_comment(row),
                         source_info=now_source(MetadataSource.NEO4J, is_complete=False),
                     )
                     for row in rows or []
@@ -370,16 +384,23 @@ class MetadataService:
                     """
                     MATCH (t1:Table)-[r:CONNECTS]->(t2:Table)
                     WHERE (t1.name = $table_name OR t2.name = $table_name)
+                      AND """ + ACTIVE_JOIN + """
                       AND ($db IS NULL OR all(node IN [t1, t2] WHERE EXISTS {
                           MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(node)
                           WHERE coalesce(d.database_id, d.id) = $db
                       }))
+                      AND ($db IS NOT NULL OR NOT EXISTS {
+                          MATCH (other:Table)
+                          WHERE (other <> t1 AND other.name = t1.name) OR (other <> t2 AND other.name = t2.name)
+                      })
                     RETURN t1.name AS from_table, t2.name AS to_table,
                            r.relationship_type AS relationship_type,
                            r.join_type AS join_type, r.from_column AS from_column,
                            r.to_column AS to_column, r.weight AS weight,
-                           r.extra_condition AS extra_condition
-                    ORDER BY t1.name, t2.name, r.from_column, r.to_column, r.join_type,
+                           r.extra_condition AS extra_condition, r.source AS source,
+                           """ + JOIN_KEY_TYPES + """
+                    ORDER BY CASE WHEN r.source = 'manual_review' THEN 0 ELSE 1 END,
+                             t1.name, t2.name, r.from_column, r.to_column, r.join_type,
                              r.relationship_type, r.weight, r.extra_condition
                     """,
                     {"table_name": table_name, "db": database_id},
@@ -397,7 +418,7 @@ class MetadataService:
                         extra_condition=row.get("extra_condition"),
                         source_info=now_source(MetadataSource.NEO4J, is_complete=True),
                     )
-                    for row in rows or []
+                    for row in rows or [] if usable_join(row)
                 ]
                 message = (
                     f"Neo4j 图谱中发现 {len(relations)} 条关联关系"
@@ -425,6 +446,7 @@ class MetadataService:
             """
             MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t:Table {id: $id})
             WHERE coalesce(d.database_id, d.id) = $db
+              AND NOT coalesce(t.schema_retired, false)
               AND all(grants IN $scopes WHERE t.id IN grants OR t.name IN grants)
             RETURN true AS allowed LIMIT 1
             """,
@@ -528,7 +550,7 @@ class MetadataService:
                 column_id=str(row.get("id") or row.get("name")),
                 name=row.get("name") or "",
                 data_type=row.get("data_type") or row.get("type"),
-                comment=row.get("comment") or row.get("description"),
+                comment=_graph_comment(row),
                 is_primary_key=bool(row.get("is_primary_key")),
                 is_nullable=row.get("is_nullable"),
                 is_partition_key=bool(row.get("is_partition_key")),

@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 from loguru import logger
 from neo4j.exceptions import Neo4jError
 
+from core.database_id import same_database_id
 from core.metadata.snapshot import canonical_json, sha256_text
 from core.observability.instrumentation import measure_join_learning
 
@@ -100,7 +101,7 @@ def _apply_history_joins(history_joins: List[Dict], neo4j_client,
         if len(existing) > 1:
             raise ValueError("历史 JOIN 匹配到多条重复关系")
         if existing:
-            # 关系已存在：平滑增加权重
+            # 学习已有关系只调整权重和次数，保留人工审核、DDL 外键等原始依据。
             old_weight = existing[0].get("weight", 1.0)
             old_count = existing[0].get("occurrence_count", 1)
             new_weight = old_weight * (1 - eta) + eta
@@ -115,7 +116,7 @@ def _apply_history_joins(history_joins: List[Dict], neo4j_client,
                   AND to.database_id = $to_db_id
                 SET r.weight = $new_weight,
                     r.occurrence_count = $new_count,
-                    r.source = 'history_extracted',
+                    r.source = coalesce(r.source, 'history_extracted'),
                     r.updated_at = datetime()
                 """,
                 {
@@ -165,7 +166,7 @@ def _apply_history_joins(history_joins: List[Dict], neo4j_client,
                 MERGE (from)-[r:CONNECTS {
                     from_column: $from_column, to_column: $to_column
                 }]->(to)
-                SET r.relationship_type = 'foreign_key',
+                ON CREATE SET r.relationship_type = 'foreign_key',
                     r.join_type = $join_type,
                     r.weight = $new_weight,
                     r.occurrence_count = 1,
@@ -279,19 +280,19 @@ def rebalance_with_history(
     )
 
     if database_id is not None and event_id is None:
-        event["event_id"] = sha256_text(canonical_json([event["event_id"], str(database_id)]))
+        event["event_id"] = sha256_text(canonical_json([event["event_id"], database_id]))
 
     def learn(tx):
         scoped = TransactionClient(tx)
         target_id = None
         if database_id is not None:
-            # 历史库使用 TEXT 保存目标。数字 0 与字符串 "0" 同时存在时不能确定归属。
+            # 兼容旧批次的文本键，但不能把同名、类型不同的新库当成原库。
             rows = scoped.execute_query("""
                 MATCH (d:Database)
                 WHERE toString(coalesce(d.database_id, d.id)) = $db
                 RETURN coalesce(d.database_id, d.id) AS id LIMIT 2
             """, {"db": str(database_id)})
-            if len(rows) != 1:
+            if len(rows) != 1 or not same_database_id(rows[0]["id"], database_id):
                 raise ValueError("无法确认历史 JOIN 的原知识库")
             target_id = rows[0]["id"]
         existing = [record.data() for record in tx.run(

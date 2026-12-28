@@ -4,6 +4,8 @@ from __future__ import annotations
 from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 
+from core.utils.deadline import invoke_model
+
 from .base import AgentInput, BaseAgent
 from .response import AgentResponse, AgentStatus
 
@@ -53,7 +55,8 @@ class FallbackAgent(BaseAgent):
             )
 
         try:
-            response = llm.invoke(
+            response = invoke_model(
+                llm,
                 [
                     SystemMessage(content=_FALLBACK_SYSTEM),
                     HumanMessage(content=agent_input.user_query),

@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from loguru import logger
 
+from core.knowledge.backup import FORMAT as BACKUP_FORMAT, parse_json
+
 from .base import BaseExtractor, max_database_id
 from ..models import (
     SchemaExtractResult, DatabaseIR, TableIR, ColumnIR,
@@ -46,15 +48,29 @@ class OfflineJSONExtractor(BaseExtractor):
             return result
 
         try:
-            content = path.read_text(encoding="utf-8")
-            data = json.loads(content)
+            content = path.read_text(encoding="utf-8-sig")
+            data = parse_json(content)
         except json.JSONDecodeError as e:
             logger.error("JSON 解析失败，行 {}，列 {}", e.lineno, e.colno)
             return result
 
-        # 解析元数据
-        if "metadata" in data:
-            result.metadata.update(data["metadata"])
+        if not isinstance(data, dict) or not isinstance(data.get("metadata", {}), dict):
+            raise ValueError("旧版元数据 JSON 顶层和 metadata 必须是对象")
+        metadata = data.get("metadata", {})
+        # 导出文件可能同时包含旧版兼容数组，不能用不完整的副本替代权威节点与关系。
+        if data.get("format") == BACKUP_FORMAT:
+            raise ValueError("请在知识库管理中恢复完整图谱备份")
+        if "nodes" in data or "edges" in data or (
+            data.get("format") == "text2sql_knowledge_graph" and str(data.get("version")).split(".")[0] == "2"
+        ):
+            raise ValueError("请在知识库管理中导入 V2 图谱 JSON")
+        if "schema_version" in metadata or any(
+            key in data for key in ("table_lineage", "column_lineage", "dependency_lineage",
+                                    "sql_versions", "parse_issues")
+        ):
+            raise ValueError("请在知识图谱构建中选择目标知识库后导入标准血缘 JSON")
+        # 构建流水线依据来源选择目标绑定策略，上传文件无权指定来源。
+        result.metadata.update({key: value for key, value in metadata.items() if key != "source_type"})
 
         # 解析数据库，保留 JSON 中的 database_id/id，支持多数据库。
         # 未显式指定 ID 时从 Neo4j 现有最大 ID 续号，防止撞库归并。

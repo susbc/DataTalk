@@ -1,0 +1,110 @@
+[
+  {
+    "id": "A111",
+    "question": "给客服挑一批近期活跃、又很少求助的用户。近30天至少下3单、工单数不超过1张。列出用户ID、近30天订单数、工单数和事件日期，按事件日期由近到远，同日按用户ID升序。",
+    "reference": "SELECT user_id, orders_30d, support_tickets, event_date FROM users WHERE orders_30d>=3 AND support_tickets<=1 ORDER BY event_date DESC, user_id ASC",
+    "ordered": true
+  },
+  {
+    "id": "A112",
+    "question": "流失和未流失的人群分别有多大比例提交过至少两张客服工单？按流失标记返回标记值、总人数、工单数至少为2的人数和这部分人占本组总人数的小数比例。",
+    "reference": "SELECT is_churned, COUNT(*) AS users_n, SUM(CASE WHEN support_tickets>=2 THEN 1 ELSE 0 END) AS heavy_users, 1.0*SUM(CASE WHEN support_tickets>=2 THEN 1 ELSE 0 END)/COUNT(*) AS heavy_ratio FROM users GROUP BY is_churned",
+    "ordered": false
+  },
+  {
+    "id": "A113",
+    "question": "查一下每个限制场景下的永久黑名单。忽略已删除记录，只保留没有到期时间的条目。每个有永久记录的场景列出场景名称、永久条数和这些条目涉及的录入人员数，人员去重。",
+    "reference": "SELECT block_scene, COUNT(*) AS permanent_count, COUNT(DISTINCT create_operator) AS operator_count FROM risk_blacklist WHERE is_deleted=0 AND expire_time IS NULL GROUP BY block_scene",
+    "ordered": false
+  },
+  {
+    "id": "A114",
+    "question": "考察不同开户渠道下的资金分布。仅看未删除的人民币账户，按渠道列出渠道名、可用余额合计、可用余额为零的账户数和最小的正可用余额。没有正余额时最后一列留NULL。",
+    "reference": "SELECT open_channel, SUM(balance) AS available_total, SUM(CASE WHEN balance=0 THEN 1 ELSE 0 END) AS empty_accounts, MIN(CASE WHEN balance>0 THEN balance END) AS min_positive FROM user_account WHERE is_deleted=0 AND currency_code='CNY' GROUP BY open_channel",
+    "ordered": false
+  },
+  {
+    "id": "A115",
+    "question": "把未删除的个人账户按币种分开，按开户先后逐个累计当前可用余额。开户时间一样就按资金账号从小到大累计。每个账号一行，返回币种、资金账号、当前可用余额以及累计到这个账号为止的余额总和。",
+    "reference": "SELECT currency_code, account_no, balance, SUM(balance) OVER (PARTITION BY currency_code ORDER BY create_time, account_no ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_balance FROM user_account WHERE is_deleted=0 AND account_type=1",
+    "ordered": false
+  },
+  {
+    "id": "A116",
+    "question": "统计各账户风险等级下，不在用户类黑名单上的持有人有多少。以所有未删除的资金账户为准，只检查未删除的用户类名单。每个等级列出风险等级编码、去重持有人总数、其中未上榜的持有人人数（去重），未上榜人数为零的也要列。",
+    "reference": "SELECT a.risk_level, COUNT(DISTINCT a.user_id) AS owners, COUNT(DISTINCT CASE WHEN b.target_id IS NULL THEN a.user_id END) AS not_listed FROM user_account a LEFT JOIN risk_blacklist b ON b.target_type=1 AND b.is_deleted=0 AND a.user_id=b.target_id WHERE a.is_deleted=0 GROUP BY a.risk_level",
+    "ordered": false
+  },
+  {
+    "id": "T111",
+    "question": "帮我对一下提现手续费。只查成功且收取正手续费的提现。列出平台交易单号、交易币种、交易本金、手续费和实际扣减金额，去掉已删除的流水。币种升序，同币种手续费高的在前，同额按平台交易单号升序。",
+    "reference": "SELECT trans_no, currency_code, trans_amount, fee_amount, actual_amount FROM transaction_record WHERE is_deleted=0 AND trans_type=2 AND trans_status=2 AND fee_amount>0 ORDER BY currency_code ASC, fee_amount DESC, trans_no ASC",
+    "ordered": true
+  },
+  {
+    "id": "T112",
+    "question": "每个交易类型的收费覆盖率是多少？只看未删除的成功交易，按交易类型编码和交易币种分别给出这两个字段、交易笔数及收取正手续费的笔数占该组总笔数的比例。比例用小数，没收费的组记0。",
+    "reference": "SELECT trans_type, currency_code, COUNT(*) AS all_txns, 1.0*SUM(CASE WHEN fee_amount>0 THEN 1 ELSE 0 END)/COUNT(*) AS charged_share FROM transaction_record WHERE is_deleted=0 AND trans_status=2 GROUP BY trans_type, currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T113",
+    "question": "我想找出手续费比前一笔上涨的成功交易。按账号和交易币种分别考察，排除已删除的流水，只保留交易成功的记录。按创建时间由早到晚，同一时刻按平台交易单号升序。只列出手续费高于紧邻上一笔的交易，返回本笔平台交易单号、上一笔手续费、本笔手续费以及本笔比上一笔多收的金额。",
+    "reference": "SELECT trans_no, prior_fee, fee_amount, fee_amount-prior_fee AS fee_increase FROM (SELECT trans_no, fee_amount, LAG(fee_amount) OVER (PARTITION BY account_no,currency_code ORDER BY create_time,trans_no) AS prior_fee FROM transaction_record WHERE is_deleted=0 AND trans_status=2) f WHERE fee_amount>prior_fee",
+    "ordered": false
+  },
+  {
+    "id": "T114",
+    "question": "每个资金账号发生过多少笔成功的转账支出？同时算出该账号转给过几个不同的对方账号，统计不同对方账号时忽略NULL和空串，转出笔数仍包括这些记录。列出资金账号、转出笔数、不同对方账号数。未删除的账户都要列，没转过的两项都填0。流水也要排除已删记录。",
+    "reference": "SELECT a.account_no, COUNT(t.trans_no) AS payment_count, COUNT(DISTINCT NULLIF(t.opposite_account_no,'')) AS counterparties FROM user_account a LEFT JOIN transaction_record t ON a.account_no=t.account_no AND t.trans_type=3 AND t.trans_status=2 AND t.is_deleted=0 WHERE a.is_deleted=0 GROUP BY a.account_no",
+    "ordered": false
+  },
+  {
+    "id": "T115",
+    "question": "看转账支出双方的风险组合。只取成功的转账支出，付款人按本方账号查，收款人按对方账号查。要求两个资金账户都能匹配，流水和双方账户都排除已删除记录。按付款账户风险等级、收款账户风险等级、交易币种，列出这三个字段以及转账本金合计。",
+    "reference": "SELECT p.risk_level AS sender_risk, r.risk_level AS receiver_risk, t.currency_code, SUM(t.trans_amount) AS principal FROM transaction_record t JOIN user_account p ON t.account_no=p.account_no JOIN user_account r ON t.opposite_account_no=r.account_no WHERE t.is_deleted=0 AND t.trans_type=3 AND t.trans_status=2 AND p.is_deleted=0 AND r.is_deleted=0 GROUP BY p.risk_level, r.risk_level, t.currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T116",
+    "question": "哪些资金账户从来没有失败流水？处理中不算失败。只列至少有过一笔交易的账户，账户和流水都要排除已删除记录。结果按账户的开户渠道和交易币种汇总，给出渠道、交易币种、不同资金账号数和所有状态的交易总笔数。任何币种失败过的账号都要整体排除。",
+    "reference": "SELECT a.open_channel, t.currency_code, COUNT(DISTINCT a.account_no) AS accounts_n, COUNT(*) AS records_n FROM user_account a JOIN transaction_record t ON t.account_no=a.account_no WHERE a.is_deleted=0 AND t.is_deleted=0 AND NOT EXISTS (SELECT 1 FROM transaction_record f WHERE f.account_no=a.account_no AND f.is_deleted=0 AND f.trans_status=3) GROUP BY a.open_channel, t.currency_code",
+    "ordered": false
+  },
+  {
+    "id": "D111",
+    "question": "从用户购买汇总里找累计下单不少于3笔、累计净额超过100元的买家。返回用户ID、累计订单数和累计净额，按累计净额降序排，同额按用户ID升序。",
+    "reference": "SELECT user_id, total_order_cnt, total_net_amount FROM dws_user_buy_summary WHERE total_order_cnt>=3 AND total_net_amount>100 ORDER BY total_net_amount DESC, user_id ASC",
+    "ordered": true
+  },
+  {
+    "id": "D112",
+    "question": "每座城市有销售日报的日期里，平均每天有多少订单？直接查城市销售日报，按城市编码给出编码、出过日报的不同日期数、日均订单数和单日最高订单数，只列至少有两个不同日期的城市。",
+    "reference": "SELECT city_code, COUNT(DISTINCT dt) AS report_days, AVG(order_cnt) AS daily_orders, MAX(order_cnt) AS peak_orders FROM dws_city_sales_d GROUP BY city_code HAVING COUNT(DISTINCT dt)>=2",
+    "ordered": false
+  },
+  {
+    "id": "D113",
+    "question": "查类目每日排名表。每个类目历史上最好的名次是多少，第一次达到该名次是哪天？名次数值越小越好。只返回类目ID、最佳名次、首次达到该名次的统计日期。",
+    "reference": "SELECT category_id, rank_no, stat_date FROM (SELECT category_id, rank_no, stat_date, ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY rank_no ASC, stat_date ASC) AS position_no FROM ads_category_rank_d) t WHERE position_no=1",
+    "ordered": false
+  },
+  {
+    "id": "D114",
+    "question": "按原始订单和退款流水分析买家的退款率。在有订单的买家中，列出买家ID、订单总数、发生过退款的订单数，以及后者除以前者的小数比例。拆成多笔退款的一单也只算一次，从未退款过的买家也保留。",
+    "reference": "SELECT o.user_id, COUNT(DISTINCT o.order_id) AS orders_n, COUNT(DISTINCT r.order_id) AS refund_orders, 1.0*COUNT(DISTINCT r.order_id)/COUNT(DISTINCT o.order_id) AS ratio_n FROM user_order o LEFT JOIN order_refund r ON o.order_id=r.order_id GROUP BY o.user_id",
+    "ordered": false
+  },
+  {
+    "id": "D115",
+    "question": "根据订单明细，找出有过正金额退款、但从来没有一单净销售额为零的买家。逐人列出用户ID、全部订单数和全部订单的净销售额合计。没有退款的订单也要参与这两个指标的统计。",
+    "reference": "SELECT user_id, COUNT(*) AS order_volume, SUM(net_sales_amount) AS sales FROM dwd_order_detail GROUP BY user_id HAVING MAX(refund_amount)>0 AND SUM(CASE WHEN net_sales_amount=0 THEN 1 ELSE 0 END)=0",
+    "ordered": false
+  },
+  {
+    "id": "D116",
+    "question": "用户第一次买到某款商品后，又有多少人隔天或更晚再次购买这一款？取原始订单的 dt 判定日期。只列有订单的商品，返回商品ID、商品名、购买过的不同人数、其中跨日购买过至少两次的人数。一天买多单仍按一天算，没人复购的商品记0。",
+    "reference": "SELECT g.goods_id, g.goods_name, COUNT(*) AS all_buyers, SUM(CASE WHEN b.active_days>=2 THEN 1 ELSE 0 END) AS returning_buyers FROM goods_info g JOIN (SELECT goods_id, user_id, COUNT(DISTINCT dt) AS active_days FROM user_order GROUP BY goods_id,user_id) b ON b.goods_id=g.goods_id GROUP BY g.goods_id,g.goods_name",
+    "ordered": false
+  }
+]

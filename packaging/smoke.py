@@ -137,6 +137,16 @@ probe = (
     "b = c.execute_query('SELECT COUNT(*) AS n FROM transaction_record', "
     "raise_on_error=True)[0]['n']\n"
     "assert b > 0, 'business seed empty'\n"
+    "import tempfile\n"
+    "from pathlib import Path\n"
+    "from core.live_db import DatabaseConfigStore, LiveDbManager\n"
+    "with tempfile.TemporaryDirectory() as root:\n"
+    "    store = DatabaseConfigStore(Path(root) / 'connections.json')\n"
+    "    store.save(dict(id='seed', name='seed', dialect='sqlite', database=config.SQLITE_PATH), tested=True)\n"
+    "    manager = LiveDbManager(environ={}, connection_store=store)\n"
+    "    target = 'live:sqlite:seed'\n"
+    "    manager.check_target_connection(target, expected_revision=manager.target_revision(target))\n"
+    "    manager.dispose()\n"
     "print('FROZEN_SQLITE_OK history_rows=%s business_rows=%s' % (n, b))\n"
 )
 r = subprocess.run([*command, "-c", probe], capture_output=True, timeout=300)

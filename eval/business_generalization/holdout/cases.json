@@ -1,0 +1,74 @@
+[
+  {
+    "id": "A61",
+    "question": "筛出近30天订单数在1到4之间（含两端）、客服工单至少3张的用户。列出用户ID和RFM评分，先按评分升序，再按用户ID升序。",
+    "reference": "SELECT user_id, rfm_score FROM users WHERE orders_30d BETWEEN 1 AND 4 AND support_tickets >= 3 ORDER BY rfm_score ASC, user_id ASC",
+    "ordered": true
+  },
+  {
+    "id": "A62",
+    "question": "在近30天下过单且提交过客服工单的用户中，按流失标记汇总。每组返回流失标记、近30天订单总数、客服工单总数和RFM最高分与最低分的差。",
+    "reference": "SELECT is_churned, SUM(orders_30d), SUM(support_tickets), MAX(rfm_score)-MIN(rfm_score) FROM users WHERE orders_30d > 0 AND support_tickets > 0 GROUP BY is_churned",
+    "ordered": false
+  },
+  {
+    "id": "A63",
+    "question": "只看未删除的人民币账户，哪些开户渠道至少有两个可用余额低于一万元的账户？列出渠道、符合该余额条件的账户数和这些账户的冻结余额合计。",
+    "reference": "SELECT open_channel, COUNT(*), SUM(frozen_balance) FROM user_account WHERE is_deleted=0 AND currency_code='CNY' AND balance < 10000 GROUP BY open_channel HAVING COUNT(*) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "A64",
+    "question": "把资金账户和持有人的用户类黑名单逐条匹配，双方均排除已删除记录。只列黑名单风险等级编码不低于账户风险等级编码的匹配，返回资金账号、限制场景以及名单等级减账户等级的差值。",
+    "reference": "SELECT a.account_no, b.block_scene, b.risk_level-a.risk_level FROM user_account a JOIN risk_blacklist b ON b.target_id=a.user_id AND b.target_type=1 WHERE a.is_deleted=0 AND b.is_deleted=0 AND b.risk_level>=a.risk_level",
+    "ordered": false
+  },
+  {
+    "id": "T61",
+    "question": "找出未删除的成功流水中，既有对方账号（非空字符串且非NULL）又收了正手续费的交易。返回平台交易单号、对方账号、手续费和交易币种。",
+    "reference": "SELECT trans_no, opposite_account_no, fee_amount, currency_code FROM transaction_record WHERE is_deleted=0 AND trans_status=2 AND opposite_account_no IS NOT NULL AND opposite_account_no<>'' AND fee_amount>0",
+    "ordered": false
+  },
+  {
+    "id": "T62",
+    "question": "按支付渠道统计未删除的人民币流水。每个渠道列出渠道名、本金不足1000元的笔数和本金达到或超过1000元的笔数，交易状态不限。",
+    "reference": "SELECT pay_channel, SUM(CASE WHEN trans_amount<1000 THEN 1 ELSE 0 END), SUM(CASE WHEN trans_amount>=1000 THEN 1 ELSE 0 END) FROM transaction_record WHERE is_deleted=0 AND currency_code='CNY' GROUP BY pay_channel",
+    "ordered": false
+  },
+  {
+    "id": "T63",
+    "question": "找出持有人被列入用户类黑名单的账户发生的充值失败流水。每笔只列一次平台交易单号、持有人用户ID和支付渠道。流水、账户、黑名单均忽略已删除记录。",
+    "reference": "SELECT DISTINCT t.trans_no, a.user_id, t.pay_channel FROM transaction_record t JOIN user_account a ON t.account_no=a.account_no JOIN risk_blacklist b ON b.target_id=a.user_id WHERE b.target_type=1 AND b.is_deleted=0 AND a.is_deleted=0 AND t.is_deleted=0 AND t.trans_type=1 AND t.trans_status=3",
+    "ordered": false
+  },
+  {
+    "id": "T64",
+    "question": "按账户类型和账户币种核算提现成本。匹配同币种的成功提现，账户与流水都要未删除。只列有此类交易的组合，返回账户类型、币种、提现账号去重数、手续费总额和单笔最高提现本金。",
+    "reference": "SELECT a.account_type, a.currency_code, COUNT(DISTINCT a.account_no), SUM(t.fee_amount), MAX(t.trans_amount) FROM user_account a JOIN transaction_record t ON t.account_no=a.account_no AND t.currency_code=a.currency_code WHERE a.is_deleted=0 AND t.is_deleted=0 AND t.trans_type=2 AND t.trans_status=2 GROUP BY a.account_type, a.currency_code",
+    "ordered": false
+  },
+  {
+    "id": "D61",
+    "question": "在商品目录中选出标价至少30元且不到90元的商品。返回类目ID、商品名和标价，按标价降序排列，同价按商品ID升序。",
+    "reference": "SELECT category_id, goods_name, price FROM goods_info WHERE price>=30 AND price<90 ORDER BY price DESC, goods_id ASC",
+    "ordered": true
+  },
+  {
+    "id": "D62",
+    "question": "从订单表找出至少在三个不同日期下单的买家，以 dt 区分日期。每位返回用户ID、下单天数、首个下单日期和最后一个下单日期。",
+    "reference": "SELECT user_id, COUNT(DISTINCT dt), MIN(dt), MAX(dt) FROM user_order GROUP BY user_id HAVING COUNT(DISTINCT dt)>=3",
+    "ordered": false
+  },
+  {
+    "id": "D63",
+    "question": "只统计标价达到50元的商品，按商品资料中的类目汇总正金额退款。列出有此类退款的类目ID、发生退款的不同商品数、不同订单数和退款总额。拆成多笔的退款金额都要计入。",
+    "reference": "SELECT g.category_id, COUNT(DISTINCT g.goods_id), COUNT(DISTINCT o.order_id), SUM(r.refund_amount) FROM goods_info g JOIN user_order o ON g.goods_id=o.goods_id JOIN order_refund r ON r.order_id=o.order_id WHERE g.price>=50 AND r.refund_amount>0 GROUP BY g.category_id",
+    "ordered": false
+  },
+  {
+    "id": "D64",
+    "question": "按买家注册城市分析文具类目的消费，类目名称取商品资料中的“文具”。只列有文具订单的城市，返回城市编码、城市名、购买文具的不同用户数和文具订单支付总额，退款不扣减。",
+    "reference": "SELECT c.city_code, c.city_name, COUNT(DISTINCT u.user_id), SUM(o.pay_amount) FROM city_info c JOIN user_info u ON c.city_code=u.city_code JOIN user_order o ON u.user_id=o.user_id JOIN goods_info g ON g.goods_id=o.goods_id WHERE g.category_name='文具' GROUP BY c.city_code, c.city_name",
+    "ordered": false
+  }
+]

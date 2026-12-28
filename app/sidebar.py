@@ -11,6 +11,7 @@
 import base64
 import html
 import io
+import re
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -18,8 +19,9 @@ from pathlib import Path
 import streamlit as st
 
 from app.bootstrap import initialize_system
+from app.database_catalog import ConversationTarget, DatabaseCatalog
 from app.i18n import SUPPORTED_LANGS, _t, current_lang, set_lang
-from app.state import prune_chat_results
+from app.state import cancel_connection_check, prune_chat_results, request_connection_check
 from app.user_prefs import save_prefs
 from config import APP_VERSION, NEO4J_ENABLED
 from core.update_checker import get_cached_update, start_update_checker
@@ -76,10 +78,12 @@ def _render_init_button() -> None:
     if initialized:
         if st.button(_t("重新初始化系统"), key="reinit_top", type="secondary",
                      use_container_width=True):
+            cancel_connection_check()
             if st.session_state.get("app_context"):
                 st.session_state.app_context.reset()
             st.session_state.pop("chat_exec_results", None)
-            for key in ["initialized", "app_context"]:
+            for key in ["initialized", "app_context", "_live_checks", "_opened_live_chat",
+                        "_check_connection_cid"]:
                 if key in st.session_state:
                     del st.session_state[key]
             st.success(_t("系统状态已重置，正在重新初始化..."))
@@ -98,7 +102,7 @@ def _render_init_button() -> None:
                 )
 
 
-def _render_conversation_list(search: str) -> None:
+def _render_conversation_list(search: str, catalog: DatabaseCatalog | None = None) -> None:
     """按时间分组的会话列表；删除确认留在悬浮菜单，不插入列表。"""
     ctx = st.session_state.get("app_context")
     store = getattr(ctx, "conversation_store", None) if ctx else None
@@ -113,12 +117,13 @@ def _render_conversation_list(search: str) -> None:
         st.caption(_t("暂无会话，点击上方「新建会话」开始"))
         return
 
+    catalog = catalog or DatabaseCatalog(ctx)
     current_id = st.session_state.get("current_conversation_id")
     for label, items in group_conversations(conversations):
         st.markdown(f'<div class="dt-conv-group">{_t(label)}</div>',
                     unsafe_allow_html=True)
         for conv in items:
-            _render_conversation_row(store, conv, conv["id"] == current_id)
+            _render_conversation_row(store, conv, conv["id"] == current_id, catalog.conversation_target(conv))
 
 
 def _close_conversation_menus() -> None:
@@ -132,6 +137,7 @@ def _select_conversation(cid: str) -> None:
     """按钮回调：切换会话后由 Streamlit 自然完成一次刷新。"""
     st.session_state.current_conversation_id = cid
     st.session_state.active_nav = DEFAULT_NAV
+    request_connection_check(cid)
     _close_conversation_menus()
 
 
@@ -161,7 +167,29 @@ def _delete_conversation(store, cid: str, confirm_key: str) -> None:
     st.session_state.pop(f"menu_open_{cid}", None)
 
 
-def _render_conversation_row(store, conv, is_current: bool) -> None:
+def _target_caption(target: ConversationTarget) -> tuple[str, str]:
+    """第二行保留类型和状态，按钮的悬停提示可查看被截断的全名。"""
+    kind = {"graph": _t("知识库"), "live": _t("活体数据库"), "unbound": _t("未绑定数据库")}[target.kind]
+    name = " ".join(target.name.splitlines()).strip()
+    if not name and target.kind != "unbound":
+        name = _t("名称未知")
+    status = _t(target.status) if target.status else ""
+    details = " · ".join(part for part in (kind, name, status) if part)
+    if target.checked_at:
+        details += " · " + _t("上次检测 {time}").format(time=target.checked_at)
+    parts = [f'<span class="dt-target-kind">{html.escape(kind)}</span>']
+    if name:
+        parts.append(f'<span class="dt-target-name">{html.escape(name)}</span>')
+    if status:
+        level = {"已失效": "invalid", "连接失败": "invalid", "连接正常": "ok",
+                 "未检测": "unchecked"}.get(target.status, "pending")
+        parts.append(f'<span class="dt-target-status {level}">{html.escape(status)}</span>')
+    caption = f'<div class="dt-conv-target {target.kind}">{"".join(parts)}</div>'
+    # Streamlit 的 help 支持 Markdown，连接的显示名只应作为纯文本。
+    return caption, re.sub(r"([\\`*_[\]<>!~$|])", r"\\\1", details)
+
+
+def _render_conversation_row(store, conv, is_current: bool, target: ConversationTarget) -> None:
     """统一的会话卡片：标题切换会话，普通圆点按钮打开独立浮层。"""
     cid = conv["id"]
     title = (conv.get("title") or "新会话").strip() or "新会话"
@@ -178,8 +206,10 @@ def _render_conversation_row(store, conv, is_current: bool) -> None:
     st.markdown(f'<div class="{" ".join(row_classes)}"></div>', unsafe_allow_html=True)
     c_title, c_actions = st.columns([6, 1])
     with c_title:
-        st.button(title, key=f"conv_{cid}", use_container_width=True,
+        caption, details = _target_caption(target)
+        st.button(title, key=f"conv_{cid}", use_container_width=True, help=details,
                   on_click=_select_conversation, args=(cid,))
+        st.markdown(caption, unsafe_allow_html=True)
 
     with c_actions:
         # 普通按钮 + 绝对定位容器，避免原生 expander 的描边和底板样式。
@@ -426,7 +456,7 @@ def _render_logo() -> None:
             st.image(str(LOGO_ZOOM_PATH), width=420)
 
 
-def render_sidebar() -> str:
+def render_sidebar(catalog: DatabaseCatalog | None = None) -> str:
     """渲染侧边栏（三段式：顶部冻结 / 中部滚动 / 底部冻结），返回选中的导航项。"""
     start_update_checker()
     with st.sidebar:
@@ -452,7 +482,7 @@ def render_sidebar() -> str:
         # ── 中部滚动区 ──
         with st.container():
             st.markdown('<div class="sb-zone-mid"></div>', unsafe_allow_html=True)
-            _render_conversation_list(search)
+            _render_conversation_list(search, catalog)
 
         # ── 底部冻结区 ──
         with st.container():

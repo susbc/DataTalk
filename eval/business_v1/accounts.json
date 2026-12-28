@@ -1,0 +1,242 @@
+[
+  {
+    "id": "A01",
+    "question": "找出 RFM 评分不低于 80 且从未提交过客服工单的用户，列出用户 ID 和评分。",
+    "reference": "SELECT user_id, rfm_score FROM users WHERE rfm_score >= 80 AND support_tickets = 0",
+    "ordered": false
+  },
+  {
+    "id": "A02",
+    "question": "召回名单只要已流失、近 30 天仍有下单的用户。列出用户 ID、近 30 天订单数和客服工单数，按工单数从多到少，再按用户 ID 升序。",
+    "reference": "SELECT user_id, orders_30d, support_tickets FROM users WHERE is_churned = 1 AND orders_30d > 0 ORDER BY support_tickets DESC, user_id ASC",
+    "ordered": true
+  },
+  {
+    "id": "A03",
+    "question": "用户画像按事件日期的自然月汇总，给出年月（YYYY-MM）、用户数和客服工单总量，月份从早到晚。",
+    "reference": "SELECT SUBSTR(event_date, 1, 7) AS event_month, COUNT(*) AS user_count, SUM(support_tickets) AS ticket_count FROM users GROUP BY SUBSTR(event_date, 1, 7) ORDER BY event_month ASC",
+    "ordered": true
+  },
+  {
+    "id": "A04",
+    "question": "在尚未流失的用户里，挑客服工单数最多的两人。同工单数优先 RFM 分低的，仍相同选用户 ID 小的。按此顺序给出用户 ID、工单数和 RFM 分。",
+    "reference": "SELECT user_id, support_tickets, rfm_score FROM users WHERE is_churned = 0 ORDER BY support_tickets DESC, rfm_score ASC, user_id ASC LIMIT 2",
+    "ordered": true
+  },
+  {
+    "id": "A05",
+    "question": "已流失用户的近 30 天订单数有哪些取值？每个取值列出订单数、对应人数和最低 RFM 评分。",
+    "reference": "SELECT orders_30d, COUNT(*) AS user_count, MIN(rfm_score) AS min_score FROM users WHERE is_churned = 1 GROUP BY orders_30d",
+    "ordered": false
+  },
+  {
+    "id": "A06",
+    "question": "汇总用户画像，只返回一行，分别是提交过客服工单的人数和其中已流失的人数。",
+    "reference": "SELECT COUNT(*) AS with_tickets, COUNT(CASE WHEN is_churned = 1 THEN 1 END) AS churned_with_tickets FROM users WHERE support_tickets > 0",
+    "ordered": false
+  },
+  {
+    "id": "A07",
+    "question": "事件日期在 2025 年第一季度的用户，平均 RFM 分、最高 RFM 分与最低 RFM 分分别是多少？只给这三项。",
+    "reference": "SELECT AVG(rfm_score) AS mean_score, MAX(rfm_score) AS max_score, MIN(rfm_score) AS min_score FROM users WHERE event_date >= '2025-01-01' AND event_date < '2025-04-01'",
+    "ordered": false
+  },
+  {
+    "id": "A08",
+    "question": "哪些用户的客服工单数高于全体用户的平均工单数？返回用户 ID、工单数和流失标记。",
+    "reference": "SELECT user_id, support_tickets, is_churned FROM users WHERE support_tickets > (SELECT AVG(support_tickets) FROM users)",
+    "ordered": false
+  },
+  {
+    "id": "A09",
+    "question": "以是否流失划分用户群，找出 RFM 评分低于自己所在群体平均值的人。列出用户 ID、流失标记和 RFM 分。",
+    "reference": "SELECT u.user_id, u.is_churned, u.rfm_score FROM users u WHERE u.rfm_score < (SELECT AVG(p.rfm_score) FROM users p WHERE p.is_churned = u.is_churned)",
+    "ordered": false
+  },
+  {
+    "id": "A10",
+    "question": "在有相同近 30 天订单数的用户中，哪些人并列或独享这个订单数组的最高 RFM 分？只看人数至少为 2 的组，返回订单数、用户 ID 和评分。",
+    "reference": "SELECT u.orders_30d, u.user_id, u.rfm_score FROM users u JOIN (SELECT orders_30d, MAX(rfm_score) AS peak FROM users GROUP BY orders_30d HAVING COUNT(*) >= 2) p ON p.orders_30d = u.orders_30d AND p.peak = u.rfm_score",
+    "ordered": false
+  },
+  {
+    "id": "A11",
+    "question": "把近 30 天的订单数和客服工单数逐人比较。工单更多的，返回用户 ID 及工单数减去订单数的差值。",
+    "reference": "SELECT user_id, support_tickets - orders_30d AS excess_tickets FROM users WHERE support_tickets > orders_30d",
+    "ordered": false
+  },
+  {
+    "id": "A12",
+    "question": "用户画像里，只保留至少两人拥有相同客服工单数的组。给出工单数、组内人数、组内近 30 天订单总量。",
+    "reference": "SELECT support_tickets, COUNT(*) AS user_count, SUM(orders_30d) AS total_orders FROM users GROUP BY support_tickets HAVING COUNT(*) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "A13",
+    "question": "把没有到期时间、且未删除的黑名单记录列出来。我要对象类型、对象 ID、限制场景和拉黑原因。",
+    "reference": "SELECT target_type, target_id, block_scene, block_reason FROM risk_blacklist WHERE is_deleted = 0 AND expire_time IS NULL",
+    "ordered": false
+  },
+  {
+    "id": "A14",
+    "question": "各限制场景中，有多少种黑名单对象类型，最高风险等级编码是多少？只看未删除的记录，返回场景、不同类型数和最高等级编码。",
+    "reference": "SELECT block_scene, COUNT(DISTINCT target_type) AS type_count, MAX(risk_level) AS highest_level FROM risk_blacklist WHERE is_deleted = 0 GROUP BY block_scene",
+    "ordered": false
+  },
+  {
+    "id": "A15",
+    "question": "黑名单里有明确解封时间的 IP，哪一个最先到期？排除已删除记录，时间相同选对象 ID 字典序最小的。只给对象 ID 和到期时间。",
+    "reference": "SELECT target_id, expire_time FROM risk_blacklist WHERE is_deleted = 0 AND target_type = 3 AND expire_time IS NOT NULL ORDER BY expire_time ASC, target_id ASC LIMIT 1",
+    "ordered": true
+  },
+  {
+    "id": "A16",
+    "question": "按黑名单对象类型对账，每类列出永久拉黑条数和有到期时间的条数。排除已删除记录，某一项没有就记 0，输出类型编码及这两项。",
+    "reference": "SELECT target_type, COUNT(*) - COUNT(expire_time) AS permanent_count, COUNT(expire_time) AS expiring_count FROM risk_blacklist WHERE is_deleted = 0 GROUP BY target_type",
+    "ordered": false
+  },
+  {
+    "id": "A17",
+    "question": "哪些录入人员处理过至少两类黑名单对象？按未删除记录统计，返回录入人、不同对象类型数和记录总数。",
+    "reference": "SELECT create_operator, COUNT(DISTINCT target_type) AS type_count, COUNT(*) AS entry_count FROM risk_blacklist WHERE is_deleted = 0 GROUP BY create_operator HAVING COUNT(DISTINCT target_type) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "A18",
+    "question": "统计每天新增的非用户类黑名单记录。以创建时间的日期为准，剔除已删除记录，返回日期和条数，按日期从新到旧。",
+    "reference": "SELECT DATE(create_time) AS added_date, COUNT(*) AS entry_count FROM risk_blacklist WHERE is_deleted = 0 AND target_type <> 1 GROUP BY DATE(create_time) ORDER BY added_date DESC",
+    "ordered": true
+  },
+  {
+    "id": "A19",
+    "question": "我想核实风险等级编码最高的黑名单对象。只在未删除记录里比较，列出所有并列对象的类型编码、对象 ID 和录入人。",
+    "reference": "SELECT target_type, target_id, create_operator FROM risk_blacklist WHERE is_deleted = 0 AND risk_level = (SELECT MAX(risk_level) FROM risk_blacklist WHERE is_deleted = 0)",
+    "ordered": false
+  },
+  {
+    "id": "A20",
+    "question": "列出未删除且状态正常、可用余额为零的账户，只给资金账号、用户 ID 和开户渠道。",
+    "reference": "SELECT account_no, user_id, open_channel FROM user_account WHERE is_deleted = 0 AND account_status = 1 AND balance = 0",
+    "ordered": false
+  },
+  {
+    "id": "A21",
+    "question": "个人账户里，未删除且可用余额大于零的有哪些？返回资金账号、币种，以及可用余额加冻结金额的合计。",
+    "reference": "SELECT account_no, currency_code, balance + frozen_balance AS combined_balance FROM user_account WHERE is_deleted = 0 AND account_type = 1 AND balance > 0",
+    "ordered": false
+  },
+  {
+    "id": "A22",
+    "question": "想了解各开户渠道的账户构成。未删除账户中，每个渠道分别有多少个人账户、企业账户和子账户？列出渠道和三项数量，缺失类别记 0。",
+    "reference": "SELECT open_channel, COUNT(CASE WHEN account_type = 1 THEN 1 END) AS personal_count, COUNT(CASE WHEN account_type = 2 THEN 1 END) AS company_count, COUNT(CASE WHEN account_type = 3 THEN 1 END) AS subaccount_count FROM user_account WHERE is_deleted = 0 GROUP BY open_channel",
+    "ordered": false
+  },
+  {
+    "id": "A23",
+    "question": "哪些币种的未删除账户覆盖了至少两种开户渠道？仅返回币种代码、不同渠道数及平均可用余额。",
+    "reference": "SELECT currency_code, COUNT(DISTINCT open_channel) AS channel_count, AVG(balance) AS avg_balance FROM user_account WHERE is_deleted = 0 GROUP BY currency_code HAVING COUNT(DISTINCT open_channel) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "A24",
+    "question": "在各币种的未删除账户中，找出可用余额高于本币种平均值的账户。返回币种、资金账号和可用余额。",
+    "reference": "SELECT a.currency_code, a.account_no, a.balance FROM user_account a WHERE a.is_deleted = 0 AND a.balance > (SELECT AVG(b.balance) FROM user_account b WHERE b.is_deleted = 0 AND b.currency_code = a.currency_code)",
+    "ordered": false
+  },
+  {
+    "id": "A25",
+    "question": "按账户风险等级分组，找出每组最早开户的全部账户，开户时间相同的都列出。忽略已删除账户，只给风险等级、资金账号和创建时间。",
+    "reference": "SELECT a.risk_level, a.account_no, a.create_time FROM user_account a JOIN (SELECT risk_level, MIN(create_time) AS earliest FROM user_account WHERE is_deleted = 0 GROUP BY risk_level) f ON f.risk_level = a.risk_level AND f.earliest = a.create_time WHERE a.is_deleted = 0",
+    "ordered": false
+  },
+  {
+    "id": "A26",
+    "question": "对未删除的人民币账户，按开户渠道列出最大可用余额与最小可用余额的差值。只保留差值大于零的渠道，输出渠道和差值。",
+    "reference": "SELECT open_channel, MAX(balance) - MIN(balance) AS spread FROM user_account WHERE is_deleted = 0 AND currency_code = 'CNY' GROUP BY open_channel HAVING MAX(balance) > MIN(balance)",
+    "ordered": false
+  },
+  {
+    "id": "A27",
+    "question": "未删除账户中，哪些开户渠道同时有低风险和高风险账户？返回开户渠道和该渠道全部未删除账户数，中风险也要计入总数。",
+    "reference": "SELECT open_channel, COUNT(*) AS account_count FROM user_account WHERE is_deleted = 0 GROUP BY open_channel HAVING COUNT(CASE WHEN risk_level = 1 THEN 1 END) > 0 AND COUNT(CASE WHEN risk_level = 3 THEN 1 END) > 0",
+    "ordered": false
+  },
+  {
+    "id": "A28",
+    "question": "找出未删除、状态正常且风险等级为中等的账户，返回账号、币种、可用余额和冻结金额。按币种升序、可用余额降序、账号升序排列。",
+    "reference": "SELECT account_no, currency_code, balance, frozen_balance FROM user_account WHERE is_deleted = 0 AND account_status = 1 AND risk_level = 2 ORDER BY currency_code ASC, balance DESC, account_no ASC",
+    "ordered": true
+  },
+  {
+    "id": "A29",
+    "question": "在未删除的人民币账户中，按可用余额从高到低，第二个不同的余额是多少？给我处于这一余额档的全部账号和可用余额。",
+    "reference": "SELECT account_no, balance FROM user_account WHERE is_deleted = 0 AND currency_code = 'CNY' AND balance = (SELECT MAX(balance) FROM user_account WHERE is_deleted = 0 AND currency_code = 'CNY' AND balance < (SELECT MAX(balance) FROM user_account WHERE is_deleted = 0 AND currency_code = 'CNY'))",
+    "ordered": false
+  },
+  {
+    "id": "A30",
+    "question": "用户类黑名单对象中，哪些人有资金账户？两边都排除已删除记录，逐个返回资金账号、所属用户 ID、账户风险等级、黑名单风险等级。",
+    "reference": "SELECT a.account_no, a.user_id, a.risk_level AS account_risk, b.risk_level AS blacklist_risk FROM user_account a JOIN risk_blacklist b ON b.target_id = a.user_id WHERE a.is_deleted = 0 AND b.is_deleted = 0 AND b.target_type = 1",
+    "ordered": false
+  },
+  {
+    "id": "A31",
+    "question": "列出持有人不在用户黑名单上的正常个人账户。忽略已删除的账户和名单记录，只给账号、持有人 ID 和开户渠道。",
+    "reference": "SELECT a.account_no, a.user_id, a.open_channel FROM user_account a WHERE a.is_deleted = 0 AND a.account_status = 1 AND a.account_type = 1 AND NOT EXISTS (SELECT 1 FROM risk_blacklist b WHERE b.target_type = 1 AND b.target_id = a.user_id AND b.is_deleted = 0)",
+    "ordered": false
+  },
+  {
+    "id": "A32",
+    "question": "按开户渠道做一张覆盖表，列出渠道、账户总数和持有人在用户类黑名单里的账户数。两边均忽略已删除记录，没命中名单的渠道也要保留并记 0。",
+    "reference": "SELECT a.open_channel, COUNT(*) AS total_count, COUNT(b.target_id) AS listed_count FROM user_account a LEFT JOIN risk_blacklist b ON b.target_type = 1 AND b.target_id = a.user_id AND b.is_deleted = 0 WHERE a.is_deleted = 0 GROUP BY a.open_channel",
+    "ordered": false
+  },
+  {
+    "id": "A33",
+    "question": "只看有资金账户的黑名单用户，各录入人员拉黑的不同用户有多少，最近一次拉黑是在何时？两张表只看未删除记录，返回录入人员、人数和最晚的名单创建时间。",
+    "reference": "SELECT b.create_operator, COUNT(DISTINCT b.target_id) AS user_count, MAX(b.create_time) AS last_added FROM risk_blacklist b JOIN user_account a ON a.user_id = b.target_id WHERE b.target_type = 1 AND b.is_deleted = 0 AND a.is_deleted = 0 GROUP BY b.create_operator",
+    "ordered": false
+  },
+  {
+    "id": "A34",
+    "question": "导出全部未删除账户的资金账号和用户黑名单命中标记。持有人命中未删除的用户类名单记 1，否则记 0。按资金账号升序排列。",
+    "reference": "SELECT a.account_no, CASE WHEN b.target_id IS NULL THEN 0 ELSE 1 END AS is_listed FROM user_account a LEFT JOIN risk_blacklist b ON b.target_type = 1 AND b.target_id = a.user_id AND b.is_deleted = 0 WHERE a.is_deleted = 0 ORDER BY a.account_no ASC",
+    "ordered": true
+  },
+  {
+    "id": "A35",
+    "question": "持有人没有被列入用户黑名单的账户中，按币种统计可用余额总额和平均可用余额。账户和名单都排除已删除记录，给出币种及这两个金额。",
+    "reference": "SELECT a.currency_code, SUM(a.balance) AS total_balance, AVG(a.balance) AS avg_balance FROM user_account a WHERE a.is_deleted = 0 AND NOT EXISTS (SELECT 1 FROM risk_blacklist b WHERE b.target_type = 1 AND b.target_id = a.user_id AND b.is_deleted = 0) GROUP BY a.currency_code",
+    "ordered": false
+  },
+  {
+    "id": "A36",
+    "question": "只看持有人被永久列入用户黑名单的资金账户，每个限制场景覆盖几种账户类型、多少个不同资金账号？两边都排除已删除记录，返回场景和两项计数。",
+    "reference": "SELECT b.block_scene, COUNT(DISTINCT a.account_type) AS type_count, COUNT(DISTINCT a.account_no) AS account_count FROM risk_blacklist b JOIN user_account a ON a.user_id = b.target_id WHERE b.target_type = 1 AND b.expire_time IS NULL AND b.is_deleted = 0 AND a.is_deleted = 0 GROUP BY b.block_scene",
+    "ordered": false
+  },
+  {
+    "id": "A37",
+    "question": "找出开户之后才被加入用户黑名单的持有人，时间必须严格晚于开户时间。排除任一侧已删除的记录，给出用户 ID、开户时间和拉黑时间。",
+    "reference": "SELECT a.user_id, a.create_time AS opened_at, b.create_time AS listed_at FROM user_account a JOIN risk_blacklist b ON b.target_id = a.user_id WHERE b.target_type = 1 AND a.is_deleted = 0 AND b.is_deleted = 0 AND b.create_time > a.create_time",
+    "ordered": false
+  },
+  {
+    "id": "A38",
+    "question": "哪些开户渠道既有持有人命中用户黑名单的账户，又有未命中的账户？两边只看未删除的记录。给出渠道和该渠道内未命中的账户数。",
+    "reference": "SELECT a.open_channel, COUNT(*) - COUNT(b.target_id) AS unlisted_count FROM user_account a LEFT JOIN risk_blacklist b ON b.target_type = 1 AND b.target_id = a.user_id AND b.is_deleted = 0 WHERE a.is_deleted = 0 GROUP BY a.open_channel HAVING COUNT(b.target_id) > 0 AND COUNT(b.target_id) < COUNT(*)",
+    "ordered": false
+  },
+  {
+    "id": "A39",
+    "question": "从用户类黑名单出发，按名单风险等级统计有资金账户和没有资金账户的用户数。排除已删除的名单和账户，各等级即使某项为零也保留，输出等级和两项人数。",
+    "reference": "SELECT b.risk_level, COUNT(a.user_id) AS with_account, COUNT(*) - COUNT(a.user_id) AS without_account FROM risk_blacklist b LEFT JOIN user_account a ON a.user_id = b.target_id AND a.is_deleted = 0 WHERE b.target_type = 1 AND b.is_deleted = 0 GROUP BY b.risk_level",
+    "ordered": false
+  },
+  {
+    "id": "A40",
+    "question": "持有人未被列入用户黑名单的人民币账户中，按开户渠道找出可用余额最高的所有账户，并列都保留。排除已删除的账户和黑名单记录，返回渠道、资金账号和余额。",
+    "reference": "SELECT a.open_channel, a.account_no, a.balance FROM user_account a WHERE a.currency_code = 'CNY' AND a.is_deleted = 0 AND NOT EXISTS (SELECT 1 FROM risk_blacklist b WHERE b.target_type = 1 AND b.target_id = a.user_id AND b.is_deleted = 0) AND a.balance = (SELECT MAX(p.balance) FROM user_account p WHERE p.open_channel = a.open_channel AND p.currency_code = 'CNY' AND p.is_deleted = 0 AND NOT EXISTS (SELECT 1 FROM risk_blacklist q WHERE q.target_type = 1 AND q.target_id = p.user_id AND q.is_deleted = 0))",
+    "ordered": false
+  }
+]

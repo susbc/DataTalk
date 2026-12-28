@@ -12,6 +12,7 @@ from core.agents.orchestrator import OrchestratorConfig
 from core.agents.registry import AgentRegistry
 from core.agents.response import AgentResponse
 from core.agents.router import RouterAgent
+from core.conversation.messages import current_topic, include_in_memory
 
 from .graph import DataTalkWorkflowRunner
 from .state import build_initial_state
@@ -109,7 +110,9 @@ class LangGraphAgentService:
         try:
             messages = self.conversation_store.get_messages(conversation_id, limit=limit)
             lines = []
-            for msg in messages[-limit:]:
+            for msg in current_topic(messages[-limit:]):
+                if not include_in_memory(msg):
+                    continue
                 role = "用户" if msg.get("role") == "user" else "助手"
                 content = (msg.get("content") or "").strip()
                 sql = (msg.get("sql") or "").strip()

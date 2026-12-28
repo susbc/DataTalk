@@ -1,0 +1,699 @@
+{
+  "tables": [
+    {
+      "table_name": "city_info"
+    },
+    {
+      "table_name": "dws_category_sales_d"
+    },
+    {
+      "table_name": "dim_goods_zip"
+    },
+    {
+      "table_name": "order_refund"
+    },
+    {
+      "table_name": "dws_city_sales_d"
+    },
+    {
+      "table_name": "dwm_user_daily_d"
+    },
+    {
+      "table_name": "dwd_order_detail"
+    },
+    {
+      "table_name": "dim_user_zip"
+    },
+    {
+      "table_name": "goods_info"
+    },
+    {
+      "table_name": "dim_city_snapshot"
+    },
+    {
+      "table_name": "user_order"
+    },
+    {
+      "table_name": "ads_category_rank_d"
+    },
+    {
+      "table_name": "dwm_order_agg_d"
+    },
+    {
+      "table_name": "user_info"
+    },
+    {
+      "table_name": "ads_business_dashboard_d"
+    },
+    {
+      "table_name": "dws_user_buy_summary"
+    }
+  ],
+  "columns": [
+    {
+      "table_name": "city_info",
+      "column_name": "city_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "city_info",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "city_info",
+      "column_name": "province_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "city_info",
+      "column_name": "province_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "city_info",
+      "column_name": "city_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_category_sales_d",
+      "column_name": "category_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_category_sales_d",
+      "column_name": "category_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_category_sales_d",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_category_sales_d",
+      "column_name": "order_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "dws_category_sales_d",
+      "column_name": "refund_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dws_category_sales_d",
+      "column_name": "pay_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dws_category_sales_d",
+      "column_name": "net_sales_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dws_category_sales_d",
+      "column_name": "buyer_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "dim_goods_zip",
+      "column_name": "start_date",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_goods_zip",
+      "column_name": "goods_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_goods_zip",
+      "column_name": "price",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dim_goods_zip",
+      "column_name": "category_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_goods_zip",
+      "column_name": "goods_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_goods_zip",
+      "column_name": "end_date",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_goods_zip",
+      "column_name": "category_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "order_refund",
+      "column_name": "refund_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "order_refund",
+      "column_name": "refund_status",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "order_refund",
+      "column_name": "refund_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "order_refund",
+      "column_name": "refund_time",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "order_refund",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "order_refund",
+      "column_name": "order_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_city_sales_d",
+      "column_name": "city_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_city_sales_d",
+      "column_name": "order_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "dws_city_sales_d",
+      "column_name": "refund_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dws_city_sales_d",
+      "column_name": "buyer_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "dws_city_sales_d",
+      "column_name": "province_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_city_sales_d",
+      "column_name": "net_sales_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dws_city_sales_d",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_city_sales_d",
+      "column_name": "pay_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dws_city_sales_d",
+      "column_name": "city_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_user_daily_d",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_user_daily_d",
+      "column_name": "day_order_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "dwm_user_daily_d",
+      "column_name": "day_pay_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dwm_user_daily_d",
+      "column_name": "user_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_user_daily_d",
+      "column_name": "first_order_date",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_user_daily_d",
+      "column_name": "last_order_date",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "category_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "refund_status",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "goods_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "user_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "order_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "user_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "pay_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "create_time",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "pay_status",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "net_sales_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "gender",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "goods_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "refund_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "city_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwd_order_detail",
+      "column_name": "category_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_user_zip",
+      "column_name": "gender",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_user_zip",
+      "column_name": "register_time",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_user_zip",
+      "column_name": "user_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_user_zip",
+      "column_name": "start_date",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_user_zip",
+      "column_name": "end_date",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_user_zip",
+      "column_name": "user_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_user_zip",
+      "column_name": "city_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "goods_info",
+      "column_name": "category_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "goods_info",
+      "column_name": "goods_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "goods_info",
+      "column_name": "category_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "goods_info",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "goods_info",
+      "column_name": "price",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "goods_info",
+      "column_name": "goods_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_city_snapshot",
+      "column_name": "city_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_city_snapshot",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_city_snapshot",
+      "column_name": "province_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_city_snapshot",
+      "column_name": "province_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dim_city_snapshot",
+      "column_name": "city_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_order",
+      "column_name": "create_time",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_order",
+      "column_name": "order_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_order",
+      "column_name": "user_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_order",
+      "column_name": "pay_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "user_order",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_order",
+      "column_name": "pay_status",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_order",
+      "column_name": "goods_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_category_rank_d",
+      "column_name": "net_sales_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "ads_category_rank_d",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_category_rank_d",
+      "column_name": "category_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_category_rank_d",
+      "column_name": "rank_no",
+      "column_type": "INT"
+    },
+    {
+      "table_name": "ads_category_rank_d",
+      "column_name": "category_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_category_rank_d",
+      "column_name": "stat_date",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "pay_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "net_sales_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "city_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "category_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "buyer_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "category_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "user_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "refund_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dwm_order_agg_d",
+      "column_name": "order_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "user_info",
+      "column_name": "user_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_info",
+      "column_name": "user_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_info",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_info",
+      "column_name": "register_time",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_info",
+      "column_name": "city_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "user_info",
+      "column_name": "gender",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "global_buyer_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "user_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "category_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "category_order_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "category_buyer_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "global_order_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "city_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "city_net_sales",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "total_pay_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "city_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "total_order_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "stat_date",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "global_net_sales",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "city_order_cnt",
+      "column_type": "BIGINT"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "category_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "ads_business_dashboard_d",
+      "column_name": "category_net_sales",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dws_user_buy_summary",
+      "column_name": "total_pay_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dws_user_buy_summary",
+      "column_name": "dt",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_user_buy_summary",
+      "column_name": "user_id",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_user_buy_summary",
+      "column_name": "total_net_amount",
+      "column_type": "DECIMAL(18, 2)"
+    },
+    {
+      "table_name": "dws_user_buy_summary",
+      "column_name": "city_code",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_user_buy_summary",
+      "column_name": "user_name",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_user_buy_summary",
+      "column_name": "gender",
+      "column_type": "STRING"
+    },
+    {
+      "table_name": "dws_user_buy_summary",
+      "column_name": "total_order_cnt",
+      "column_type": "BIGINT"
+    }
+  ]
+}

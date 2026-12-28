@@ -1180,6 +1180,7 @@ def test_public_interface_signature_snapshot():
             ("governance_validated", kw, None),
         ],
         "get_history_detail": [("history_id", pos, empty)],
+        "session_history_sql": [("session_id", pos, empty), ("history_ids", pos, empty)],
         "get_schema_snapshot": [("table_name", pos, None)],
         "get_table_schema": [("table_name", pos, None)],
         "get_column_schema": [("table_name", pos, empty)],
@@ -1196,3 +1197,23 @@ def test_public_interface_signature_snapshot():
         actual = [(p.name, p.kind.name, p.default) for p in params]
         assert actual == shape, f"公开方法签名漂移：{name}"
     assert SQLiteClient.explain_query_enforces_wall_clock_deadline is True
+
+
+def test_typed_key_snapshot_requires_both_fields_and_no_solo_unique_id(client):
+    for name, ddl in (
+        ("typed", "target_id INTEGER, target_type INTEGER, UNIQUE(target_type, target_id)"),
+        ("typed_pk", "target_id INTEGER, target_type INTEGER, PRIMARY KEY(target_id,target_type)"),
+        ("partial", "target_id INTEGER, target_type INTEGER"),
+        ("solo", "target_id INTEGER UNIQUE, target_type INTEGER, UNIQUE(target_id,target_type)"),
+        ("solo_pk", "target_id INTEGER PRIMARY KEY, target_type INTEGER, UNIQUE(target_id,target_type)"),
+    ):
+        client.execute_update(f"CREATE TABLE {name} ({ddl})", raise_on_error=True)
+    client.execute_update(
+        "CREATE UNIQUE INDEX partial_idx ON partial(target_id, target_type) WHERE target_type = 1",
+        raise_on_error=True,
+    )
+    typed = {
+        row["table_name"] for row in client.get_schema_snapshot()["columns"]
+        if row.get("type_discriminator") == "target_type"
+    }
+    assert typed == {"typed", "typed_pk", "risk_blacklist"}

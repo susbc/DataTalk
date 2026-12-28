@@ -14,16 +14,20 @@ from app.ui_icons import icon, icon_header
 import streamlit as st
 from pathlib import Path
 import sys
-import tempfile
 
 # 添加项目路径
 project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
 
 from app.i18n import _t
-from core.graph_builder import GraphBuilderPipeline
-from core.live_db import DatabaseConfigStore, connection_fingerprint, dialect_label
-from core.live_db.metadata_builder import build_three_layer_graph
+from app.graph_updates import refresh_graph, show_graph_conversations, show_update
+from app.pages.knowledge_management import looks_like_lineage as _looks_like_lineage_json, render_graph_import
+from core.knowledge.backup import parse_json
+from app.graph_preview import graph_connection, offline_graph_preview
+from app.graph_status import render_graph_status
+from app.live_sync import sync_options
+from core.live_db import DatabaseConfigStore, LiveDbError, connection_fingerprint, dialect_label
+from core.live_db.metadata_builder import build_three_layer_graph, plan_live_build, preview_live_sync
 from core.lineage import (
     HiveSqlLineageParser,
     LineageDocument,
@@ -33,22 +37,9 @@ from core.lineage import (
     list_knowledge_bases,
 )
 from core.lineage.template import lineage_template_json
-from config import (
-    LLM_PROVIDER, LLM_MODEL, LLM_API_KEY, LLM_BASE_URL, UPLOAD_MAX_BYTES
-)
+from config import NEO4J_ENABLED, UPLOAD_MAX_BYTES
 from core.utils.log_sanitizer import mask_sensitive
 from core.utils.upload_limits import UploadValidationError, read_uploaded_text
-
-
-def _looks_like_lineage_json(data) -> bool:
-    """识别方案 §4 标准血缘 JSON（区别于旧版 graph_builder 导入格式）。"""
-    if not isinstance(data, dict):
-        return False
-    meta = data.get("metadata")
-    if isinstance(meta, dict) and "schema_version" in meta:
-        return True
-    return any(k in data for k in (
-        "table_lineage", "column_lineage", "dependency_lineage", "sql_versions", "parse_issues"))
 
 
 def _lineage_key(*values: str | None) -> str:
@@ -231,7 +222,7 @@ def _load_lineage_json(content: str, neo4j_client, selection: _LineageSelection)
         "dependencies": len(doc.dependency_lineage),
         "issues": len(doc.parse_issues),
         "warnings": result["warnings"],
-        "written": stats,
+        "written": stats["written"],
     }
 
 
@@ -247,7 +238,7 @@ def _connection_version(record: dict) -> tuple[str, str, str, str | None]:
     return record["id"], record["name"], connection_fingerprint(record), record.get("tested_at")
 
 
-def _connection_to_build(store: DatabaseConfigStore, configs: list[dict]) -> dict | None:
+def _connection_to_build(store: DatabaseConfigStore, configs: list[dict]) -> tuple | None:
     """按稳定 ID 恢复选择，只允许构建用户上次看到且仍通过测试的连接。"""
     previous = st.session_state.get("_live_metadata_view")
     options = {f"{row['name']} · {dialect_label(row['dialect'])}": row for row in configs}
@@ -266,40 +257,106 @@ def _connection_to_build(store: DatabaseConfigStore, configs: list[dict]) -> dic
     st.session_state["_live_metadata_view"] = version
     physical_name = selected.get("schema") or selected["database"]
     st.caption(_t("连接目标：{name}").format(name=physical_name))
+    target = None
+    if st.session_state.kg_connected:
+        try:
+            target = plan_live_build(st.session_state.kg_neo4j_client, selected)
+        except Exception:
+            st.warning(_t("无法核对构建目标。请检查所选连接和 Neo4j 后重试。"))
+        if target:
+            if target.conflict:
+                st.warning(_t("同名知识库属于旧版或其他连接，将保留原库和对话。"))
+                show_graph_conversations(selected["name"], target.preserved_id)
+            action = _t("更新知识库") if target.existing else _t("新建知识库")
+            st.caption(f"{action} · {target.name} · " + _t("目标版本 {version}").format(
+                version=target.database_id.rsplit(":", 1)[-1][:12]))
+            if target.existing:
+                show_graph_conversations(target.name, target.database_id)
+    previous_target = st.session_state.get("_live_build_target")
+    st.session_state["_live_build_target"] = target
+    options = sync_options(st.session_state.kg_neo4j_client, store, selected, version, target)
     clicked = st.button(
         _t("连接并构建"), type="primary", use_container_width=True,
-        key="build_db", disabled=not st.session_state.kg_connected,
+        key="build_db", disabled=options is None,
     )
-    if not clicked or not st.session_state.kg_connected:
+    if not clicked or target is None or options is None:
         return None
     current = store.get(selected["id"])
     if (
-        previous != version or not current or not store.is_tested(current)
+        previous != version or previous_target != target or not current or not store.is_tested(current)
         or _connection_version(current) != version
     ):
         st.warning(_t("其他窗口已更改此连接。已重新加载，请核对后再操作。"))
         return None
-    return current
+    if "expected_sync" not in options:
+        options["expected_sync"] = preview_live_sync(
+            st.session_state.kg_neo4j_client, current, connection_store=store, expected_target=target,
+        )
+    return current, target, options
 
 
-def _refresh_app_context():
-    """知识库变更后重置应用上下文并刷新页面，使检索索引与新图谱保持一致。
+def _refresh_app_context(message: str = "", database_id=None):
+    refresh_graph(message or _t("构建完成，已写入知识图谱。"), database_id=database_id)
 
-    与主页面知识库导入成功后的处理逻辑保持一致。
-    """
-    app_ctx = st.session_state.get('app_context')
-    if app_ctx:
-        app_ctx.reset()
-    for key in ('initialized', 'app_context', 'kg_neo4j_client', 'kg_connected'):
-        if key in st.session_state:
-            del st.session_state[key]
-    st.rerun()
+
+def _render_file_builder():
+    st.markdown(icon_header(_t("从 DDL/JSON 文件构建知识图谱"), "folder", level=4), unsafe_allow_html=True)
+    st.caption(_t("支持建表 DDL、元数据 JSON 和标准血缘 JSON。系统会先解析文件并核对写入目标。"))
+    st.download_button(_t("下载标准血缘 JSON 模板"), data=lineage_template_json(),
+                       file_name="lineage_template.json", mime="application/json")
+    uploaded = st.file_uploader(_t("上传 DDL 或 JSON 文件"), type=["sql", "txt", "json"],
+                                key=f"graph_build_{st.session_state.get('_graph_upload_generation', 0)}",
+                                help=_t("选择包含 CREATE TABLE 语句的 SQL 文件或 JSON 元数据文件"))
+    if uploaded is None:
+        return
+    file_types = {_t(value): value for value in ("自动检测", "DDL (.sql)", "JSON (.json)")}
+    mode = file_types[st.selectbox(_t("文件类型"), list(file_types))]
+    client = st.session_state.kg_neo4j_client
+    try:
+        content = read_uploaded_text(uploaded, UPLOAD_MAX_BYTES).removeprefix("\ufeff")
+        is_json = mode == "JSON (.json)" or (mode == "自动检测" and (
+            uploaded.name.lower().endswith(".json") or content.lstrip().startswith(("{", "["))))
+        if not is_json:
+            from app.ddl_builder import _render_ddl
+            _render_ddl(content, client)
+            return
+        data = parse_json(content)
+        if not st.session_state.kg_connected:
+            offline_graph_preview(data, lineage=_looks_like_lineage_json(data))
+            return
+        if not _looks_like_lineage_json(data):
+            render_graph_import(client, content, data)
+            return
+        if "nodes" in data or "edges" in data:
+            st.error(_t("文件混用了血缘与图谱格式，请分开上传。"))
+            return
+        target = _lineage_target_selector("json_lineage_target", _lineage_key(content))
+        if st.button(_t("开始构建"), type="primary", use_container_width=True):
+            if target is None:
+                st.error(_t("请先选择已有知识库，或填写新知识库名称"))
+            elif target.edge_count and not target.replace_existing:
+                st.warning(_t("目标库已有血缘关系，请勾选覆盖确认后再导入"))
+            else:
+                with st.spinner(_t("校验并导入血缘 JSON...")):
+                    result = _load_lineage_json(content, client, target)
+                _refresh_app_context(_t("血缘导入完成：{n} 行写入").format(
+                    n=result["written"]), target.database["id"])
+    except json.JSONDecodeError as exc:
+        st.error(_t("JSON 格式异常：第 {line} 行第 {col} 列，{msg}").format(
+            line=exc.lineno, col=exc.colno, msg=exc.msg))
+    except UploadValidationError as exc:
+        st.error(str(exc))
+    except ValueError as exc:
+        st.error(_t("构建失败：{err}").format(err=_safe_error_message(exc)))
+    except Exception:
+        st.error(_t("无法完成构建，请核对文件格式、连接和知识库目标。"))
 
 
 def render_graph_builder():
     """渲染知识图谱构建页面"""
 
     render_page_header(_t("知识图谱构建"), _t("知识图谱"))
+    show_update()
     st.caption(_t("企业级知识图谱自动构建工具 · 支持多源数据融合 + AI 语义增强"))
     st.markdown(
         '<div class="dt-side-label">'
@@ -311,14 +368,12 @@ def render_graph_builder():
 
     # 从 ApplicationContext 获取 Neo4j 客户端（避免创建独立的 driver 实例）
     app_ctx = st.session_state.get('app_context')
-    if app_ctx and app_ctx.neo4j_client:
-        st.session_state.kg_neo4j_client = app_ctx.neo4j_client
-        st.session_state.kg_connected = bool(app_ctx.neo4j_client.driver)
-    else:
-        st.session_state.kg_neo4j_client = None
-        st.session_state.kg_connected = False
-        if not app_ctx:
-            st.warning(_t("系统未初始化，请先在主页面完成初始化"))
+    enabled = getattr(app_ctx, "config", {}).get("neo4j_enabled")
+    if enabled is None:
+        enabled = NEO4J_ENABLED or bool(getattr(getattr(app_ctx, "neo4j_client", None), "driver", None))
+    client = graph_connection(app_ctx, enabled=enabled)
+    st.session_state.kg_neo4j_client = client
+    st.session_state.kg_connected = client is not None
 
     # 选项卡
     tab1, tab_sql, tab2, tab3 = st.tabs([
@@ -327,213 +382,7 @@ def render_graph_builder():
 
     # ==================== Tab 1: DDL/JSON 文件构建 ====================
     with tab1:
-        st.markdown(icon_header(_t("从 DDL/JSON 文件构建知识图谱"), "folder", level=4), unsafe_allow_html=True)
-
-        st.info(_t("""
-        **支持格式**：
-        - **DDL 文件** (.sql, .txt)：标准的 MySQL CREATE TABLE 语句
-        - **JSON 文件** (.json)：结构化元数据定义
-
-        **DDL 格式说明**：
-        - 可包含 CREATE DATABASE 语句
-        - 可包含 COMMENT 注释
-        - 可包含 PRIMARY KEY 定义
-        - 多个表语句可在同一文件中
-
-        **JSON 格式说明**（两种，自动识别）：
-        - 旧版元数据 JSON：databases / tables / relationships / concepts
-        - **标准血缘 JSON**（v1.0，方案 §4）：metadata / layers / domains /
-          databases / tables（含 columns 与分区）/ processes / sql_versions /
-          table_lineage / column_lineage / dependency_lineage / parse_issues
-        """))
-
-        st.download_button(
-            _t("下载标准血缘 JSON 模板"),
-            data=lineage_template_json(),
-            file_name="lineage_template.json",
-            mime="application/json",
-        )
-
-        # 文件上传
-        uploaded_file = st.file_uploader(
-            _t("上传 DDL 或 JSON 文件"),
-            type=["sql", "txt", "json"],
-            help=_t("选择包含 CREATE TABLE 语句的 SQL 文件或 JSON 元数据文件")
-        )
-
-        # 文件类型选项：内部值保持中文，仅翻译展示
-        file_types = {_t(value): value for value in ("自动检测", "DDL (.sql)", "JSON (.json)")}
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            file_type = file_types[st.selectbox(_t("文件类型"), list(file_types))]
-        with col2:
-            db_name = st.text_input(_t("数据库名称"), value="default_db")
-        with col3:
-            db_type = st.selectbox(_t("数据库类型"), ["mysql", "oracle", "hive", "postgresql", "sparksql"], index=0)
-
-        lineage_target = None
-        json_content = None
-        if uploaded_file is not None and (
-            file_type == "JSON (.json)"
-            or uploaded_file.name.lower().endswith(".json")
-        ):
-            try:
-                json_content = read_uploaded_text(uploaded_file, UPLOAD_MAX_BYTES)
-            except UploadValidationError as exc:
-                st.error(str(exc))
-            else:
-                lineage_target = _lineage_target_selector("json_lineage_target", _lineage_key(json_content))
-            st.caption(_t("以上目标库设置仅用于标准血缘 JSON；旧版元数据 JSON 沿用原构建流程。"))
-
-        enable_ai = st.checkbox(_t("启用 AI 增强"), value=True,
-                               help=_t("使用 LLM 自动推断表关系和生成业务标签"))
-
-        if st.button(_t("开始构建"), type="primary", use_container_width=True):
-            if uploaded_file is None:
-                st.warning(_t("请先上传 DDL 或 JSON 文件"))
-            else:
-                # 检测文件类型
-                file_ext = uploaded_file.name.lower().split('.')[-1]
-                if file_type == "JSON (.json)" or file_ext == "json":
-                    is_json = True
-                else:
-                    is_json = False
-
-                temp_path = None
-                try:
-                    content = json_content if is_json else read_uploaded_text(uploaded_file, UPLOAD_MAX_BYTES)
-                    if content is None:
-                        st.stop()
-
-                    # 标准血缘 JSON：走 lineage 校验 + 幂等导入（§4/§7/§9）
-                    if is_json:
-                        import json as _json
-                        try:
-                            parsed = _json.loads(content)
-                        except _json.JSONDecodeError:
-                            parsed = None
-                        if _looks_like_lineage_json(parsed):
-                            if not st.session_state.kg_connected:
-                                st.error(_t("Neo4j 未连接，无法导入血缘图谱"))
-                                st.stop()
-                            if lineage_target is None:
-                                st.error(_t("请先选择已有知识库，或填写新知识库名称"))
-                                st.stop()
-                            if lineage_target.edge_count and not lineage_target.replace_existing:
-                                st.warning(_t("目标库已有血缘关系，请勾选覆盖确认后再导入"))
-                                st.stop()
-                            with st.spinner(_t("校验并导入血缘 JSON...")):
-                                summary = _load_lineage_json(
-                                    content, st.session_state.kg_neo4j_client, lineage_target,
-                                )
-                            st.success(_t("血缘图谱导入完成！"))
-                            col_a, col_b, col_c = st.columns(3)
-                            with col_a:
-                                st.metric(_t("表"), summary["tables"])
-                            with col_b:
-                                st.metric(_t("字段"), summary["columns"])
-                            with col_c:
-                                st.metric(_t("血缘边"),
-                                          summary["table_lineage"]
-                                          + summary["column_lineage"]
-                                          + summary["dependencies"])
-                            if summary["warnings"]:
-                                with st.expander(_t("校验警告")):
-                                    for w in summary["warnings"]:
-                                        st.warning(w)
-                            st.success(_t("构建成功！正在刷新检索索引..."))
-                            _refresh_app_context()
-                            st.stop()
-
-                    suffix = ".json" if is_json else ".sql"
-                    temp_file = tempfile.NamedTemporaryFile(
-                        mode='w', suffix=suffix, delete=False, encoding='utf-8'
-                    )
-                    temp_path = Path(temp_file.name)
-                    temp_file.write(content)
-                    temp_file.close()
-                    with st.spinner(_t("正在构建知识图谱...")):
-                        progress_bar = st.progress(0)
-                        status_text = st.empty()
-
-                        # 创建流水线
-                        pipeline = GraphBuilderPipeline(
-                            neo4j_client=st.session_state.kg_neo4j_client,
-                            llm_provider=LLM_PROVIDER,
-                            llm_model=LLM_MODEL,
-                            llm_config={"api_key": LLM_API_KEY, "base_url": LLM_BASE_URL} if LLM_API_KEY else {},
-                            dialect=db_type
-                        )
-
-                        status_text.text(_t("阶段 1/4: 抽取元数据..."))
-                        progress_bar.progress(25)
-                        if is_json:
-                            pipeline.extract_from_json(json_path=str(temp_path))
-                        else:
-                            pipeline.extract_from_files(
-                                ddl_path=str(temp_path),
-                                database_name=db_name,
-                                db_type=db_type
-                            )
-
-                        status_text.text(_t("阶段 2/4: AI 语义增强..."))
-                        progress_bar.progress(50)
-                        if enable_ai and LLM_API_KEY:
-                            pipeline.enrich(enable_concepts=True, enable_relations=True)
-                        else:
-                            st.info(_t("跳过 AI 增强（未启用或缺少 API Key）"))
-
-                        status_text.text(_t("阶段 3/4: 预编译 JOIN SQL..."))
-                        progress_bar.progress(75)
-                        pipeline.compile()
-
-                        status_text.text(_t("阶段 4/4: 装载到 Neo4j..."))
-                        progress_bar.progress(90)
-                        stats = pipeline.load(st.session_state.kg_neo4j_client)
-                        progress_bar.progress(100)
-
-                        # 显示结果
-                        st.success(_t("知识图谱构建完成！"))
-
-                        # 统计信息
-                        col1, col2, col3, col4 = st.columns(4)
-                        with col1:
-                            st.metric(_t("数据库"), len(pipeline.result.databases) if pipeline.result else 0)
-                        with col2:
-                            st.metric(_t("表"), len(pipeline.result.tables) if pipeline.result else 0)
-                        with col3:
-                            st.metric(_t("字段"), sum(len(t.columns) for t in pipeline.result.tables) if pipeline.result else 0)
-                        with col4:
-                            st.metric(_t("关系"), len(pipeline.result.relationships) if pipeline.result else 0)
-
-                        # 详细信息
-                        with st.expander(_t("查看详细统计"), expanded=False):
-                            st.json({
-                                "extract": {
-                                    "databases": len(pipeline.result.databases) if pipeline.result else 0,
-                                    "tables": len(pipeline.result.tables) if pipeline.result else 0,
-                                    "columns": sum(len(t.columns) for t in pipeline.result.tables) if pipeline.result else 0
-                                },
-                                "load": stats
-                            })
-
-                        # 图谱统计
-                        st.markdown(icon_header(_t("Neo4j 图谱当前状态"), "activity", level=4), unsafe_allow_html=True)
-                        st.write(_t("- 表节点：{n}").format(n=stats.get('Table', 0)))
-                        st.write(_t("- 字段节点：{n}").format(n=stats.get('Column', 0)))
-                        st.write(_t("- 关系边：{n}").format(n=stats.get('Relationships', 0)))
-
-                        # 构建成功后自动重置应用上下文，刷新检索索引
-                        st.success(_t("构建成功！正在刷新检索索引..."))
-                        _refresh_app_context()
-
-                except UploadValidationError as e:
-                    st.error(_t("文件校验失败：{err}").format(err=e))
-                except Exception as e:
-                    st.error(_t("构建失败：{err}").format(err=_safe_error_message(e)))
-                finally:
-                    if temp_path is not None and temp_path.exists():
-                        temp_path.unlink()
+        _render_file_builder()
 
     # ==================== Tab 2: SQL 血缘解析（方案 §6） ====================
     with tab_sql:
@@ -670,7 +519,7 @@ def render_graph_builder():
                 )
             with col_load:
                 load_clicked = st.button(
-                    _t("导入 Neo4j"), use_container_width=True, key="lineage_load")
+                    _t("导入 Neo4j"), use_container_width=True, key="lineage_load", disabled=client is None)
             if load_clicked:
                 if not st.session_state.kg_connected:
                     st.error(_t("Neo4j 未连接，请先在侧边栏配置连接"))
@@ -685,10 +534,8 @@ def render_graph_builder():
                     try:
                         with st.spinner(_t("幂等导入 Neo4j...")):
                             stats = sql_target.load(doc, st.session_state.kg_neo4j_client)
-                        st.success(_t("血缘导入完成：{n} 行写入").format(
-                            n=stats["written"]))
-                        st.balloons()
-                        _refresh_app_context()
+                        _refresh_app_context(_t("血缘导入完成：{n} 行写入").format(
+                            n=stats["written"]), sql_target.database["id"])
                     except Exception as e:
                         st.error(_t("导入失败：{err}").format(err=_safe_error_message(e)))
 
@@ -715,99 +562,25 @@ def render_graph_builder():
             st.caption(_t("请先在左侧功能导航的「数据库配置管理」中新增配置并完成连接测试。"))
         else:
             try:
-                selected_config = _connection_to_build(config_store, tested_configs)
-                if selected_config:
+                selection = _connection_to_build(config_store, tested_configs)
+                if selection:
+                    selected_config, target, options = selection
                     with st.spinner(_t("正在读取元数据并构建三层知识图谱...")):
                         stats = build_three_layer_graph(
                             selected_config, st.session_state.kg_neo4j_client,
-                            connection_store=config_store,
+                            connection_store=config_store, expected_target=target, **options,
                         )
-                    st.success(_t("三层知识图谱构建完成！"))
-                    col1, col2, col3 = st.columns(3)
-                    with col1:
-                        st.metric(_t("数据库"), stats["extract"]["databases"])
-                    with col2:
-                        st.metric(_t("表"), stats["extract"]["tables"])
-                    with col3:
-                        st.metric(_t("字段"), stats["extract"]["columns"])
-                    st.success(_t("构建成功！正在刷新检索索引..."))
-                    _refresh_app_context()
-            except Exception as e:
-                st.error(_t("构建失败：{err}").format(err=_safe_error_message(e)))
+                    _refresh_app_context(_t("「{name}」同步完成，共 {tables} 张表、{columns} 个字段，停用 {retired} 项。").format(
+                        name=target.name, retired=stats.get("retired", 0), **stats["extract"]), target.database_id)
+            except LiveDbError as e:
+                st.session_state.pop("_live_sync", None)
+                st.error(_t("构建失败：{err}").format(err=_t(_safe_error_message(e))))
+            except Exception:
+                st.session_state.pop("_live_sync", None)
+                st.error(_t("无法完成构建，请核对文件格式、连接和知识库目标。"))
 
-    # ==================== Tab 3: 图谱状态 ====================
     with tab3:
-        st.markdown(icon_header(_t("Neo4j 图谱状态"), "bar-chart-3", level=4), unsafe_allow_html=True)
-
-        if st.session_state.kg_connected and st.session_state.kg_neo4j_client:
-            # 刷新按钮
-            if st.button(_t("刷新统计"), use_container_width=True):
-                st.rerun()
-
-            # 获取图谱统计
-            try:
-                stats = st.session_state.kg_neo4j_client.execute_query("""
-                    MATCH (d:Database)
-                    OPTIONAL MATCH (t:Table)
-                    OPTIONAL MATCH (c:Column)
-                    OPTIONAL MATCH (bc:BusinessConcept)
-                    OPTIONAL MATCH ()-[r]->()
-                    RETURN
-                      count(distinct d) as databases,
-                      count(distinct t) as tables,
-                      count(distinct c) as columns,
-                      count(distinct bc) as concepts,
-                      count(distinct r) as relationships
-                """)
-
-                if stats:
-                    stat = stats[0]
-                    col1, col2, col3, col4, col5 = st.columns(5)
-                    with col1:
-                        st.metric(_t("数据库"), stat.get('databases', 0))
-                    with col2:
-                        st.metric(_t("表"), stat.get('tables', 0))
-                    with col3:
-                        st.metric(_t("字段"), stat.get('columns', 0))
-                    with col4:
-                        st.metric(_t("业务概念"), stat.get('concepts', 0))
-                    with col5:
-                        st.metric(_t("关系边"), stat.get('relationships', 0))
-
-                    st.divider()
-
-                    # 按标签统计
-                    st.markdown(f"#### {_t('节点分布')}")
-                    labels_query = """
-                        MATCH (n)
-                        RETURN labels(n)[0] as label, count(n) as count
-                        ORDER BY count DESC
-                    """
-                    labels_result = st.session_state.kg_neo4j_client.execute_query(labels_query)
-                    if labels_result:
-                        for row in labels_result:
-                            st.write(f"- **{row['label']}**: {row['count']}")
-
-                    # 最近更新的表
-                    st.divider()
-                    st.markdown(f"#### {_t('最近的表')}")
-                    recent_tables = st.session_state.kg_neo4j_client.execute_query("""
-                        MATCH (t:Table)
-                        RETURN t.name as name, t.description as description, t.database as database
-                        ORDER BY t.updated_at DESC
-                        LIMIT 10
-                    """)
-                    if recent_tables:
-                        for row in recent_tables:
-                            st.write(_t("- `{db}.{name}` - {desc}").format(
-                                db=row['database'], name=row['name'],
-                                desc=row['description'] or _t("无描述"),
-                            ))
-
-            except Exception as e:
-                st.error(_t("查询失败：{err}").format(err=e))
-        else:
-            st.warning(_t("Neo4j 未连接，请先在侧边栏配置连接"))
+        render_graph_status(client)
 
     # ==================== 帮助信息 ====================
     with st.expander(_t("使用帮助")):

@@ -103,6 +103,7 @@ def test_oracle_fetch_bound_on_the_actual_execution_path(requested, expected):
     assert result["status"] == "success"
     live.execute.assert_called_once_with(
         "oracle", f"SELECT id FROM orders ORDER BY id FETCH FIRST {expected} ROWS ONLY", max_rows=5,
+        timeout_ms=10_000,
     )
 
 

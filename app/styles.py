@@ -28,6 +28,8 @@ WORKBENCH_CSS = """
         --dt-line: #E7E4DD;
         --dt-paper: #FBFAF7;
         --dt-panel: #F4F2EC;
+        --dt-graph: #545E99;
+        --dt-live: #167363;
         --dt-ok: #2E7D32;
         --dt-bad: #B91C1C;
         --dt-card: #FFFFFF;
@@ -110,6 +112,7 @@ WORKBENCH_CSS = """
     /* 三个分区容器：中部吃满剩余空间并滚动，顶部/底部自然高度冻结 */
     [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.sb-zone-mid) {
         flex: 1; min-height: 0; overflow-y: auto;
+        container: dt-conversations / inline-size;
     }
     [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.sb-zone-top),
     [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"]:has(.sb-zone-bot) {
@@ -392,14 +395,14 @@ WORKBENCH_CSS = """
     }
 
     /* ---------- 会话列表：轻卡片 + 悬浮操作菜单 ---------- */
-    /* 隐藏仅用于定位的标记，并把下一容器中的原生分栏收敛为 42px 卡片。 */
+    /* 隐藏仅用于定位的标记，并把下一容器中的原生分栏收敛为双行卡片。 */
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row) {
         display: none;
     }
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row)
         + [data-testid="stHorizontalBlock"] {
         position: relative;
-        height: 42px;
+        height: 56px;
         margin: 2px 0;
         border: 1px solid transparent;
         border-radius: 9px;
@@ -448,38 +451,99 @@ WORKBENCH_CSS = """
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row)
         + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton,
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row)
-        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton > button {
+        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton button {
         width: 100% !important;
         min-width: 0 !important;
     }
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row)
-        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton > button {
-        height: 40px;
-        min-height: 40px;
-        padding: 0 8px 0 12px;
+        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton button {
+        height: 54px;
+        min-height: 54px;
+        display: block;
+        padding: 0 8px 19px 12px;
         border: none !important;
         border-radius: 8px;
         background: transparent !important;
         color: var(--dt-ink) !important;
         font-size: .88rem;
         font-weight: 500;
-        line-height: 40px;
+        line-height: 20px;
         text-align: left;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
     }
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row)
-        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton > button p {
+        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton button p {
+        margin: 0;
+        line-height: 20px;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
     }
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row.is-active)
-        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton > button {
+        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton button {
         padding-left: 15px;
         color: var(--dt-ink) !important;
         font-weight: 600;
+    }
+    /* 名称可以截断，类型和失效状态始终完整显示。两行共用同一个按钮。 */
+    [data-testid="stSidebarUserContent"] [data-testid="column"]:has(.dt-conv-target) [data-testid="tooltipHoverTarget"],
+    [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-target) .stMarkdown {
+        width: 100% !important;
+        min-width: 0;
+    }
+    [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-target) {
+        position: absolute;
+        left: 12px;
+        right: 8px;
+        bottom: 6px;
+        width: auto !important;
+        height: 17px;
+        pointer-events: none;
+    }
+    [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row.is-active)
+        + [data-testid="stHorizontalBlock"] [data-testid="element-container"]:has(.dt-conv-target) {
+        left: 15px;
+    }
+    [data-testid="stSidebarUserContent"] .dt-conv-target {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        font-size: .75rem;
+        line-height: 17px;
+        color: var(--dt-muted);
+    }
+    .stApp [data-testid="stMarkdownContainer"] .dt-conv-target span {
+        color: inherit;
+        flex-shrink: 0;
+    }
+    .stApp [data-testid="stMarkdownContainer"] .dt-conv-target .dt-target-name {
+        flex-shrink: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .stApp [data-testid="stMarkdownContainer"] .dt-conv-target.graph .dt-target-kind {
+        color: var(--dt-graph);
+    }
+    .stApp [data-testid="stMarkdownContainer"] .dt-conv-target.live .dt-target-kind {
+        color: var(--dt-live);
+    }
+    .stApp [data-testid="stMarkdownContainer"] .dt-conv-target .dt-target-status {
+        font-weight: 600;
+        color: var(--dt-focus);
+    }
+    .stApp [data-testid="stMarkdownContainer"] .dt-conv-target .dt-target-status.invalid {
+        color: var(--dt-bad);
+    }
+    .stApp [data-testid="stMarkdownContainer"] .dt-conv-target .dt-target-status.ok {
+        color: var(--dt-ok);
+    }
+    .stApp [data-testid="stMarkdownContainer"] .dt-conv-target .dt-target-status.unchecked {
+        color: var(--dt-muted);
+        font-weight: 400;
     }
     /* 操作列与普通圆点按钮：默认隐藏，悬停、聚焦或菜单打开时显示。 */
     [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row)
@@ -572,15 +636,41 @@ WORKBENCH_CSS = """
         + [data-testid="stHorizontalBlock"] > [data-testid="column"]:last-child
         [data-testid="stVerticalBlockBorderWrapper"]:has(.dt-conv-popover):not(:has(.dt-conv-overflow)) {
         position: absolute;
-        top: 36px;
+        top: var(--dt-conv-menu-top, 50px);
         right: 0;
         width: 208px;
+        max-width: calc(100cqw - 2px);
         z-index: 1000;
         padding: 6px;
         border: 1px solid var(--dt-line);
         border-radius: 10px;
         background: var(--dt-card);
         box-shadow: 0 10px 30px rgba(32,36,43,.14), 0 2px 8px rgba(32,36,43,.08);
+    }
+    /* 侧栏可独立拖窄。带状态的条目将类型单列一行，库名与状态共用下一行。 */
+    @container dt-conversations (max-width: 15rem) {
+        [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row)
+            + [data-testid="stHorizontalBlock"]:has(.dt-target-status) {
+            height: 73px;
+            --dt-conv-menu-top: 58px;
+        }
+        [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row)
+            + [data-testid="stHorizontalBlock"]:has(.dt-target-status) [data-testid="column"]:first-child .stButton button {
+            height: 71px;
+            min-height: 71px;
+            padding-bottom: 36px;
+        }
+        [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-target .dt-target-status) {
+            height: 34px;
+        }
+        [data-testid="stSidebarUserContent"] .dt-conv-target:has(.dt-target-status) {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) max-content;
+            row-gap: 0;
+        }
+        .dt-conv-target .dt-target-kind {
+            grid-column: 1 / -1;
+        }
     }
     .dt-conv-popover { display: none; }
     [data-testid="stSidebarUserContent"] [data-testid="column"]:last-child
@@ -813,8 +903,11 @@ WORKBENCH_CSS = """
         font-size: .75rem; color: var(--dt-muted);
         letter-spacing: .08em; margin: 10px 0 2px 0;
     }
+    [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-group) {
+        min-height: 21px;
+    }
     .dt-conv-group {
-        margin: 13px 10px 4px;
+        margin: 5px 10px 0;
         color: var(--dt-muted);
         font-size: .7rem;
         font-weight: 500;
@@ -941,6 +1034,8 @@ DARK_CSS = """
         --dt-focus: #F0977F;
         --dt-user-panel: #352624;
         --dt-user-line: #60443E;
+        --dt-graph: #B8BFF8;
+        --dt-live: #77CCB9;
         --dt-ok: #81C88B;
         --dt-bad: #FFA59C;
         color-scheme: dark;
@@ -1013,7 +1108,7 @@ DARK_CSS = """
         border-color: rgba(240, 151, 127, .2);
     }
     .stApp [data-testid="stSidebarUserContent"] [data-testid="element-container"]:has(.dt-conv-row.is-active)
-        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton > button {
+        + [data-testid="stHorizontalBlock"] [data-testid="column"]:first-child .stButton button {
         color: #F0977F !important;
     }
     /* 代码块 */

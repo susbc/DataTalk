@@ -59,6 +59,7 @@ class VectorCache:
             )
         )
         self.tables = tables
+        self._graph = isinstance(source, tuple) and source[:1] == ("neo4j",)
 
     def _read(self) -> dict[str, np.ndarray]:
         try:
@@ -89,16 +90,24 @@ class VectorCache:
     def resolve(
         self, documents: list[str], compute: Callable[[list[str]], np.ndarray]
     ) -> np.ndarray:
-        keys = [
-            _digest((self.namespace, table, doc))
-            for table, doc in zip(self.tables, documents, strict=True)
-        ]
         prior = self._read()
+        keys = []
+        migrated = False
+        for table, doc in zip(self.tables, documents, strict=True):
+            # 图谱向量仅由表文档产生。字段属于本地词法索引，不应使缓存失效。
+            identity = {k: v for k, v in table.items() if k != "columns"} if self._graph else table
+            key = _digest((self.namespace, identity, doc))
+            if self._graph and prior and key not in prior and "columns" in table:
+                legacy = _digest((self.namespace, table, doc))
+                if legacy in prior:
+                    prior[key] = prior[legacy]
+                    migrated = True
+            keys.append(key)
         missing = [i for i, key in enumerate(keys) if key not in prior]
         if missing:
             fresh = compute([documents[i] for i in missing])
             prior.update((keys[i], row) for i, row in zip(missing, fresh, strict=True))
         matrix = np.stack([prior[key] for key in keys])
-        if (missing or len(prior) != len(keys)) and self.factory.cache_persistable:
+        if (missing or migrated or len(prior) != len(keys)) and self.factory.cache_persistable:
             self._write(keys, matrix)
         return matrix

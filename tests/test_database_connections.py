@@ -161,7 +161,9 @@ def test_extract_metadata_three_layers_and_app_table_exclusion(tmp_path: Path):
 
     assert result.relationships == []
     assert result.concepts == []
-    assert result.databases[0].database_id == "livedb:sqlite-orders"
+    assert result.databases[0].database_id.startswith("livedb:sqlite-orders:")
+    assert result.databases[0].database_id == result.tables[0].database_id
+    assert str(db_file) not in result.model_dump_json()
     assert [table.name for table in result.tables] == ["orders"]
     columns = {column.name: column for column in result.tables[0].columns}
     assert set(columns) == {"id", "customer_name", "note", "status"}
@@ -171,6 +173,19 @@ def test_extract_metadata_three_layers_and_app_table_exclusion(tmp_path: Path):
     assert columns["note"].is_nullable is True
     assert "password" not in result.model_dump_json()
     assert "sqlite:///" not in result.model_dump_json()
+
+
+def test_retargeting_a_connection_creates_a_separate_knowledge_base(tmp_path: Path):
+    original = tmp_path / "orders.db"
+    second = tmp_path / "other.db"
+    _seed_sqlite(original)
+    _seed_sqlite(second)
+    config = _sqlite_config(original)
+    source = extract_metadata(config).databases[0].database_id
+    assert extract_metadata({**config, "name": "重命名"}).databases[0].database_id == source
+    assert extract_metadata(_sqlite_config(second)).databases[0].database_id != source
+    second.replace(original)
+    assert extract_metadata(config).databases[0].database_id != source
 
 
 class _FakeGraphClient:
@@ -194,7 +209,7 @@ class _FakeGraphClient:
             "conflicts": 0,
         }]
         validator(tx)
-        assert tx.run.call_args.args[1] == {"database_id": "livedb:sqlite-orders"}
+        assert tx.run.call_args.args[1] == {"database_id": self.result.databases[0].database_id}
 
     def _execute_write(self, query, params):
         self.writes.append((query, params))

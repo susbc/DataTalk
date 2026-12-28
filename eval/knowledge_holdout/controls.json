@@ -1,0 +1,20 @@
+{
+  "AH01": ["AVG(orders_30d)", "SUM(orders_30d)"],
+  "AH02": ["support_tickets DESC", "support_tickets ASC"],
+  "AH03": ["NOT EXISTS", "EXISTS"],
+  "AH04": ["b.target_id = a.account_no", "b.target_id = a.user_id"],
+  "AH05": ["AVG(balance + frozen_balance)", "SUM(balance + frozen_balance)"],
+  "AH06": ["b.risk_level >= a.risk_level", "b.risk_level > a.risk_level"],
+  "TH01": ["COUNT(DISTINCT CASE", "COUNT(CASE"],
+  "TH02": ["COUNT(DISTINCT a.user_id)", "COUNT(a.user_id)"],
+  "TH03": ["SUM(t.trans_amount)", "SUM(t.actual_amount)"],
+  "TH04": ["t.trans_amount DESC", "t.trans_amount ASC"],
+  "TH05": ["t.trans_status = 3", "t.trans_status = 2"],
+  "TH06": ["NOT EXISTS", "EXISTS"],
+  "DH01": ["COUNT(DISTINCT goods_id)", "COUNT(goods_id)"],
+  "DH02": ["r.user_id IS NULL", "r.user_id IS NOT NULL"],
+  "DH03": ["COUNT(DISTINCT g.goods_id)", "COUNT(g.goods_id)"],
+  "DH04": ["SELECT DISTINCT order_id", "SELECT order_id"],
+  "DH05": ["o.pay_amount < g.price", "o.pay_amount <= g.price"],
+  "DH06": ["SUM(g.price - o.pay_amount)", "SUM(o.pay_amount)"]
+}

@@ -13,6 +13,15 @@ class GraphConflict(ValueError):
     """可向用户展示的固定冲突提示，不携带原始节点、查询或驱动异常。"""
 
 
+# 按稳定顺序锁定本次操作涉及的节点，再复用详情查询验证实际父子关系。
+LOCK_SCHEMA_NODES = """
+    UNWIND $uids AS uid
+    MATCH (n) WHERE elementId(n) = uid AND (n:Database OR n:Table OR n:Column)
+    WITH DISTINCT n ORDER BY elementId(n)
+    SET n.name = n.name
+    RETURN count(n) AS locked
+"""
+
 _CATALOGUE = """
 CALL {
     UNWIND $refs AS ref
@@ -20,7 +29,9 @@ CALL {
     WHERE (ref.database_id IS NOT NULL AND coalesce(d.database_id, d.id) = ref.database_id)
        OR (ref.database_id IS NULL AND d.name = ref.name)
     OPTIONAL MATCH (d)-[:HAS_TABLE|CONTAINS]->(t:Table)
-    OPTIONAL MATCH (t)-[:HAS_COLUMN|CONTAINS]->(c:Column)
+    OPTIONAL MATCH (t)-[ownership:HAS_COLUMN|CONTAINS|BELONGS_TO]-(c:Column)
+    WHERE (type(ownership) = 'BELONGS_TO' AND endNode(ownership) = t)
+       OR (type(ownership) <> 'BELONGS_TO' AND startNode(ownership) = t)
     UNWIND [d, t, c] AS n
     WITH n WHERE n IS NOT NULL
     RETURN n

@@ -7,11 +7,13 @@ from streamlit.testing.v1 import AppTest
 
 
 @pytest.fixture
-def builder():
+def builder(tmp_path):
     records = [
-        {"id": key, "name": key.upper(), "dialect": "sqlite", "database": f"{key}.db"}
+        {"id": key, "name": key.upper(), "dialect": "sqlite", "database": str(tmp_path / f"{key}.db")}
         for key in ("a", "b")
     ]
+    for key in ("a", "b"):
+        (tmp_path / f"{key}.db").touch()
     store = Mock()
     store.list_tested.side_effect = lambda: sorted(
         [dict(row) for row in records if store.is_tested(row)], key=lambda row: row["name"],

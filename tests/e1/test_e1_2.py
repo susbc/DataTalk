@@ -14,12 +14,15 @@ from core.agents.base import AgentContext
 from core.agents.dialect_converter import DialectConversionAgent
 from core.agents.fallback import FallbackAgent
 from core.agents.metadata_qa import MetadataQAAgent
+from core.agents.orchestrator import OrchestratorConfig
 from core.agents.registry import AgentRegistry
+from core.agents.response import AgentStatus
 from core.agents.router import RouteResult, RouterAgent
 from core.agents.sql_generation import SQLGenerationAgent
 from core.agents.sql_optimizer import SQLOptimizationAgent
 from core.conversation.context_manager import ConversationContextManager
 from core.metadata.service import MetadataService
+from core.workflow.graph import DataTalkWorkflowRunner, build_initial_state
 from core.workflow.service import LangGraphAgentService
 
 
@@ -191,6 +194,32 @@ def test_sequential_subtasks_pass_artifacts_without_legacy_orchestrator(agent_co
     assert len(response.data["completed_tasks"]) == 2
     assert response.data["target_dialect"] == "postgresql"
     generator.generate_sql.assert_called_once()
+
+
+@pytest.mark.parametrize("request_limit,expected_status,calls", [
+    (30, AgentStatus.WAITING_FOR_INPUT, 1),
+    (0, AgentStatus.FAILED, 0),
+])
+def test_graph_stops_on_clarification_or_timeout(agent_components, request_limit, expected_status, calls):
+    registry, _, generator, _ = agent_components
+    route = RouteResult(
+        intent="sql_generate", confidence=0.98, agent="sql_generation_agent",
+        sub_tasks=[
+            {"intent": "metadata_qa", "action": "table_schema"},
+            {"intent": "sql_generate"},
+        ],
+    )
+    runner = DataTalkWorkflowRunner(
+        router=StaticRouter(route), registry=registry, checkpointer=None,
+        limits=OrchestratorConfig(request_timeout_seconds=request_limit),
+    )
+    response = runner.invoke(build_initial_state(
+        user_query="先确认表结构，再生成 SQL", conversation_id="c", tenant_id="t", thread_id="th",
+    ))
+    assert response.status == expected_status
+    assert response.diagnostics["agent_calls"] == calls
+    assert "已按顺序完成" not in response.content
+    generator.generate_sql.assert_not_called()
 
 
 def test_missing_verified_tenant_fails_closed(agent_components, postgres_saver):

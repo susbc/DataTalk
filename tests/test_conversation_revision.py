@@ -24,6 +24,13 @@ def _turn(store, cid):
     )
 
 
+def _legacy_target_change(store, cid, target):
+    """模拟尚未升级的进程在共享文件中原地改库，验证写回时仍有保护。"""
+    with sqlite3.connect(store._path) as db:
+        db.execute("UPDATE conversations SET database_id = ?, updated_at = updated_at + 1 WHERE id = ?",
+                   (target, cid))
+
+
 def test_deleting_message_invalidates_derived_memory_and_stale_context(conversation):
     ctx, store, cid, _ = conversation
     reply = _turn(store, cid)
@@ -81,7 +88,7 @@ def test_late_summary_never_overwrites_a_changed_conversation(conversation, chan
         elif change == "new_memory":
             other.update_memory(cid, "新摘要", ["新事实"])
         elif change == "target":
-            other.set_database(cid, "products")
+            _legacy_target_change(other, cid, "products")
         else:
             other.replace_last_assistant(cid, mid, content="new")
         return SimpleNamespace(content='{"summary":"过期", "facts":["过期"]}')
@@ -117,7 +124,7 @@ def test_changed_target_during_summary_stops_next_model_call(ui, conversation, m
     other = ConversationStore(store._path)
 
     def switch_context(_):
-        other.add_message(cid, "user", content="私人信息", meta={"database_connection_id": "other"})
+        _legacy_target_change(other, cid, "other")
         return SimpleNamespace(content='{"summary":"不再适用", "facts":[]}')
 
     ctx.llm.invoke.side_effect = switch_context
@@ -139,8 +146,8 @@ def test_tail_alone_does_not_identify_the_original_conversation(ui, conversation
 
     def change_during_generation(**kwargs):
         if change == "switch_back":
-            other.set_database(cid, "products")
-            other.set_database(cid, "orders")
+            _legacy_target_change(other, cid, "products")
+            _legacy_target_change(other, cid, "orders")
         else:
             other.delete_message(first)
         return {"status": "success", "validation": {"valid": True}, "sql": "SELECT 999"}
@@ -156,7 +163,7 @@ def test_tail_alone_does_not_identify_the_original_conversation(ui, conversation
 def test_context_commit_rechecks_current_target(conversation):
     ctx, store, cid, _ = conversation
     reply = _turn(store, cid)
-    store.set_database(cid, "another")
+    _legacy_target_change(store, cid, "another")
     manager = ctx.agent_service.context_manager
     with pytest.raises(ContextConflictError):
         manager.apply_response(cid, SimpleNamespace(context_update={"task": {
@@ -207,7 +214,7 @@ def test_legacy_history_preview_excludes_its_unmarked_question(conversation):
 def test_memory_uses_bound_database_even_when_no_override_is_passed(conversation):
     _, store, cid, _ = conversation
     _turn(store, cid)
-    store.set_database(cid, "products")
+    _legacy_target_change(store, cid, "products")
     assert build_memory_context(store, cid) == ""
     model = Mock()
     assert not LongTermMemory(model, interval=1).maybe_consolidate(store, cid, 1)
@@ -225,8 +232,8 @@ def test_old_page_does_not_submit_after_a_change_that_keeps_the_tail(tmp_path, c
     if change == "remove_older":
         store.delete_message(first)
     else:
-        store.set_database(cid, "products")
-        store.set_database(cid, chat_apps.GRAPH["id"])
+        _legacy_target_change(store, cid, "products")
+        _legacy_target_change(store, cid, chat_apps.GRAPH["id"])
     app.chat_input[0].set_value("继续").run()
     assert not app.exception and not agent.requests
     assert any("重新提问" in warning.value for warning in app.warning)
@@ -244,7 +251,7 @@ def test_conversation_limit_keeps_new_conversation_on_clock_rollback(tmp_path, m
     assert store.add_message(new, "user", "hello")
 
 
-@pytest.mark.parametrize("change", ["switch_back", "delete"])
+@pytest.mark.parametrize("change", ["rename_back", "delete"])
 def test_repeated_clock_value_cannot_restore_a_stale_turn(tmp_path, monkeypatch, change):
     clock = Mock()
     monkeypatch.setattr("core.conversation.store.time", clock)
@@ -253,9 +260,9 @@ def test_repeated_clock_value_cannot_restore_a_stale_turn(tmp_path, monkeypatch,
     cid = store.create_conversation(database_id="orders")
     tail = _turn(store, cid)
     revision = store.get_conversation(cid)["updated_at"]
-    if change == "switch_back":
-        store.set_database(cid, "other")
-        store.set_database(cid, "orders")
+    if change == "rename_back":
+        store.rename_conversation(cid, "临时名称")
+        store.rename_conversation(cid, "订单")
     else:
         store.delete_message(store.get_messages(cid)[0]["id"])
     assert store.replace_last_assistant(cid, tail, content="stale", expected_updated_at=revision) is None

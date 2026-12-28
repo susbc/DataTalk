@@ -808,6 +808,32 @@ def test_expired_governed_history_binding_is_pruned_and_fails_closed():
     mysql.execute_query_limited.assert_not_called()
 
 
+@pytest.mark.parametrize("stale_result", [False, RuntimeError("stale window")])
+def test_stale_window_does_not_consume_governed_execution(stale_result):
+    db = Mock()
+    db.save_governed_sql_history.return_value = 17
+    generator = _generator(pipeline=_pipeline(), db_client=db)
+    generated = generator.generate_sql("订单金额", session_id="session-a")
+    db.get_history_detail.return_value = _pending_governed_history(sql=generated["sql"])
+    db.execute_query_limited.return_value = ([{"total": 10}], False)
+    db.finalize_governed_sql_execution.return_value = True
+    arguments = {key: generated[key] for key in (
+        "sql", "history_id", "allowed_tables", "allowed_schemas", "user_query",
+        "semantic_version", "content_sha256",
+    )}
+    reserve = Mock(side_effect=[stale_result, True])
+    binding = generator._governed_history_bindings[17]
+    first = generator.execute_sql(**arguments, session_id="session-a", before_execute=reserve)
+    assert first["status"] != "success"
+    assert generator._governed_history_bindings[17] is binding
+    db.execute_query_limited.assert_not_called()
+    db.finalize_governed_sql_execution.assert_not_called()
+    second = generator.execute_sql(**arguments, session_id="session-a", before_execute=reserve)
+    assert second["status"] == "success"
+    assert 17 not in generator._governed_history_bindings
+    db.execute_query_limited.assert_called_once()
+
+
 def test_concurrent_governed_history_execution_consumes_binding_once():
     mysql = Mock()
     mysql.save_governed_sql_history.return_value = 17

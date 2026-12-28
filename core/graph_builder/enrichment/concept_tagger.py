@@ -1,13 +1,13 @@
 """
 业务概念生成器
 """
-from collections import Counter
 from typing import List
 from loguru import logger
 import json
 import re
 
 from ..models import SchemaExtractResult, BusinessConceptIR
+from .scope import CONCEPT_COLUMNS, concept_tables
 from core.llm_factory import create_llm
 
 
@@ -25,15 +25,16 @@ class ConceptTagger:
     def __init__(self, llm_provider: str = "openai", model: str = "gpt-4", **kwargs):
         self.llm = create_llm(provider=llm_provider, model=model, **kwargs)
 
-    def generate(self, result: SchemaExtractResult) -> List[BusinessConceptIR]:
+    def generate(self, result: SchemaExtractResult, *, strict=False) -> List[BusinessConceptIR]:
         if not result.tables:
             return []
 
-        counts = Counter(t.name for t in result.tables)
-        tables = {t.name: t for t in result.tables if counts[t.name] == 1}
+        tables = concept_tables(result)
         if not tables:
             return []
-        schema_info = "\n".join([f"- {t.name}: {[c.name for c in t.columns[:5]]}" for t in tables.values()])
+        schema_info = "\n".join([
+            f"- {t.name}: {[c.name for c in t.columns[:CONCEPT_COLUMNS]]}" for t in tables.values()
+        ])
         prompt = PROMPT.format(schema_info=schema_info)
 
         try:
@@ -48,11 +49,9 @@ class ConceptTagger:
             if json_match:
                 content = json_match.group()
 
-            if not content.strip():
-                logger.warning("LLM 返回空内容，使用降级方案")
-                return self._fallback(tables.values())
-
             data = json.loads(content)
+            if strict and (not isinstance(data, dict) or data.keys() != tables.keys()):
+                raise ValueError
             concepts = []
             for table_name, info in data.items():
                 if table_name in tables and isinstance(info, dict):
@@ -61,11 +60,20 @@ class ConceptTagger:
                         tags=info.get("tags", []),
                         mapped_tables=[table_name]
                     )
+                    if strict and (
+                        not concept.name.strip() or not (info.get("concept") or concept.tags)
+                        or any(not tag.strip() for tag in concept.tags)
+                    ):
+                        raise ValueError
                     concepts.append(concept)
+            if strict and len(concepts) != len(tables):
+                raise ValueError
             return concepts
 
-        except Exception as exc:
-            logger.warning("模型生成概念失败 ({})", type(exc).__name__)
+        except Exception:
+            if strict:
+                raise ValueError("模型生成概念失败") from None
+            logger.warning("模型生成概念失败")
             return self._fallback(tables.values())
 
     def _fallback(self, tables) -> List[BusinessConceptIR]:
@@ -83,6 +91,6 @@ class ConceptTagger:
         return concepts
 
 
-def generate_concepts(result: SchemaExtractResult, **kwargs) -> List[BusinessConceptIR]:
+def generate_concepts(result: SchemaExtractResult, *, strict=False, **kwargs) -> List[BusinessConceptIR]:
     tagger = ConceptTagger(**kwargs)
-    return tagger.generate(result)
+    return tagger.generate(result, strict=strict)

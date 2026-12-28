@@ -86,6 +86,12 @@ _COLLECT_ALL_PACKAGES = (
     "numpy",
     # SQLAlchemy 2.0 方言经 importlib 动态加载，须整包冻结 + metadata。
     "sqlalchemy",
+    # 独立检测进程同样从冻结包加载驱动和 PyHive 的 SQLAlchemy 入口点。
+    "pymysql",
+    "oracledb",
+    "pyhive",
+    "thrift",
+    "psycopg2",
     # Streamlit 图表/数据栈：altair 需 vega-lite schema JSON，pydeck 需 jinja2
     # 模板，pyarrow/pandas 含原生库与测试数据。
     "altair",
@@ -183,9 +189,8 @@ datas += _project_tree("core", "core")
 datas += _project_tree("semantic_models", "semantic_models")
 datas += _project_tree("assets", "assets")
 
-# --- 排除：未使用的重型可选依赖（sqlalchemy 全方言收集会牵出 mysql/psycopg2
-# 驱动模块，运行时仅用 sqlite，排除以瘦身；tkinter/matplotlib 未安装亦未使用）---
-excludes = ["tkinter", "matplotlib", "mysql", "psycopg2"]
+# MySQL 协议使用 PyMySQL。openGauss 的运行和检测都需要 psycopg2。
+excludes = ["tkinter", "matplotlib", "mysql"]
 
 a = Analysis(
     ["launcher.py"],

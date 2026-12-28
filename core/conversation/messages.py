@@ -2,6 +2,18 @@
 from typing import Any, Literal
 
 
+def current_topic(messages: list[dict]) -> list[dict]:
+    """保留切题当轮的用户问题和答复。切题标记随助手答复原子写入。"""
+    for index in range(len(messages) - 1, -1, -1):
+        msg = messages[index]
+        meta = msg.get("meta") or {}
+        if msg.get("role") == "assistant" and (meta.get("diagnostics") or {}).get("reset_topic") is True:
+            if index and messages[index - 1].get("role") == "user":
+                index -= 1
+            return messages[index:]
+    return messages
+
+
 def sql_validation_state(msg: dict[str, Any]) -> tuple[
     Literal["failed", "pending", "passed", "legacy"], str
 ]:

@@ -193,6 +193,9 @@ class ApplicationContext:
         # 组件实例（延迟初始化）
         self._llm = None
         self._neo4j_client = None
+        self.graph_versions = None
+        self.initial_graph_revision = None
+        self.graph_index_failed = False
         self._db_client = None
         self._conversation_store = None
         self._embedding_factory = None
@@ -380,20 +383,21 @@ class ApplicationContext:
         """初始化 SQLite 客户端"""
         from core.history.sqlite_client import SQLiteClient
         default_path = str(Path(__file__).parents[1] / "data" / "text2sql.db")
+        path = self._config.get('sqlite_path', default_path)
         self._db_client = SQLiteClient(
-            path=self._config.get('sqlite_path', default_path),
+            path=path,
             history_max_records=self._config.get('history_max_records', 1000),
             governance_proof_verifier=self._history_proof_verifier,
         )
         if not self._db_client.connect():
             logger.warning("SQLite 连接失败，历史记录功能可能不可用")
 
-        # 会话存储（对话工作台）：与应用同库、独立表；
+        # 会话存储（对话工作台）：文件模式与应用同库，内存模式独立于历史库。
         # 仅依赖 sqlite_path，不参与 LLM/Embedding 热重载组件图。
         from core.conversation.store import ConversationStore
         try:
             self._conversation_store = ConversationStore(
-                path=self._config.get('sqlite_path', default_path),
+                path=path,
                 max_conversations=self._config.get('conversation_max_records', 500),
             )
         except Exception as e:
@@ -404,7 +408,7 @@ class ApplicationContext:
         from core.conversation.context_manager import ConversationContextManager
         try:
             self._context_manager = ConversationContextManager(
-                db_path=self._config.get('sqlite_path', default_path),
+                db_path=self._conversation_store.database if self._conversation_store is not None else path,
                 require_conversation=self._conversation_store is not None,
             )
         except Exception as e:
@@ -454,6 +458,9 @@ class ApplicationContext:
             'few_shot_top_k': config.get('few_shot_top_k', 3),
             'sql_dialect': config.get('sql_dialect', 'sqlite'),
             'sql_validation_enabled': config.get('sql_validation_enabled', True),
+            'sql_model_routing': config.get('sql_model_routing', True),
+            'sql_model_planning': config.get('sql_model_planning', True),
+            'sql_feedback_retry': config.get('sql_feedback_retry', True),
             'sql_max_length': config.get('sql_max_length', 2000),
             'sql_query_max_rows': config.get('sql_query_max_rows', 500),
             'sql_query_timeout_ms': config.get('sql_query_timeout_ms', 10000),
@@ -945,10 +952,35 @@ class ApplicationContext:
                 )
                 retriever.build_few_shot_index(records)
 
-    def _index_knowledge(self, retriever, config: Mapping[str, Any]) -> None:
+    def refresh_knowledge_index(self) -> None:
+        """原地刷新知识索引。读取或构建失败时向调用方报告，保留原检索快照。"""
+        with self._reload_lock:
+            if self._knowledge_retriever is None:
+                raise RuntimeError("知识检索器尚未初始化")
+            detector = None
+            if self._config.get("neo4j_enabled"):
+                if not getattr(self._neo4j_client, "driver", None):
+                    raise ConnectionError("Neo4j 未连接，无法刷新知识索引")
+                detector = getattr(self._sql_generator, "dialect_detector", None)
+                if detector is not None:
+                    catalog = detector.read_database_metadata()
+            elif not getattr(self._db_client, "engine", None):
+                raise ConnectionError("SQLite 未连接，无法刷新知识索引")
+            self._index_knowledge(self._knowledge_retriever, self._config, refresh=True)
+            if detector is not None:
+                detector.database_cache = catalog
+            self.graph_index_failed = False
+
+    def _index_knowledge(self, retriever, config: Mapping[str, Any], *, refresh=False) -> None:
         """每次从当前数据源取得表清单，磁盘缓存仅用于复用匹配的向量。"""
         if config.get("neo4j_enabled") and getattr(self._neo4j_client, "driver", None):
-            tables = self._neo4j_client.get_schema_metadata().get("tables", [])
+            from core.retrieval.schema_search import SchemaTable, active_tables
+
+            tables = self._neo4j_client.get_schema_metadata(include_relationships=False)["tables"]
+            # Neo4j 不保证无 ORDER BY 的行序。重排不应触发重新分词和向量请求。
+            tables = sorted(active_tables(tables), key=lambda t: (
+                repr(t.get("database_id")), t.get("name") or "", t.get("description") or "",
+            ))
             name_key, comment_key = "name", "description"
             source = ("neo4j", config.get("neo4j_uri"), config.get("neo4j_database"), config.get("neo4j_user"))
         elif self._db_client and self._db_client.engine:
@@ -961,7 +993,7 @@ class ApplicationContext:
 
         documents, metadata, indexed_tables = [], [], []
         for table in tables:
-            name, description = table.get(name_key, ""), table.get(comment_key, "")
+            name, description = table.get(name_key) or "", table.get(comment_key) or ""
             doc = f"{name} {description}".strip()
             if doc:
                 documents.append(doc)
@@ -971,6 +1003,15 @@ class ApplicationContext:
                 })
                 indexed_tables.append(table)
 
+        options = {}
+        if source[0] == "neo4j":
+            schema_tables = tuple(SchemaTable.from_graph(t) for t in indexed_tables)
+            if refresh and retriever.retriever.refresh_schema_fields(documents, metadata, schema_tables):
+                return
+            options["schema_tables"] = schema_tables
+        elif (refresh and retriever.retriever.documents == documents
+                and retriever.retriever.doc_metadata == metadata):
+            return
         cache = None
         if config.get("index_cache_enabled") and config.get("faiss_enabled", True) and documents:
             from core.retrieval.vector_cache import VectorCache
@@ -980,12 +1021,21 @@ class ApplicationContext:
                 retriever.embedding_factory, index_type=config.get("faiss_index_type", "flat"),
                 configured_dim=config.get("faiss_embedding_dim", 1536),
             )
-        retriever.retriever.index_documents(documents, metadata, vector_cache=cache)
+        retriever.retriever.index_documents(documents, metadata, vector_cache=cache, **options)
 
     def _load_knowledge_base(self):
         try:
+            if self._config.get("neo4j_enabled") and getattr(self._neo4j_client, "driver", None):
+                from config import DATA_DIR
+                from core.knowledge.graph_versions import GraphVersions
+
+                # 记住读取前的版本，初始化期间另一个实例提交的更新会在首次渲染时被发现。
+                self.graph_versions = GraphVersions(self._config.get("data_dir", DATA_DIR))
+                self.initial_graph_revision = self.graph_versions.revision(self._neo4j_client)
             self._index_knowledge(self._knowledge_retriever, self._config)
+            self.graph_index_failed = False
         except Exception as exc:
+            self.graph_index_failed = True
             log_safe_exception("load_knowledge_base", exc, level="warning")
 
     def _load_few_shot_history(self):
@@ -1014,6 +1064,9 @@ class ApplicationContext:
         self._initialized = False
         self._llm = None
         self._neo4j_client = None
+        self.graph_versions = None
+        self.initial_graph_revision = None
+        self.graph_index_failed = False
         self._db_client = None
         self._conversation_store = None
         self._metadata_service = None
@@ -1034,6 +1087,8 @@ class ApplicationContext:
             self._neo4j_client.close()
         if self._db_client:
             self._db_client.close()
+        if self._context_manager:
+            self._context_manager.close()
         if self._conversation_store:
             self._conversation_store.close()
         # 释放 Embedding 缓存

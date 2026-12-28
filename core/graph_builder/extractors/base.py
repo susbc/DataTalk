@@ -36,7 +36,9 @@ class BaseExtractor(ABC):
 
     @staticmethod
     def _infer_relationships_from_schema(result: SchemaExtractResult) -> List[RelationshipIR]:
-        """从 Schema 中推断基础关系"""
+        """自动发布只接受单一主键及精确表名或常见复数。宽松匹配交给人工审核。"""
+        from core.knowledge.join_discovery import compatible_types
+
         relationships = []
         db_tables = {}
 
@@ -47,26 +49,36 @@ class BaseExtractor(ABC):
 
         for table in result.tables:
             for col in table.columns:
-                if not col.name.endswith("_id") or col.is_primary_key:
+                if not col.name.lower().endswith("_id") or col.is_primary_key or col.is_partition:
                     continue
                 name = col.name[:-3].lower()
+                if not name:
+                    continue
+                names = {name, name + "s"}
+                if name.endswith("y"):
+                    names.add(name[:-1] + "ies")
                 targets = [
                     t for t in db_tables[table.database]
-                    if t.database_id == table.database_id and t.name != table.name and name in t.name.lower()
+                    if t.database_id == table.database_id and t.name != table.name and t.name.lower() in names
                 ]
                 if len(targets) != 1:
                     continue
                 target = targets[0]
-                keys = [c.name for c in target.columns if c.is_primary_key]
-                if not keys:
-                    keys = [c.name for c in target.columns if c.name.lower() == "id"]
-                if len(keys) != 1:
+                keys = [c for c in target.columns if c.is_primary_key]
+                if len(keys) != 1 or keys[0].is_partition:
+                    continue
+                # SQLite 原生反射支持动态类型。仅在同名整数主键对应 TEXT 时保留旧版提示。
+                sqlite_affinity = (
+                    result.metadata.get("source_type") == "live_db" and result.metadata.get("db_type") == "sqlite"
+                    and col.name == keys[0].name and col.data_type == "TEXT" and keys[0].data_type == "INTEGER"
+                )
+                if not sqlite_affinity and not compatible_types(col.data_type, keys[0].data_type):
                     continue
                 relationships.append(RelationshipIR(
                     from_database=table.database, from_database_id=table.database_id,
                     from_table=table.name, from_column=col.name,
                     to_database=target.database, to_database_id=target.database_id,
-                    to_table=target.name, to_column=keys[0],
+                    to_table=target.name, to_column=keys[0].name,
                     relationship_type="foreign_key", join_type="LEFT JOIN",
                 ))
         return relationships

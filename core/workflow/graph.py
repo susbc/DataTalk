@@ -12,6 +12,8 @@ from core.agents.orchestrator import OrchestratorConfig
 from core.agents.registry import AgentRegistry
 from core.agents.response import AgentResponse, AgentStatus
 from core.agents.router import RouteResult, RouterAgent
+from core.agents.turn_context import complete_question, finish_turn, start_topic
+from core.utils.deadline import deadline_after, remaining_seconds
 
 from .state import DataTalkWorkflowState, build_initial_state
 
@@ -57,17 +59,33 @@ def build_datatalk_workflow(
 
     def route_node(state: DataTalkWorkflowState) -> dict[str, Any]:
         try:
+            remaining_seconds()
+            snapshot = state.get("context_snapshot") or {}
+            pending = (snapshot.get("current_task") or {}).get("pending_parameters") or {}
+            question = complete_question(pending, state["user_query"]) if pending else state["user_query"]
             route = router.route(
-                user_query=state["user_query"],
-                context_snapshot=state.get("context_snapshot") or {},
+                user_query=question,
+                context_snapshot=snapshot,
                 recent_messages=state.get("recent_messages") or "",
             )
+            remaining_seconds()
+            changes = {}
+            if route.diagnostics.get("new_topic") is True:
+                changes.update(context_snapshot=start_topic(snapshot), recent_messages="", conversation_context="")
             return {
+                **changes, "user_query": question,
                 "route": route.to_dict(),
                 "pending_subtasks": list(route.sub_tasks),
                 "completed_subtasks": [],
                 "workflow_status": "routing_completed",
-                "request_started_at": time.time(),
+            }
+        except TimeoutError:
+            return {
+                "response": _execution_error(
+                    state, RouteResult.clarify(""), "任务执行超时，请简化需求或稍后重试。", timeout=True
+                ),
+                "workflow_status": "failed",
+                "error": {"code": "ROUTER_TIMEOUT"},
             }
         except Exception as exc:
             return {
@@ -89,24 +107,18 @@ def build_datatalk_workflow(
         pending = list(state.get("pending_subtasks") or [])
         subtask = dict(pending[0]) if pending else None
         if subtask is not None:
-            route = RouteResult(
-                intent=subtask.get("intent") or route.intent,
-                confidence=float(subtask.get("confidence") or route.confidence),
-                agent=subtask.get("agent") or route.agent,
-                action=subtask.get("action") or route.action,
-                parameters=dict(subtask.get("parameters") or {}),
-                context_reference=dict(subtask.get("context_reference") or route.context_reference),
-                reason=subtask.get("reason") or f"子任务 {len(state.get('completed_subtasks') or []) + 1}",
-            )
+            route = route.for_subtask(subtask, len(state.get("completed_subtasks") or []))
+            if route.intent == "clarify" or route.need_clarification:
+                response = AgentResponse.clarify_response(
+                    conversation_id=state["conversation_id"],
+                    message_id=state["message_id"],
+                    question=route.clarification_question or "请补充说明你的需求。",
+                )
+                return {"response": response.to_dict(), "workflow_status": response.status.value}
         calls = int(state.get("agent_calls") or 0)
-        started_at = float(state.get("request_started_at") or time.time())
         if calls >= limits.max_agent_calls:
             message = f"子任务数量超过单次请求上限（{limits.max_agent_calls}）" if subtask is not None else f"Agent 调用次数超过上限：{limits.max_agent_calls}"
             return {"response": _execution_error(state, route, message), "workflow_status": "failed"}
-        if time.time() - started_at > limits.request_timeout_seconds:
-            message = f"请求总耗时超过限制 {limits.request_timeout_seconds}s"
-            return {"response": _execution_error(state, route, message, timeout=True), "workflow_status": "failed"}
-
         agent = registry.get(route.agent) or registry.get_by_intent(route.intent)
         if agent is None:
             # 与 Legacy._execute_single 保持一致：未找到 Agent 时直接返回该错误协议。
@@ -137,12 +149,11 @@ def build_datatalk_workflow(
         )
         call_started = time.perf_counter()
         try:
-            response = agent.execute(agent_input)
+            with deadline_after(limits.agent_timeout_seconds):
+                remaining_seconds()
+                response = agent.execute(agent_input)
+                remaining_seconds()
             latency = time.perf_counter() - call_started
-            if latency > limits.agent_timeout_seconds:
-                raise TimeoutError(
-                    f"Agent {agent.name} 执行耗时 {latency:.1f}s，超过限制 {limits.agent_timeout_seconds}s"
-                )
         except TimeoutError as exc:
             return {
                 "response": _execution_error(state, route, "任务执行超时，请简化需求或稍后重试。", timeout=True),
@@ -168,27 +179,30 @@ def build_datatalk_workflow(
             }
 
         completed = list(state.get("completed_subtasks") or [])
+        if response.status != AgentStatus.COMPLETED:
+            response.diagnostics["completed_tasks"] = completed
+            return {
+                "response": response.to_dict(),
+                "workflow_status": response.status.value,
+                "agent_calls": calls,
+                "completed_subtasks": completed,
+            }
         completed.append({
             "index": len(completed),
             "intent": route.intent,
             "agent": response.agent,
             "status": response.status.value,
         })
-        if response.status == AgentStatus.FAILED:
-            response.diagnostics["completed_tasks"] = completed
-            return {
-                "response": response.to_dict(),
-                "workflow_status": "failed",
-                "agent_calls": calls,
-                "completed_subtasks": completed,
-            }
 
         artifacts = list(state.get("upstream_artifacts") or [])
         artifacts.extend({"type": a.type, "data": deepcopy(a.data)} for a in response.artifacts)
         context_snapshot = dict(state.get("context_snapshot") or {})
         if response.context_update:
             current_task = dict(context_snapshot.get("current_task") or {})
-            current_task.update(response.context_update.get("task") or {})
+            task_update = response.context_update.get("task") or {}
+            if "sql" in task_update:
+                current_task.pop("discussion_sql", None)
+            current_task.update(task_update)
             context_snapshot["current_task"] = current_task
         remaining = pending[1:]
         base = {
@@ -236,24 +250,20 @@ def build_datatalk_workflow(
                 agent="router",
                 context_update={"task": {"last_route": route.to_dict()}},
             )
-            response_payload = response.to_dict()
         else:
-            response_payload = dict(response_payload)
-        diagnostics = dict(response_payload.get("diagnostics") or {})
+            response = AgentResponse.from_dict(response_payload)
         route_payload = state.get("route") or {}
-        diagnostics.update({
+        if route_payload:
+            task = (state.get("context_snapshot") or {}).get("current_task") or {}
+            finish_turn(RouteResult(**route_payload), response, state["user_query"], task)
+        response.diagnostics.update({
             "route": route_payload,
             "agent_calls": int(state.get("agent_calls") or 0),
             "workflow_engine": "langgraph",
             "thread_id": state["thread_id"],
             "run_id": state["run_id"],
         })
-        started_at = state.get("request_started_at")
-        if started_at:
-            diagnostics["orchestrator_latency_ms"] = int((time.time() - float(started_at)) * 1000)
-        response_payload["diagnostics"] = diagnostics
-        status = (response_payload.get("status") or state.get("workflow_status") or "completed")
-        return {"response": response_payload, "workflow_status": status}
+        return {"response": response.to_dict(), "workflow_status": response.status.value}
 
     builder = StateGraph(DataTalkWorkflowState)
     builder.add_node("router", route_node)
@@ -278,8 +288,9 @@ class DataTalkWorkflowRunner:
         limits: OrchestratorConfig | None = None,
     ):
         self.checkpointer = checkpointer
+        self.limits = limits or OrchestratorConfig()
         self.graph = build_datatalk_workflow(
-            router=router, registry=registry, checkpointer=checkpointer, limits=limits
+            router=router, registry=registry, checkpointer=checkpointer, limits=self.limits
         )
 
     @staticmethod
@@ -296,8 +307,12 @@ class DataTalkWorkflowRunner:
         }
 
     def invoke(self, state: DataTalkWorkflowState) -> AgentResponse:
-        result = self.graph.invoke(state, self.runnable_config(state))
-        return AgentResponse.from_dict(result["response"])
+        started = time.monotonic()
+        with deadline_after(self.limits.request_timeout_seconds):
+            result = self.graph.invoke(state, self.runnable_config(state))
+        response = AgentResponse.from_dict(result["response"])
+        response.diagnostics["orchestrator_latency_ms"] = int((time.monotonic() - started) * 1000)
+        return response
 
 
 __all__ = ["DataTalkWorkflowRunner", "build_datatalk_workflow", "build_initial_state"]

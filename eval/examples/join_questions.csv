@@ -1,0 +1,6 @@
+﻿question,expected_tables,expected_joins,generated_sql
+查询订单明细的订单编号、客户姓名和实付金额,orders|customers,orders.customer_id=customers.id,"SELECT T1.order_id, T2.customer_name, T1.total FROM orders AS T1 INNER JOIN customers AS T2 ON T1.customer_id = T2.id"
+按商品名称汇总订单明细的实付金额,orders|products,orders.product_id=products.id,"SELECT T2.product_name, SUM(T1.total) AS total_amount FROM orders AS T1 INNER JOIN products AS T2 ON T1.product_id = T2.id GROUP BY T2.product_name"
+列出订单明细的订单编号、客户姓名、商品名称和实付金额,orders|customers|products,orders.customer_id=customers.id|orders.product_id=products.id,"SELECT T1.order_id, T2.customer_name, T3.product_name, T1.total FROM orders AS T1 INNER JOIN customers AS T2 ON T1.customer_id = T2.id INNER JOIN products AS T3 ON T1.product_id = T3.id"
+计算所有订单的实付金额总和,orders,,SELECT SUM(total) FROM orders
+列出订单明细和对应商品名称,orders|products,orders.product_id=products.id,"SELECT o.order_id, p.product_name FROM orders o JOIN products p ON o.customer_id = p.id"

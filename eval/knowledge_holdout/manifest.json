@@ -1,0 +1,12 @@
+{
+  "version": "knowledge_holdout_v1",
+  "count": 18,
+  "items_per_group": 6,
+  "sha256": {
+    "questions.json": "22622f2bf62854f6eb4a54497e4d71744ad057fd290ac58cf10cdb493e6e63d7",
+    "references.json": "e9dc22a0e84fee13a4e9f488fdd171f9ad042087fe9b6b6a2beb2b2762b7a754",
+    "controls.json": "83f120dd51c9268e3b01826c2aaa71c49fd3d00f6e532ceb075fc7da1a348f3c",
+    "business_v1/manifest.json": "2cb0096b4c911b43d3f449db80b44cf7d9076f10a50ab66dc7c857dbc608dcbb",
+    "business_v1/score.py": "29990fa0fa9fb4e3cb29ab56388c500d674fe9cc9e38c112b03e7ed74ecc1619"
+  }
+}

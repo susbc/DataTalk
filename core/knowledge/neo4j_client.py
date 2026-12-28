@@ -17,6 +17,7 @@ from neo4j.time import Date, DateTime, Duration, Time
 
 from . import graph_json
 from .graph_scope import GraphConflict, read_scope
+from .visibility import ACTIVE_JOIN, COLUMN_DESCRIPTION, TABLE_DESCRIPTION
 
 _write_collector: ContextVar[Optional[List[tuple[str, Dict[str, Any]]]]] = ContextVar(
     "neo4j_write_collector", default=None
@@ -215,17 +216,18 @@ class Neo4jClient:
 
     @contextmanager
     def atomic_writes(self, chunk_size: int = 2000,
-                      validator: Optional[Callable[[Any], Any]] = None):
+                      validator: Optional[Callable[[Any], Any]] = None, *,
+                      preflight: Optional[Callable[[Any], Any]] = None):
         """收集写操作并统一提交，可在同一事务内执行精确验证。
 
         与 import_knowledge_graph 使用同一收集器；嵌套调用时委托给外层
-        收集器。嵌套场景不支持单独 validator，必须由最外层统一验证。
+        收集器。写前预检和提交前验证必须由最外层统一执行。
         """
         if self.driver is None:
             raise ConnectionError("Neo4j 未连接，无法执行原子写入")
         if _write_collector.get() is not None:
-            if validator is not None:
-                raise ValueError("嵌套 atomic_writes 不能单独绑定 validator")
+            if validator is not None or preflight is not None:
+                raise ValueError("嵌套 atomic_writes 不能单独绑定 validator 或 preflight")
             yield
             return
         writes: List[tuple[str, Dict[str, Any]]] = []
@@ -234,7 +236,9 @@ class Neo4jClient:
             yield
         finally:
             _write_collector.reset(token)
-        if validator is None:
+        if preflight is not None:
+            self._execute_write_batch(writes, chunk_size=chunk_size, validator=validator, preflight=preflight)
+        elif validator is None:
             self._execute_write_batch(writes, chunk_size=chunk_size)
         else:
             self._execute_write_batch(writes, chunk_size=chunk_size, validator=validator)
@@ -276,7 +280,8 @@ class Neo4jClient:
         Returns:
             List[Dict]: 关系列表
         """
-        conditions = []
+        conditions = ["NOT coalesce(start_node.schema_retired, false)",
+                      "NOT coalesce(end_node.schema_retired, false)"]
         params = {}
 
         if start_node:
@@ -292,66 +297,91 @@ class Neo4jClient:
         query = f"""
         MATCH (start_node)-[rel]-(end_node)
         {where_clause}
-        RETURN start_node.name AS start_name, type(rel) AS rel_type,
+        WITH start_node, end_node, rel AS r, startNode(rel) AS t1, endNode(rel) AS t2
+        WHERE type(r) <> 'CONNECTS' OR ({ACTIVE_JOIN})
+        RETURN start_node.name AS start_name, type(r) AS rel_type,
                end_node.name AS end_name, end_node.labels AS end_labels
         """
         return self.execute_query(query, params)
 
-    def get_schema_metadata(self) -> Dict[str, Any]:
-        """
-        获取完整的数据库元数据（表 + 字段 + 关系）
+    def get_schema_metadata(self, *, include_relationships: bool = True) -> Dict[str, Any]:
+        """按所属数据库读取元数据。重名表的字段从各自的 tables[].columns 读取。"""
+        from collections import Counter
 
-        兼容两种图谱约定：
-        - 新格式：Table-[:HAS_COLUMN]->Column，data_type/description 属性
-        - 旧格式：Column-[:BELONGS_TO]->Table，type/comment 属性
+        from .visibility import owned
 
-        Returns:
-            Dict: 元数据字典（tables / columns / relationships / table_columns）
-        """
-        records = self.execute_query("""
+        # 保留节点身份直到字段聚合完成。两种包含边并存时同一节点只统计一次。
+        records = self.execute_query(f"""
             MATCH (t:Table)
-            OPTIONAL MATCH (c:Column)
-            WHERE (t)-[:HAS_COLUMN]->(c) OR (c)-[:BELONGS_TO]->(t)
-            WITH t, c
+            WHERE NOT coalesce(t.schema_retired, false) AND coalesce(t.is_current, true) = true
+            OPTIONAL MATCH (d:Database)-[:HAS_TABLE|CONTAINS]->(t)
+            WITH t, collect(DISTINCT d) AS owners
+            WHERE all(owner IN owners WHERE NOT coalesce(owner.schema_retired, false)
+                      AND coalesce(owner.is_current, true) = true)
+            OPTIONAL MATCH (t)-[r:HAS_COLUMN|CONTAINS|BELONGS_TO]-(c:Column)
+            WHERE NOT coalesce(c.schema_retired, false) AND coalesce(c.is_current, true) = true
+              AND ((type(r) = 'BELONGS_TO' AND endNode(r) = t)
+                OR (type(r) <> 'BELONGS_TO' AND startNode(r) = t))
+            WITH DISTINCT t, owners, c
             ORDER BY c.name
+            WITH t, owners, collect(c {{
+                .name, .database_id, .schema_owner, .table_name, .is_primary_key, .is_nullable,
+                shared: EXISTS {{ MATCH (other:Table)-[:HAS_COLUMN|CONTAINS]->(c) WHERE other <> t }}
+                     OR EXISTS {{ MATCH (c)-[:BELONGS_TO]->(other:Table) WHERE other <> t }},
+                type: coalesce(c.data_type, c.type),
+                description: {COLUMN_DESCRIPTION}
+            }}) AS columns
             RETURN t.name AS name,
-                   coalesce(t.description, t.comment) AS description,
+                   {TABLE_DESCRIPTION} AS description,
                    t.schema AS schema,
-                   t.database_id AS database_id,
-                   [x IN collect({
-                       name: c.name,
-                       type: coalesce(c.data_type, c.type),
-                       description: coalesce(c.description, c.comment),
-                       is_primary_key: c.is_primary_key,
-                       is_nullable: c.is_nullable
-                   }) WHERE x.name IS NOT NULL] AS columns
-        """)
+                   t.database_id AS database_id, t.schema_owner AS schema_owner,
+                   [d IN owners | coalesce(d.database_id, d.id)] AS owner_ids,
+                   columns
+        """, raise_on_error=True)
 
-        tables = []
-        table_columns: Dict[str, List[str]] = {}
-        table_column_details: Dict[str, List[Dict]] = {}
+        tables, issues = [], []
         columns_flat: List[Dict] = []
         for record in records:
             name = record.get('name')
-            if not name:
+            owners = record.get('owner_ids') or []
+            # 血缘表通常只有包含边。旧表可以只有属性，两者同时存在时须严格一致。
+            declared = record.get('database_id')
+            db_id = owners[0] if owners else declared
+            if (not isinstance(name, str) or not name.strip() or len(owners) > 1 or type(db_id) not in (int, str)
+                    or (isinstance(db_id, str) and (not db_id.strip() or db_id.startswith('live:')))
+                    or not owned(record, db_id)):
+                issues.append({"table": name, "column": None, "database_id": declared, "owners": owners})
                 continue
+            cols = []
+            for column in record.get("columns") or []:
+                c = dict(column)
+                if (not owned(c, db_id) or not isinstance(c.get("name"), str) or not c["name"].strip()
+                        or c.get("table_name") not in (None, name)):
+                    issues.append({"table": name, "column": c.get("name"),
+                                   "database_id": c.get("database_id"), "owners": [db_id]})
+                    continue
+                c.pop("shared", None)
+                c.pop("schema_owner", None)
+                cols.append(dict(c, database_id=db_id, table_name=name))
             tables.append({
                 'name': name,
                 'description': record.get('description'),
                 'schema': record.get('schema'),
-                'database_id': record.get('database_id'),
+                'database_id': db_id,
+                'columns': cols,
             })
-            cols = record.get('columns') or []
-            table_columns[name] = [c['name'] for c in cols if c.get('name')]
-            table_column_details[name] = [c for c in cols if c.get('name')]
             columns_flat.extend(cols)
 
+        # 保留旧版按表名查询接口，但不能让后读到的同名表覆盖先前的字段。
+        counts = Counter(t['name'] for t in tables)
+        details = {t['name']: t['columns'] for t in tables if counts[t['name']] == 1}
         return {
             'tables': tables,
+            'ownership_issues': issues,
             'columns': columns_flat,
-            'relationships': self.get_relationships(),
-            'table_columns': table_columns,
-            'table_column_details': table_column_details,
+            'relationships': self.get_relationships() if include_relationships else [],
+            'table_columns': {name: [c['name'] for c in cols] for name, cols in details.items()},
+            'table_column_details': details,
         }
 
     def search_knowledge(self, query_text: str, top_k: int = 5) -> List[Dict]:
@@ -369,7 +399,8 @@ class Neo4jClient:
         # 这里使用简单的模糊匹配作为备选
         query = """
         MATCH (n)
-        WHERE n.name CONTAINS $query OR n.description CONTAINS $query
+        WHERE NOT coalesce(n.schema_retired, false)
+          AND (n.name CONTAINS $query OR n.description CONTAINS $query)
         RETURN n,
                CASE
                  WHEN n.name CONTAINS $query THEN 2
@@ -460,10 +491,17 @@ class Neo4jClient:
     def validate_knowledge_graph_json(self, import_data: Dict[str, Any]) -> Dict[str, Any]:
         """校验知识图谱 JSON 格式，返回标准化校验结果。"""
         graph, errors = self._prepare_graph(import_data)
+        if errors:
+            return {"valid": False, "errors": errors, "database_refs": []}
         return {
-            "valid": not errors,
-            "errors": errors,
-            "database_refs": self.get_import_database_refs(graph) if not errors else [],
+            "valid": True,
+            "errors": [],
+            "database_refs": self.get_import_database_refs(graph),
+            "summary": {
+                "tables": sum(n["label"] == "Table" for n in graph["nodes"]),
+                "columns": sum(n["label"] == "Column" for n in graph["nodes"]),
+                "edges": len(graph["edges"]),
+            },
         }
 
     def _prepare_graph(self, import_data: dict) -> tuple[dict, list[str]]:
@@ -495,11 +533,15 @@ class Neo4jClient:
             if not errors:
                 try:
                     import_data = self._legacy_to_v2(import_data)
+                except GraphConflict as exc:
+                    return {}, [str(exc)]
                 except ValueError:
                     return {}, ["旧格式的节点或关系归属不明确，请核对数据库 ID、表名和字段名"]
                 errors.extend(self._payload_limit_errors(import_data))
         if not errors:
             errors.extend(graph_json.validate_v2(import_data["nodes"], import_data["edges"]))
+        if not errors:
+            import_data = graph_json.normalize_database_ids(import_data)
         return import_data, errors
 
     def _payload_limit_errors(self, import_data: Dict[str, Any]) -> List[str]:
@@ -601,11 +643,6 @@ class Neo4jClient:
         nodes = []
         edges = []
         databases = [db for db in import_data.get("databases", []) if isinstance(db, dict)]
-        first_database_id = next(
-            (self._first_defined(db.get("database_id"), db.get("id")) for db in databases
-             if db.get("database_id") is not None or db.get("id") is not None),
-            (databases[0].get("name") if databases else None) or 1,
-        )
 
         def add_node(label: str, properties: Dict[str, Any]) -> Dict[str, Any]:
             safe_properties = self._neo4j_property_map(properties)
@@ -647,10 +684,15 @@ class Neo4jClient:
                 database_names[database["name"]] = node
 
         table_nodes: Dict[tuple[Any, str], Dict[str, Any]] = {}
+        table_databases: dict[str, set] = {}
 
         def ensure_database(database_id: Any, database_name: Optional[str] = None):
-            if database_id is None and not database_name and len(databases) > 1:
-                raise ValueError("旧格式中存在多个数据库，请明确指定归属。")
+            if database_id is None and not database_name:
+                # 任意指定 ID 1 会把无关的现有库纳入覆盖范围。
+                if len(databases) != 1:
+                    raise ValueError("旧格式中缺少唯一的数据库归属，请明确指定数据库。")
+                database_id = graph_json.database_id(databases[0])
+                database_name = databases[0].get("name")
             if database_id is None and database_name:
                 node = database_names.get(database_name)
                 if node is None:
@@ -659,7 +701,6 @@ class Neo4jClient:
                     node = add_node("Database", {"name": database_name, "db_type": "mysql"})
                     database_names[database_name] = node
                 return self._first_defined(node["properties"].get("database_id"), database_name), node
-            database_id = self._first_defined(database_id, first_database_id)
             node = database_nodes.get(database_id)
             if node is None and database_id in database_names:
                 by_name = database_names[database_id]
@@ -680,19 +721,35 @@ class Neo4jClient:
                 raise ValueError("旧格式数据库名称与 ID 不一致")
             return database_id, node
 
+        def table_database(name: str, database_id, database_name=None):
+            """仅允许从唯一的已声明表推断字段、概念和关系端点所属的库。"""
+            if database_id is None and not database_name and table_databases:
+                candidates = table_databases.get(name, set())
+                if len(candidates) != 1:
+                    raise ValueError("旧格式中的表缺少唯一的数据库归属")
+                database_id = next(iter(candidates))
+            return ensure_database(database_id, database_name)
+
         def ensure_table(name: str, database_id: Any = None,
                          database_name: Optional[str] = None,
                          properties: Optional[Dict[str, Any]] = None):
-            database_id, database_node = ensure_database(database_id, database_name)
+            if properties is None:
+                database_id, database_node = table_database(name, database_id, database_name)
+            else:
+                database_id, database_node = ensure_database(database_id, database_name)
             key = (database_id, name)
             node = table_nodes.get(key)
             if node is None:
+                if properties is None and import_data.get("tables"):
+                    raise ValueError("旧格式引用的表不在 tables 声明范围内。")
                 node = add_node("Table", {
                     **(properties or {}),
                     "name": name,
                     "database_id": database_id,
                 })
                 table_nodes[key] = node
+                if properties is not None:
+                    table_databases.setdefault(name, set()).add(database_id)
                 add_edge("HAS_TABLE", database_node, node)
             elif properties is not None:
                 raise ValueError("旧格式中同一个库内重复声明了表")
@@ -721,25 +778,40 @@ class Neo4jClient:
 
         relationships = import_data.get("relationships", [])
         column_owners = {}
+        field_databases: dict[str, set] = {}
         column_links = set()
         for relationship in relationships:
-            if relationship.get("relationship_type", "HAS_COLUMN").upper() not in {"HAS_COLUMN", "BELONGS_TO"}:
+            if graph_json.legacy_relationship_type(relationship) not in {"HAS_COLUMN", "BELONGS_TO"}:
                 continue
-            db_id, _ = ensure_database(self._first_defined(
-                relationship.get("from_database_id"), relationship.get("database_id")
-            ))
+            table = relationship["from_table"]
+            db_id, db_node = table_database(
+                table, self._first_defined(relationship.get("from_database_id"), relationship.get("database_id")),
+                relationship.get("from_database") or relationship.get("database") or relationship.get("database_name"),
+            )
             if relationship.get("to_database_id") is not None and relationship["to_database_id"] != db_id:
                 raise ValueError("字段归属关系不能跨库")
-            table, field = relationship["from_table"], relationship["to_table"]
+            if relationship.get("to_database") and relationship["to_database"] != db_node["properties"].get("name"):
+                raise ValueError("字段归属关系不能跨库")
+            field = relationship["to_table"]
             column_owners.setdefault((db_id, field), set()).add(table)
+            field_databases.setdefault(field, set()).add(db_id)
             column_links.add((db_id, table, field))
 
+        declared_columns: dict[tuple[int | str, str], set[str]] = {}
         for column in legacy_columns:
             if not isinstance(column, dict) or not column.get("name"):
                 continue
-            database_id, _ = ensure_database(column.get("database_id"))
             table_name = column.get("table_name")
-            if not table_name:
+            database_id = column.get("database_id")
+            database_name = column.get("database") or column.get("database_name")
+            if table_name:
+                database_id, _ = table_database(table_name, database_id, database_name)
+            else:
+                if database_id is None and not database_name and not databases:
+                    candidates = field_databases.get(column["name"], set())
+                    if len(candidates) == 1:
+                        database_id = next(iter(candidates))
+                database_id, _ = ensure_database(database_id, database_name)
                 owners = column_owners.get((database_id, column["name"]), set())
                 if len(owners) != 1:
                     raise ValueError("旧格式字段缺少唯一的所属表")
@@ -753,13 +825,14 @@ class Neo4jClient:
                 "type": column.get("type") or column.get("data_type") or "VARCHAR",
             }
             column_node = add_node("Column", props)
+            declared_columns.setdefault((database_id, table_name), set()).add(column["name"])
             add_edge("HAS_COLUMN", table_node, column_node)
 
         if column_links:
             raise ValueError("旧格式关系引用了不存在的字段")
 
-        for relationship in relationships:
-            rel_type = relationship.get("relationship_type", "HAS_COLUMN").upper()
+        for i, relationship in enumerate(relationships):
+            rel_type = graph_json.legacy_relationship_type(relationship)
             if rel_type in {"HAS_COLUMN", "BELONGS_TO"}:
                 continue
             from_name = relationship.get("from_table")
@@ -768,19 +841,38 @@ class Neo4jClient:
                 continue
             from_id = self._first_defined(relationship.get("from_database_id"), relationship.get("database_id"))
             to_id = self._first_defined(relationship.get("to_database_id"), relationship.get("database_id"))
-            add_edge(
-                rel_type,
-                ensure_table(from_name, from_id),
-                ensure_table(to_name, to_id),
-                relationship,
-            )
+            common_name = relationship.get("database") or relationship.get("database_name")
+            start = ensure_table(from_name, from_id, relationship.get("from_database") or common_name)
+            end = ensure_table(to_name, to_id, relationship.get("to_database") or common_name)
+            for side, endpoint in (("from_column", start), ("to_column", end)):
+                props = endpoint["properties"]
+                names = declared_columns.get((props["database_id"], props["name"]))
+                if names and relationship.get(side) is not None and relationship[side] not in names:
+                    raise GraphConflict(f"relationships[{i}].{side} 引用了所属表中未声明的字段")
+            if rel_type == "CONNECTS":
+                # 与离线抽取器/图谱构建器的默认值一致，文件中显式设置的属性优先。
+                relationship = {
+                    "relationship_type": "foreign_key", "join_type": "LEFT JOIN",
+                    "weight": 1.0, "occurrence_count": 1, "source": "manual", **relationship,
+                }
+            add_edge(rel_type, start, end, relationship)
 
         for concept in import_data.get("concepts", []) or []:
             if not isinstance(concept, dict) or not concept.get("name"):
                 continue
             concept_node = add_node("BusinessConcept", concept)
-            for table_name in concept.get("related_tables", []) or []:
-                add_edge("RELATED_TO", ensure_table(table_name, concept.get("database_id")), concept_node)
+            db_id = concept.get("database_id")
+            db_name = concept.get("database") or concept.get("database_name")
+            mapped = concept.get("mapped_tables", [])
+            for table_name in mapped:
+                table = ensure_table(table_name, db_id, db_name)
+                add_edge("MAPPED_TO", concept_node, table)
+            # 部分旧文件会把同一映射同时写入 related_tables 兼容数组。
+            mapped_names = set(mapped)
+            for table_name in concept.get("related_tables", []):
+                if table_name not in mapped_names:
+                    table = ensure_table(table_name, db_id, db_name)
+                    add_edge("RELATED_TO", table, concept_node)
 
         return {
             "version": "2.0",
@@ -797,6 +889,8 @@ class Neo4jClient:
             if errors:
                 raise ValueError("导入文件未通过校验")
         with self.driver.session(database=self.database) as session:
+            if graph is not None:
+                self._verify_database_identities(session, self.get_import_database_refs(graph))
             scope = read_scope(session, graph)
         if scope.external:
             raise GraphConflict("覆盖范围外仍有节点与目标相连，请核对跨库关系、血缘或业务概念。")
@@ -886,27 +980,34 @@ class Neo4jClient:
         if len(identities) != len(preview) or set(identities) != preview:
             raise ValueError("知识库与导入预览不一致，请重新确认")
 
+    @staticmethod
+    def _verify_database_identities(runner, refs: list[dict]) -> None:
+        """预览和写入均核对名称与 ID。用库名补出的键不能覆盖同 ID 异名库。"""
+        if not refs:
+            return
+        for row in runner.run("""
+            UNWIND $refs AS ref
+            MATCH (d:Database)
+            WHERE d.name = ref.name OR coalesce(d.database_id, d.id) = ref.database_id
+            RETURN ref.database_id AS requested_id, coalesce(d.database_id, d.id) AS existing_id,
+                   ref.name AS requested_name, d.name AS existing_name,
+                   coalesce(d.snapshot_managed, false) AS managed
+        """, {"refs": refs}):
+            if row.get("managed"):
+                raise GraphConflict("导入目标由快照管理，不能通过 JSON 改写。")
+            requested = row["requested_id"]
+            if requested is not None and requested != row["existing_id"]:
+                raise GraphConflict("导入数据库名称已属于其他数据库，请核对数据库 ID。")
+            if requested is not None and requested == row.get("requested_name") and requested != row.get("existing_name"):
+                raise GraphConflict("数据库名称与已有数据库 ID 冲突，请明确指定数据库 ID。")
+
     def _verify_import_targets(self, tx, import_data: Dict[str, Any]) -> None:
         """覆盖前在同一事务中检查数据库标识及表、列的实际归属。"""
         refs = self.get_import_database_refs(import_data)
+        self._verify_database_identities(tx, refs)
         ids = {ref["database_id"] for ref in refs if ref["database_id"] is not None}
         names = [ref["name"] for ref in refs if ref["database_id"] is None]
-        # 无 ID 的旧格式使用库名作为表、列复合键中的库标识。
         keys = ids.union(names)
-        if refs:
-            for row in tx.run("""
-                UNWIND $refs AS ref
-                MATCH (d:Database)
-                WHERE d.name = ref.name OR coalesce(d.database_id, d.id) = ref.database_id
-                RETURN ref.database_id AS requested_id, coalesce(d.database_id, d.id) AS existing_id,
-                       coalesce(d.snapshot_managed, false) AS managed
-            """, {"refs": refs}):
-                if row.get("managed"):
-                    raise ValueError("导入目标由快照管理，不能通过 JSON 改写。")
-                if row["requested_id"] is not None and row["requested_id"] != row["existing_id"]:
-                    raise ValueError("导入数据库名称已属于其他数据库，请核对数据库 ID。")
-                if row["existing_id"] is not None:
-                    keys.add(row["existing_id"])
 
         for node in import_data.get("nodes", []):
             if node["label"] in {"Table", "Column"} and node["properties"]["database_id"] not in keys:
@@ -934,7 +1035,9 @@ class Neo4jClient:
             WHERE coalesce(d.database_id, d.id) IN $ids OR d.name IN $names
             WITH collect(d) AS targets
             MATCH (owner:Database)-[:HAS_TABLE|CONTAINS]->(t:Table)
-            OPTIONAL MATCH (t)-[:HAS_COLUMN|CONTAINS]->(c:Column)
+            OPTIONAL MATCH (t)-[ownership:HAS_COLUMN|CONTAINS|BELONGS_TO]-(c:Column)
+            WHERE (type(ownership) = 'BELONGS_TO' AND endNode(ownership) = t)
+               OR (type(ownership) <> 'BELONGS_TO' AND startNode(ownership) = t)
             WITH targets, owner, t, c
             WHERE (owner IN targets AND (
                 (t.database_id IS NOT NULL AND NOT t.database_id IN $keys)
@@ -944,8 +1047,10 @@ class Neo4jClient:
                     WHERE NOT other IN targets
                 }
                 OR EXISTS {
-                    MATCH (other:Database)-[:HAS_TABLE|CONTAINS]->(:Table)-[:HAS_COLUMN|CONTAINS]->(c)
-                    WHERE NOT other IN targets
+                    MATCH (other:Database)-[:HAS_TABLE|CONTAINS]->(ot:Table)
+                    WHERE NOT other IN targets AND (
+                        (ot)-[:HAS_COLUMN|CONTAINS]->(c) OR (c)-[:BELONGS_TO]->(ot)
+                    )
                 }
             )) OR (NOT owner IN targets AND (t.database_id IN $keys OR c.database_id IN $keys))
             RETURN 1 AS conflict LIMIT 1
@@ -953,7 +1058,8 @@ class Neo4jClient:
         if any(conflicts):
             raise ValueError("覆盖目标与其他数据库共享表或字段，请先核对归属。")
 
-    def clear_databases_from_import(self, import_data: Dict[str, Any]) -> Dict[str, int]:
+    def clear_databases_from_import(self, import_data: Dict[str, Any], *,
+                                    expected_preview: dict | None = None) -> Dict[str, int]:
         """单独清理时也校验归属，在同一事务内只删除核对过的节点和关系。"""
         graph, errors = self._prepare_graph(import_data)
         if errors:
@@ -961,7 +1067,9 @@ class Neo4jClient:
 
         def clear(tx):
             self._verify_import_targets(tx, graph)
-            return read_scope(tx, graph, lock=True).delete(tx)
+            scope = read_scope(tx, graph, lock=True)
+            scope.verify(expected_preview)
+            return scope.delete(tx)
 
         return self.execute_write_transaction(clear)
 

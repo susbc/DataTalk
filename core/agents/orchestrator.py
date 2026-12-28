@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from loguru import logger
 
+from ..utils.deadline import deadline_after, remaining_seconds
 from .base import AgentContext, AgentInput
 from .registry import AgentRegistry
 from .response import AgentResponse, AgentStatus
@@ -64,7 +65,7 @@ class Orchestrator:
         conversation_context: str = "",
     ) -> AgentResponse:
         """根据路由结果执行一个或多个 Agent。"""
-        started = time.time()
+        started = time.monotonic()
         message_id = message_id or uuid.uuid4().hex
         context_snapshot = context_snapshot or {}
         context_snapshot.setdefault("session_id", session_id)
@@ -74,50 +75,52 @@ class Orchestrator:
         execution_state = {
             "calls": 0,
             "depth": 0,
-            "started_at": started,
             "message_id": message_id,
         }
 
         try:
-            if route.intent == "clarify" or route.need_clarification:
-                return AgentResponse.clarify_response(
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    question=route.clarification_question
-                    or "请补充说明你的需求。",
-                    intent="clarify",
-                    agent="router",
-                    context_update={
-                        "task": {
-                            "last_route": route.to_dict(),
-                        }
-                    },
-                )
+            with deadline_after(self.config.request_timeout_seconds):
+                remaining_seconds()
+                if route.intent == "clarify" or route.need_clarification:
+                    return AgentResponse.clarify_response(
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        question=route.clarification_question
+                        or "请补充说明你的需求。",
+                        intent="clarify",
+                        agent="router",
+                        context_update={
+                            "task": {
+                                "last_route": route.to_dict(),
+                            }
+                        },
+                    )
 
-            if route.sub_tasks:
-                response = self._execute_subtasks(
-                    route,
-                    user_query=user_query,
-                    conversation_id=conversation_id,
-                    context_snapshot=context_snapshot,
-                    execution_state=execution_state,
-                )
-            else:
-                response = self._execute_single(
-                    route,
-                    user_query=user_query,
-                    conversation_id=conversation_id,
-                    context_snapshot=context_snapshot,
-                    execution_state=execution_state,
-                    upstream_artifacts=[],
-                )
+                if route.sub_tasks:
+                    response = self._execute_subtasks(
+                        route,
+                        user_query=user_query,
+                        conversation_id=conversation_id,
+                        context_snapshot=context_snapshot,
+                        execution_state=execution_state,
+                    )
+                else:
+                    response = self._execute_single(
+                        route,
+                        user_query=user_query,
+                        conversation_id=conversation_id,
+                        context_snapshot=context_snapshot,
+                        execution_state=execution_state,
+                        upstream_artifacts=[],
+                    )
+                remaining_seconds()
 
             # 附加路由诊断
             response.diagnostics.update(
                 {
                     "route": route.to_dict(),
                     "agent_calls": execution_state["calls"],
-                    "orchestrator_latency_ms": int((time.time() - started) * 1000),
+                    "orchestrator_latency_ms": int((time.monotonic() - started) * 1000),
                 }
             )
             return response
@@ -199,22 +202,18 @@ class Orchestrator:
 
         execution_state["calls"] += 1
         execution_state["depth"] += 1
-        call_started = time.time()
+        call_started = time.monotonic()
         try:
             logger.info(
                 f"Orchestrator 分发任务：intent={intent}, agent={agent.name}, "
                 f"call={execution_state['calls']}, depth={execution_state['depth']}"
             )
-            response = agent.execute(agent_input)
-            latency = time.time() - call_started
-            if latency > self.config.agent_timeout_seconds:
-                # 注意：当前为同步调用，无法强制中断已运行的 Agent；
-                # 此处检测并标记超时，外层可据此降级。
-                raise TimeoutError(
-                    f"Agent {agent.name} 执行耗时 {latency:.1f}s，"
-                    f"超过限制 {self.config.agent_timeout_seconds}s"
-                )
-            response.diagnostics["agent_latency_ms"] = int(latency * 1000)
+            with deadline_after(self.config.agent_timeout_seconds):
+                remaining_seconds()
+                response = agent.execute(agent_input)
+                # 非模型调用也必须满足单次与整个请求的共同截止时间。
+                remaining_seconds()
+            response.diagnostics["agent_latency_ms"] = int((time.monotonic() - call_started) * 1000)
             return response
         finally:
             execution_state["depth"] -= 1
@@ -245,21 +244,15 @@ class Orchestrator:
                     error=f"子任务数量超过单次请求上限（{self.config.max_agent_calls}）",
                 )
 
-            sub_intent = subtask.get("intent") or route.intent
-            sub_agent = subtask.get("agent")
-            sub_params = subtask.get("parameters") or {}
-            sub_action = subtask.get("action") or route.action
-
-            sub_route = RouteResult(
-                intent=sub_intent,
-                confidence=float(subtask.get("confidence") or route.confidence),
-                agent=sub_agent or route.agent,
-                action=sub_action,
-                parameters=sub_params,
-                context_reference=subtask.get("context_reference") or route.context_reference,
-                reason=subtask.get("reason") or f"子任务 {index + 1}",
-            )
-
+            sub_route = route.for_subtask(subtask, index)
+            if sub_route.intent == "clarify" or sub_route.need_clarification:
+                return AgentResponse.clarify_response(
+                    conversation_id=conversation_id,
+                    message_id=execution_state["message_id"],
+                    question=sub_route.clarification_question or "请补充说明你的需求。",
+                    intent="clarify",
+                    agent="router",
+                )
             last_response = self._execute_single(
                 sub_route,
                 user_query=subtask.get("user_query") or user_query,
@@ -269,18 +262,18 @@ class Orchestrator:
                 upstream_artifacts=upstream_artifacts,
             )
 
+            if last_response.status != AgentStatus.COMPLETED:
+                last_response.diagnostics["completed_tasks"] = completed_tasks
+                return last_response
+
             completed_tasks.append(
                 {
                     "index": index,
-                    "intent": sub_intent,
+                    "intent": sub_route.intent,
                     "agent": last_response.agent,
                     "status": last_response.status.value,
                 }
             )
-
-            if last_response.status == AgentStatus.FAILED:
-                last_response.diagnostics["completed_tasks"] = completed_tasks
-                return last_response
 
             # 收集上游产物
             upstream_artifacts.extend(
@@ -291,6 +284,8 @@ class Orchestrator:
             if last_response.context_update:
                 task_update = last_response.context_update.get("task") or {}
                 current_task = context_snapshot.setdefault("current_task", {})
+                if "sql" in task_update:
+                    current_task.pop("discussion_sql", None)
                 current_task.update(task_update)
 
         # 聚合最终响应：保留最后一个 Agent 的 artifacts，content 做简要汇总
@@ -318,8 +313,4 @@ class Orchestrator:
             raise RuntimeError(
                 f"Agent 执行深度超过上限：{self.config.max_execution_depth}，禁止递归调用"
             )
-        elapsed = time.time() - execution_state["started_at"]
-        if elapsed > self.config.request_timeout_seconds:
-            raise TimeoutError(
-                f"请求总耗时 {elapsed:.1f}s 超过限制 {self.config.request_timeout_seconds}s"
-            )
+        remaining_seconds()

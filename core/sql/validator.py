@@ -16,12 +16,32 @@ SYSTEM_SCHEMAS = {"information_schema", "mysql", "performance_schema", "sys", "p
 DEFAULT_BLOCKED_TABLES = frozenset(HISTORY_TABLES)
 
 
+def internal_tables(dialect: str) -> frozenset[str]:
+    """生成和校验共用同一份内置禁查表名单。"""
+    return SQLITE_APP_TABLES if (dialect or "").lower() == "sqlite" else DEFAULT_BLOCKED_TABLES
+
+
 def _parse_dialect(dialect: str) -> str:
     """统一产品方言名与 SQLGlot 解析方言，未知方言仍交给解析器拒绝。"""
     key = dialect.lower()
     if key in LIVE_DB_DIALECTS:
         return LIVE_DB_DIALECTS[key].parse_dialect
     return {"sparksql": "spark", "sqlserver": "tsql"}.get(key, key)
+
+
+def _visible_cte_names(scope, dialect, key):
+    """库表和字段校验必须对同名 CTE 的可见范围作出相同判断。"""
+    aliases = {key(name) for name in scope.cte_sources}
+    if dialect == "sqlite":
+        from sqlglot import exp
+
+        # SQLite 允许同一 WITH 中的前向引用，以及省略 RECURSIVE 的递归。
+        # 仅补充当前查询所处的 WITH，不能把嵌套查询的别名带回外层。
+        enclosing = scope.expression.find_ancestor(exp.With)
+        while enclosing is not None:
+            aliases.update(key(cte.alias_or_name) for cte in enclosing.expressions)
+            enclosing = enclosing.find_ancestor(exp.With)
+    return aliases
 
 
 def query_table_parts(sql: str, dialect: str) -> list[tuple[str, ...]]:
@@ -50,14 +70,7 @@ def query_table_parts(sql: str, dialect: str) -> list[tuple[str, ...]]:
         key = str.lower
     cte_references = set()
     for scope in traverse_scope(statement):
-        aliases = {key(name) for name in scope.cte_sources}
-        if dialect == "sqlite":
-            # SQLite 允许同一 WITH 中的前向引用，以及省略 RECURSIVE 的递归。
-            # 仅补充当前查询所处的 WITH，不能把嵌套查询的别名带回外层。
-            enclosing = scope.expression.find_ancestor(exp.With)
-            while enclosing is not None:
-                aliases.update(key(cte.alias_or_name) for cte in enclosing.expressions)
-                enclosing = enclosing.find_ancestor(exp.With)
+        aliases = _visible_cte_names(scope, dialect, key)
         cte_references.update(
             id(table) for table in scope.tables
             if not table.db and not table.catalog and key(table.name) in aliases
@@ -85,9 +98,7 @@ def validate_query_scope(sql: str, allowed_tables: Optional[List[str]] = None,
         str(name).lower().split('.')[-1] for name in (allowed_tables or []) if name
     }
     allowed_schema_set = {str(name).lower() for name in (allowed_schemas or []) if name}
-    blocked_table_set = set(
-        SQLITE_APP_TABLES if (dialect or "").lower() == "sqlite" else DEFAULT_BLOCKED_TABLES
-    )
+    blocked_table_set = set(internal_tables(dialect))
     blocked_table_set.update(
         str(name).lower() for name in (blocked_tables or []) if name
     )
@@ -499,7 +510,8 @@ class SQLExecutionValidator:
                     errors.append(f"表 {table} 不在允许列表中")
 
         # 检查 LIMIT（防止全表扫描）
-        if 'SELECT' in sql_upper and 'LIMIT' not in sql_upper and 'WHERE' not in sql_upper:
+        if ('SELECT' in sql_upper and 'FROM' in sql_upper
+                and 'LIMIT' not in sql_upper and 'WHERE' not in sql_upper):
             warnings.append("查询没有 WHERE 或 LIMIT 条件，可能导致全表扫描")
 
         return {

@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import config as app_config
 from core.utils.local_config import replace_private_text, settings_update
 
 from .connections import connection_fingerprint, normalize_connection
@@ -28,9 +27,12 @@ def _utc_now() -> str:
 
 class DatabaseConfigStore:
     def __init__(self, path: Optional[Path] = None):
-        self.path = Path(path) if path else (
-            Path(app_config.DATA_DIR) / "database_connections.json"
-        )
+        # 检测子进程只使用管道传来的单个快照，导入模块时不加载应用 .env。
+        if path is None:
+            import config
+
+            path = Path(config.DATA_DIR) / "database_connections.json"
+        self.path = Path(path)
 
     def list(self) -> List[Dict[str, Any]]:
         if not self.path.exists():

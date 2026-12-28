@@ -1,0 +1,110 @@
+[
+  {
+    "id": "A71",
+    "question": "做一份对照名单，列出从未提交工单且未流失的用户，或近30天零订单且已流失的用户。给我用户ID、流失标记和近30天订单数。",
+    "reference": "SELECT user_id, is_churned, orders_30d FROM users WHERE (support_tickets=0 AND is_churned=0) OR (orders_30d=0 AND is_churned=1)",
+    "ordered": false
+  },
+  {
+    "id": "A72",
+    "question": "把所有用户按 RFM 分层，80分及以上记为3，50分至不足80分记为2，其余记为1。每层输出层级编码、用户数和近30天订单合计。",
+    "reference": "SELECT CASE WHEN rfm_score>=80 THEN 3 WHEN rfm_score>=50 THEN 2 ELSE 1 END AS tier, COUNT(*) AS people, SUM(orders_30d) AS orders FROM users GROUP BY tier",
+    "ordered": false
+  },
+  {
+    "id": "A73",
+    "question": "想找评分较高且工单较少的用户。RFM评分至少达到全体用户的平均评分，同时客服工单数低于全体用户的平均工单数。返回用户ID、评分和工单数。",
+    "reference": "SELECT user_id, rfm_score, support_tickets FROM users WHERE rfm_score>=(SELECT AVG(rfm_score) FROM users) AND support_tickets<(SELECT AVG(support_tickets) FROM users)",
+    "ordered": false
+  },
+  {
+    "id": "A74",
+    "question": "只看未删除的黑名单。哪些录入人员录入过永久记录，并且也录入过风险等级编码为3的记录？同一条可以同时满足两项。列出录入人员、其录入的总条数和全部记录的最低风险等级编码。",
+    "reference": "SELECT create_operator, COUNT(*), MIN(risk_level) FROM risk_blacklist WHERE is_deleted=0 GROUP BY create_operator HAVING SUM(CASE WHEN risk_level=3 THEN 1 ELSE 0 END)>0 AND COUNT(expire_time)<COUNT(*)",
+    "ordered": false
+  },
+  {
+    "id": "A75",
+    "question": "未删除人民币账户中，可用余额与冻结余额之和最大的三个账户是哪些？返回资金账号、开户渠道和两项余额之和。按这个和降序，同额按资金账号升序。",
+    "reference": "SELECT account_no, open_channel, balance+frozen_balance AS funds FROM user_account WHERE is_deleted=0 AND currency_code='CNY' ORDER BY funds DESC, account_no ASC LIMIT 3",
+    "ordered": true
+  },
+  {
+    "id": "A76",
+    "question": "逐条检查未删除且对象类型编码为2的黑名单记录。用对象ID匹配未删除资金账户的资金账号，给出对象ID、限制场景和匹配到的持有人用户ID。找不到账户时，用户ID留空为NULL。",
+    "reference": "SELECT b.target_id, b.block_scene, a.user_id FROM risk_blacklist b LEFT JOIN user_account a ON a.account_no=b.target_id AND a.is_deleted=0 WHERE b.is_deleted=0 AND b.target_type=2",
+    "ordered": false
+  },
+  {
+    "id": "T71",
+    "question": "想核实渠道回执。仅查看未删除、外部渠道单号与订单批次号至少一项有值的流水，NULL和空字符串均视为无值。列出平台交易单号、外部渠道单号和订单批次号。",
+    "reference": "SELECT trans_no, out_trans_no, order_batch_no FROM transaction_record WHERE is_deleted=0 AND (out_trans_no<>'' OR order_batch_no<>'')",
+    "ordered": false
+  },
+  {
+    "id": "T72",
+    "question": "只看出现过失败交易的支付渠道，按支付渠道返回渠道名、全部流水笔数和失败笔数，排除已删除的流水，处理中不算失败。",
+    "reference": "SELECT pay_channel, COUNT(*), SUM(CASE WHEN trans_status=3 THEN 1 ELSE 0 END) AS failed FROM transaction_record WHERE is_deleted=0 GROUP BY pay_channel HAVING SUM(CASE WHEN trans_status=3 THEN 1 ELSE 0 END)>0",
+    "ordered": false
+  },
+  {
+    "id": "T73",
+    "question": "按交易币种列出成功流水的加权手续费率，用手续费总和除以交易本金总和，按小数返回，另给出币种和手续费总和。忽略已删除流水以及本金不为正的流水。",
+    "reference": "SELECT currency_code, SUM(fee_amount), 1.0*SUM(fee_amount)/SUM(trans_amount) AS fee_ratio FROM transaction_record WHERE is_deleted=0 AND trans_status=2 AND trans_amount>0 GROUP BY currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T74",
+    "question": "找出与本账号成功充值发生在同一个自然日、同一交易币种的其他类型成功交易，按创建时间判断日期。两边只考虑未删除流水。每笔非充值交易只给一次平台交易单号、账号和交易类型编码。",
+    "reference": "SELECT t.trans_no, t.account_no, t.trans_type FROM transaction_record t WHERE t.is_deleted=0 AND t.trans_status=2 AND t.trans_type<>1 AND EXISTS (SELECT 1 FROM transaction_record r WHERE r.account_no=t.account_no AND r.currency_code=t.currency_code AND DATE(r.create_time)=DATE(t.create_time) AND r.is_deleted=0 AND r.trans_type=1 AND r.trans_status=2)",
+    "ordered": false
+  },
+  {
+    "id": "T75",
+    "question": "成功转账支出的收款方都有哪些？用流水的对方账号关联收款方资金账户，只保留匹配到的记录，双方都未删除。按收款方的账户风险等级编码和交易币种列出这两个字段、不同付款账号数及转出本金总额。",
+    "reference": "SELECT a.risk_level, t.currency_code, COUNT(DISTINCT t.account_no), SUM(t.trans_amount) FROM transaction_record t JOIN user_account a ON t.opposite_account_no=a.account_no WHERE t.trans_type=3 AND t.trans_status=2 AND t.is_deleted=0 AND a.is_deleted=0 GROUP BY a.risk_level, t.currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T76",
+    "question": "哪些资金账户的未删除流水全都使用了同一个支付渠道？不限交易状态，忽略已删除账户和没有未删除流水的账户。返回持有人用户ID、资金账号、唯一的支付渠道名和流水笔数。",
+    "reference": "SELECT a.user_id, a.account_no, MIN(t.pay_channel), COUNT(*) FROM user_account a JOIN transaction_record t ON a.account_no=t.account_no WHERE a.is_deleted=0 AND t.is_deleted=0 GROUP BY a.user_id, a.account_no HAVING COUNT(DISTINCT t.pay_channel)=1",
+    "ordered": false
+  },
+  {
+    "id": "D71",
+    "question": "从用户购买汇总中挑出累计至少下了两单的买家。按性别返回性别、买家人数、累计订单数之和和累计支付额减累计净额的差额合计。",
+    "reference": "SELECT gender, COUNT(*) AS people, SUM(total_order_cnt), SUM(total_pay_amount-total_net_amount) AS difference FROM dws_user_buy_summary WHERE total_order_cnt>=2 GROUP BY gender",
+    "ordered": false
+  },
+  {
+    "id": "D72",
+    "question": "在业务大盘宽表中找出全站订单数大于全站买家数的日期。相同日期的全站指标会重复展示，按统计日期每天只给一行，列出统计日期、全站订单数减全站买家数的差和全站净销售额，日期升序。",
+    "reference": "SELECT DISTINCT stat_date, global_order_cnt-global_buyer_cnt AS gap_count, global_net_sales FROM ads_business_dashboard_d WHERE global_order_cnt>global_buyer_cnt ORDER BY stat_date ASC",
+    "ordered": true
+  },
+  {
+    "id": "D73",
+    "question": "按用户每日订单汇总，排除每个用户首个下单日的所有订单。对还有记录的每个用户，返回用户ID、之后下单的天数、之后累计订单数和之后累计支付金额。",
+    "reference": "SELECT user_id, COUNT(DISTINCT dt), SUM(day_order_cnt), SUM(day_pay_amount) FROM dwm_user_daily_d WHERE dt>first_order_date GROUP BY user_id",
+    "ordered": false
+  },
+  {
+    "id": "D74",
+    "question": "在类目销售日报中只考虑退款金额大于零的日期，每个有此类日期的类目列出类目ID、这样的日期数和这些日期中最高的单日买家数。",
+    "reference": "SELECT category_id, COUNT(DISTINCT dt), MAX(buyer_cnt) FROM dws_category_sales_d WHERE refund_amount>0 GROUP BY category_id",
+    "ordered": false
+  },
+  {
+    "id": "D75",
+    "question": "用订单和退款流水找出退款当天这位买家还下过其他订单的情况，以两张表的 dt 比较日期。按买家ID、退款日期和被退款的订单号列出不重复的组合，当天新下的订单号必须不同于被退款的订单号。",
+    "reference": "SELECT DISTINCT o.user_id, r.dt, o.order_id FROM user_order o JOIN order_refund r ON o.order_id=r.order_id JOIN user_order n ON n.user_id=o.user_id AND n.dt=r.dt WHERE n.order_id<>o.order_id",
+    "ordered": false
+  },
+  {
+    "id": "D76",
+    "question": "用订单明细核算买家的净消费，筛选出至少一单发生了正金额退款，也至少有一单退款额为零的买家。每人返回用户ID、全部订单的净销售额合计和退款额为零的订单数。",
+    "reference": "SELECT user_id, SUM(net_sales_amount), SUM(CASE WHEN refund_amount=0 THEN 1 ELSE 0 END) AS untouched FROM dwd_order_detail GROUP BY user_id HAVING MIN(refund_amount)=0 AND MAX(refund_amount)>0",
+    "ordered": false
+  }
+]

@@ -1,0 +1,20 @@
+{
+  "AJ01": ["MAX(support_tickets)", "MIN(support_tickets)"],
+  "AJ02": ["MAX(balance)", "AVG(balance)"],
+  "AJ03": ["target_type = 1", "target_type = 3"],
+  "AJ04": ["a.account_no = b.target_id", "a.user_id = b.target_id"],
+  "AJ05": ["LEFT JOIN listed", "INNER JOIN listed"],
+  "AJ06": ["h.balance - l.balance", "l.balance - h.balance"],
+  "TJ01": ["SUM(fee_amount)", "SUM(trans_amount)"],
+  "TJ02": ["trans_type IN (1, 2)", "trans_type = 1"],
+  "TJ03": ["recipient.balance - payer.balance", "payer.balance - recipient.balance"],
+  "TJ04": ["COUNT(DISTINCT t.account_no)", "COUNT(t.account_no)"],
+  "TJ05": ["LEFT JOIN transaction_record", "INNER JOIN transaction_record"],
+  "TJ06": ["NOT EXISTS", "EXISTS"],
+  "DJ01": ["COUNT(DISTINCT dt)", "COUNT(dt)"],
+  "DJ02": ["net_sales_amount < daily_mean", "net_sales_amount > daily_mean"],
+  "DJ03": ["SELECT DISTINCT goods_id", "SELECT goods_id"],
+  "DJ04": ["SUM(refund_amount)", "MAX(refund_amount)"],
+  "DJ05": ["r.refund_time ASC", "r.refund_time DESC"],
+  "DJ06": ["COUNT(DISTINCT g.goods_id) AS products", "COUNT(g.goods_id) AS products"]
+}

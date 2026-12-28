@@ -43,6 +43,7 @@ class LineageQueryRepository:
         return self.client.execute_query("""
             MATCH path = (start:Table {id: $id}) %s (t:Table)
             WHERE all(node IN nodes(path) WHERE
+                NOT coalesce(node.schema_retired, false) AND
                 ($db IS NULL OR EXISTS {
                     MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(node)
                     WHERE coalesce(d.database_id, d.id) = $db
@@ -100,7 +101,7 @@ class LineageQueryRepository:
         return self.client.execute_query("""
             UNWIND $terms AS term
             MATCH (t:Table)
-            WHERE ($db IS NULL OR EXISTS {
+            WHERE NOT coalesce(t.schema_retired, false) AND ($db IS NULL OR EXISTS {
                 MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t)
                 WHERE coalesce(d.database_id, d.id) = $db
             })
@@ -119,10 +120,11 @@ class LineageQueryRepository:
         """表的全部字段（含注释/类型/主键/分区标记）。"""
         return self.client.execute_query("""
             MATCH (t:Table {id: $id})-[:CONTAINS|HAS_COLUMN]->(c:Column)
-            WHERE $db IS NULL OR EXISTS {
+            WHERE NOT coalesce(t.schema_retired, false) AND NOT coalesce(c.schema_retired, false)
+              AND ($db IS NULL OR EXISTS {
                 MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t)
                 WHERE coalesce(d.database_id, d.id) = $db
-            }
+            })
             WITH DISTINCT c
             RETURN c.id AS id, c.name AS name, c.comment AS comment,
                    c.data_type AS data_type,
@@ -137,11 +139,12 @@ class LineageQueryRepository:
         return self.client.execute_query("""
             MATCH (t:Table {id: $id})-[:CONTAINS|HAS_COLUMN]->(c:Column)
             MATCH (c)-[r:DEPENDS_ON {dependency_type: 'JOIN_KEY'}]->(peer:Table)
-            WHERE $db IS NULL OR EXISTS {
+            WHERE NOT coalesce(t.schema_retired, false) AND NOT coalesce(c.schema_retired, false)
+              AND NOT coalesce(peer.schema_retired, false) AND ($db IS NULL OR EXISTS {
                 MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t)
                 WHERE coalesce(d.database_id, d.id) = $db
                 MATCH (d)-[:CONTAINS|HAS_TABLE]->(peer)
-            }
+            })
             RETURN c.name AS name, c.comment AS comment,
                    count(DISTINCT r) AS usage_count
             ORDER BY usage_count DESC
@@ -154,13 +157,14 @@ class LineageQueryRepository:
         # 否则过滤掉跨库边后，其余边仍会泄露表达式里的跨库字段。
         return self.client.execute_query("""
             MATCH (t:Table {id: $id})-[:CONTAINS|HAS_COLUMN]->(c:Column)
-            WHERE $db IS NULL OR EXISTS {
+            WHERE NOT coalesce(t.schema_retired, false) AND NOT coalesce(c.schema_retired, false)
+              AND ($db IS NULL OR EXISTS {
                 MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(t)
                 WHERE coalesce(d.database_id, d.id) = $db
-            }
+            })
             WITH DISTINCT c
             MATCH (s:Column)-[r:DERIVES_TO]->(c:Column)
-            WITH c, s, r, ($db IS NULL OR EXISTS {
+            WITH c, s, r, NOT coalesce(s.schema_retired, false) AND ($db IS NULL OR EXISTS {
                 MATCH (d:Database)-[:CONTAINS|HAS_TABLE]->(:Table)-[:CONTAINS|HAS_COLUMN]->(s)
                 WHERE coalesce(d.database_id, d.id) = $db
             }) AS in_scope

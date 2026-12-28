@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 
 from core.conversation.messages import include_in_memory
+from core.utils.deadline import deadline_after, invoke_model
 
 _CONSOLIDATE_SYSTEM = """你是对话记忆整理助手，负责为数据分析对话维护长期记忆。
 
@@ -68,10 +69,9 @@ class LongTermMemory:
             f"新增对话（最近 {self.interval} 轮）：\n{turns}\n\n"
             "请合并输出更新后的 JSON。"
         ))
-        response = self.llm.invoke([
-            SystemMessage(content=_CONSOLIDATE_SYSTEM),
-            prompt,
-        ])
+        # 摘要是可选步骤，模型不可用时让本轮对话继续。
+        with deadline_after(30):
+            response = invoke_model(self.llm, [SystemMessage(content=_CONSOLIDATE_SYSTEM), prompt])
         parsed = self._parse_json(response.content or "")
         if (not parsed or not isinstance(parsed.get("summary"), str) or not parsed["summary"].strip()
                 or not isinstance(parsed.get("facts"), list) or not all(isinstance(f, str) for f in parsed["facts"])):

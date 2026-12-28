@@ -28,6 +28,13 @@ def relationship_type(value: Any) -> str | None:
     return kind if kind.replace("_", "").isalnum() else None
 
 
+def legacy_relationship_type(item: dict) -> str | None:
+    """旧表关系的 foreign_key 是 CONNECTS 属性，未标类型的表列归属仍用 HAS_COLUMN。"""
+    default = "foreign_key" if item.get("from_column") and item.get("to_column") else "HAS_COLUMN"
+    kind = relationship_type(item.get("relationship_type", default))
+    return "CONNECTS" if kind == "FOREIGN_KEY" else kind
+
+
 def validate_legacy(payload: dict) -> list[str]:
     """在转换之前检查旧数组，防止空项被略过后仍执行覆盖。"""
     for i, db in enumerate(payload.get("databases", [])):
@@ -42,10 +49,12 @@ def validate_legacy(payload: dict) -> list[str]:
             for key in ("database_id", "from_database_id", "to_database_id"):
                 if item.get(key) is not None and not _identifier(item[key]):
                     return [f"{path}.{key} 无效"]
+            for key in ("database", "database_name", "from_database", "to_database"):
+                if item.get(key) is not None and not _name(item[key]):
+                    return [f"{path}.{key} 无效"]
+            if item.get("database") and item.get("database_name") and item["database_name"] != item["database"]:
+                return [f"{path} 的数据库名称不一致"]
             if field == "tables":
-                for key in ("database", "database_name"):
-                    if item.get(key) is not None and not _name(item[key]):
-                        return [f"{path}.{key} 无效"]
                 for j, col in enumerate(item.get("columns", [])):
                     if (
                         not _name(col.get("name"))
@@ -54,18 +63,25 @@ def validate_legacy(payload: dict) -> list[str]:
                         return [f"{path}.columns[{j}] 的字段名或所属表无效"]
                     if col.get("database_id") is not None and not _identifier(col["database_id"]):
                         return [f"{path}.columns[{j}] 的数据库 ID 无效"]
+                    for key in ("database", "database_name"):
+                        if col.get(key) is not None and not _name(col[key]):
+                            return [f"{path}.columns[{j}].{key} 无效"]
             elif field == "columns":
                 if item.get("table_name") is not None and not _name(item["table_name"]):
                     return [f"{path}.table_name 无效"]
             elif field == "relationships":
                 if not _name(item.get("from_table")) or not _name(item.get("to_table")):
                     return [f"{path} 缺少关系端点"]
-                if not relationship_type(item.get("relationship_type", "HAS_COLUMN")):
+                if not legacy_relationship_type(item):
                     return [f"{path} 的关系类型无效"]
+                if item.get("from_column") is not None or item.get("to_column") is not None:
+                    if not _name(item.get("from_column")) or not _name(item.get("to_column")):
+                        return [f"{path} 必须同时提供有效的源字段和目标字段"]
             elif field == "concepts":
-                tables = item.get("related_tables", [])
-                if not isinstance(tables, list) or not all(_name(name) for name in tables):
-                    return [f"{path}.related_tables 必须是表名数组"]
+                for key in ("mapped_tables", "related_tables"):
+                    tables = item.get(key, [])
+                    if not isinstance(tables, list) or not all(_name(name) for name in tables):
+                        return [f"{path}.{key} 必须是表名数组"]
     return []
 
 
@@ -110,16 +126,23 @@ def ownership_fields(kind: str, parent: dict, child: dict) -> dict:
     return {}
 
 
+def _ownership(kind: str, start, end, nodes: dict) -> tuple:
+    """旧版字段归属边由字段指向表，其余包含边从父节点指向子节点。"""
+    if kind == "BELONGS_TO":
+        if (nodes[start]["label"], nodes[end]["label"]) != ("Column", "Table"):
+            raise ValueError("字段归属关系的节点类型错误")
+        start, end, kind = end, start, "HAS_COLUMN"
+    return start, end, ownership_fields(kind, nodes[start], nodes[end])
+
+
 def infer_export_keys(nodes: dict[str, dict], edges: list[tuple]) -> None:
     """在导出副本上补齐旧节点的键，先表后列。归属有歧义时不能猜测。"""
     for label in ("Table", "Column"):
         owners = {}
-        for start, kind, end, _ in edges:
-            parent, child = nodes[start], nodes[end]
-            if child["label"] != label:
-                continue
-            fields = ownership_fields(kind, parent, child)
-            if not fields:
+        for source, kind, target, _ in edges:
+            start, end, fields = _ownership(kind, source, target, nodes)
+            child = nodes[end]
+            if child["label"] != label or not fields:
                 continue
             if owners.setdefault(end, start) != start:
                 raise ValueError("共享节点没有唯一归属")
@@ -164,6 +187,25 @@ def semantic_databases(nodes: list[dict]) -> set[str]:
     }
 
 
+def normalize_database_ids(graph: dict) -> dict:
+    """只在校验通过后补齐无 ID 的库。复用表、字段已有的库名键，保持上传内容不变。"""
+    def normalize(node):
+        props = node["properties"]
+        if node["label"] == "Database" and database_id(props) is None:
+            return {**node, "properties": {**props, "database_id": props["name"]}}
+        return node
+
+    if not any(n["label"] == "Database" and database_id(n["properties"]) is None
+               for n in graph["nodes"]):
+        return graph
+    return {
+        **graph,
+        "nodes": [normalize(n) for n in graph["nodes"]],
+        "edges": [{**e, "start": normalize(e["start"]), "end": normalize(e["end"])}
+                  for e in graph["edges"]],
+    }
+
+
 def validate_v2(nodes: list[dict], edges: list[dict]) -> list[str]:
     """先建立唯一索引，再验证所有引用，防止 MATCH 缺行时静默漏写。"""
     index = {}
@@ -173,11 +215,15 @@ def validate_v2(nodes: list[dict], edges: list[dict]) -> list[str]:
         key = node_identity(node)
         if key is None:
             return [f"nodes[{i}] 的标签、属性或唯一键无效"]
+        if not isinstance(node["properties"].get("schema_retired", False), bool):
+            return [f"nodes[{i}] 的 schema_retired 停用标记必须是布尔值"]
         if key in index:
             return [f"nodes[{i}] 与其他节点的唯一键重复"]
         index[key] = node
         if key[0] == "Database":
             name = node["properties"].get("name")
+            if isinstance(key[-1], str) and key[-1].startswith("live:"):
+                return [f"nodes[{i}] 的数据库 ID 使用了直连保留前缀 live:"]
             if key[-1] in databases or (name is not None and name in names):
                 return [f"nodes[{i}] 的数据库 ID 或名称重复"]
             databases.add(key[-1])
@@ -199,7 +245,8 @@ def validate_v2(nodes: list[dict], edges: list[dict]) -> list[str]:
             ):
                 return [f"nodes[{i}] 的业务概念与语义库不一致"]
 
-    seen = set()
+    owners = {}
+    seen = {}
     for i, edge in enumerate(edges):
         kind = relationship_type(edge.get("type"))
         props = edge.get("properties", {})
@@ -217,13 +264,22 @@ def validate_v2(nodes: list[dict], edges: list[dict]) -> list[str]:
             ):
                 return [f"edges[{i}] 的数据库名称与 ID 不一致"]
         try:
-            expected = ownership_fields(kind, index[start], index[end])
+            parent, child, expected = _ownership(kind, start, end, index)
         except ValueError:
             return [f"edges[{i}] 的包含关系类型错误"]
-        if any(index[end]["properties"].get(k) != v for k, v in expected.items()):
+        if any(index[child]["properties"].get(k) != v for k, v in expected.items()):
             return [f"edges[{i}] 与表或字段归属不一致"]
-        identity = start, kind, end, relationship_key(kind, props)
-        if identity in seen:
+        if expected and owners.setdefault(child, parent) != parent:
+            return [f"edges[{i}] 的表或字段存在多个归属"]
+        # 无键 MERGE 会同时匹配带键边，不能让文件顺序决定是否覆盖前一条血缘。
+        keys = seen.setdefault((start, kind, end), set())
+        key = relationship_key(kind, props)
+        if key in keys:
             return [f"edges[{i}] 与其他关系的写入键重复"]
-        seen.add(identity)
+        if keys and (key is None or None in keys):
+            return [f"edges[{i}] 同一对端点的并行关系必须都提供唯一 ID"]
+        keys.add(key)
+    for i, key in enumerate(index):
+        if key[0] in ("Table", "Column") and key not in owners:
+            return [f"nodes[{i}] 缺少所属数据库或表的归属关系"]
     return []

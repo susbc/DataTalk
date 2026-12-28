@@ -45,8 +45,9 @@ from sqlalchemy.pool import NullPool, StaticPool
 from sqlglot import exp, parse_one
 
 from ..config_validation import validate_history_max_records
+from ..database_id import database_id_type, decode_database_id
 from ..sql.preflight import ExplainDeadlineExceeded, run_with_wall_clock_deadline
-from ..sqlite_tables import HISTORY_TABLES, SQLITE_APP_TABLES
+from ..sqlite_tables import HISTORY_TABLES, SQLITE_APP_TABLES, SQLITE_KEY_KIND, annotate_column_key
 from ..utils.log_sanitizer import log_safe_exception, text_fingerprint
 from ..utils.result_columns import unique_column_names
 from .proof import (
@@ -110,7 +111,8 @@ _APP_TABLE_DDL = (
         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
         is_live_target INTEGER,
-        target_database_id TEXT
+        target_database_id TEXT,
+        target_database_id_type TEXT
     )
     """,
     """
@@ -257,14 +259,29 @@ def _split_sql_script(script: str) -> List[str]:
 
 HISTORY_SNAPSHOT_FIELDS = (
     "id", "session_id", "user_query", "generated_sql", "sql_dialect", "is_live_target",
-    "target_database_id", "validation_status", "validation_error", "execution_status",
+    "target_database_id", "target_database_id_type", "validation_status", "validation_error", "execution_status",
     "execution_error", "created_at",
 )
+
+
+def _decode_history_target(row: Dict) -> Dict:
+    """保留无法确定类型的旧 ID 供历史快照核对，但不得将其当作已确认的文本 ID。"""
+    value = row.get("target_database_id")
+    if value is not None or row.get("target_database_id_type") is not None:
+        target = decode_database_id(value, row.get("target_database_id_type"))
+        if target is None:
+            row["target_database_id_ambiguous"] = True
+        else:
+            row["target_database_id"] = target
+    return row
 
 
 def delete_history_snapshot(client: "SQLiteClient", record: Dict) -> bool:
     """仅当页面看到的记录、来源和状态仍一致时删除，允许旧记录的字段为 NULL。"""
     if not all(field in record for field in HISTORY_SNAPSHOT_FIELDS):
+        return False
+    if (not record.get("target_database_id_ambiguous")
+            and database_id_type(record["target_database_id"]) != record["target_database_id_type"]):
         return False
     where = " AND ".join(f"{field} IS :{field}" for field in HISTORY_SNAPSHOT_FIELDS)
     return client.execute_update(
@@ -490,13 +507,25 @@ class SQLiteClient:
         history_fields = {"session_id", "user_query", "generated_sql", "sql_dialect"}
         columns = _HISTORY_GOVERNANCE_COLUMNS
         if history_fields <= existing_columns:
-            columns += (("is_live_target", "INTEGER"), ("target_database_id", "TEXT"))
+            columns += (
+                ("is_live_target", "INTEGER"), ("target_database_id", "TEXT"),
+                ("target_database_id_type", "TEXT"),
+            )
         for column_name, definition in columns:
             if column_name not in existing_columns:
                 self._apply_history_schema_change(
                     "ALTER TABLE sql_generation_history "
                     f"ADD COLUMN {column_name} {definition}",
                 )
+
+        if history_fields <= existing_columns and "target_database_id_type" not in existing_columns:
+            # 旧 TEXT 列中的整数十进制表示有歧义。只恢复不可能由整数转换来的字符串。
+            self.execute_update(
+                """UPDATE sql_generation_history SET target_database_id_type = 'text'
+                   WHERE target_database_id_type IS NULL AND target_database_id IS NOT NULL
+                     AND CAST(CAST(target_database_id AS INTEGER) AS TEXT) <> target_database_id""",
+                raise_on_error=True,
+            )
 
         index_rows = self.execute_query(
             "PRAGMA index_list(sql_generation_history)", raise_on_error=True
@@ -900,11 +929,11 @@ class SQLiteClient:
 
         query = """
         INSERT INTO sql_generation_history
-        (session_id, user_query, generated_sql, sql_dialect, is_live_target, target_database_id,
+        (session_id, user_query, generated_sql, sql_dialect, is_live_target, target_database_id, target_database_id_type,
          matched_knowledge, retrieval_query,
          validation_status, validation_error, semantic_datasource, semantic_dialect,
          semantic_version, semantic_content_sha256, governance_validated)
-        VALUES (:session_id, :user_query, :generated_sql, :sql_dialect, :is_live_target, :target_database_id,
+        VALUES (:session_id, :user_query, :generated_sql, :sql_dialect, :is_live_target, :target_database_id, :target_database_id_type,
          :matched_knowledge, :retrieval_query,
          :validation_status, :validation_error, :semantic_datasource, :semantic_dialect,
          :semantic_version, :semantic_content_sha256, :governance_validated)
@@ -916,6 +945,7 @@ class SQLiteClient:
             "sql_dialect": live_dialect or sql_dialect,
             "is_live_target": live_dialect is not None,
             "target_database_id": None if live_dialect is not None else target_database_id,
+            "target_database_id_type": None if live_dialect is not None else database_id_type(target_database_id),
             "matched_knowledge": json.dumps(matched_knowledge, ensure_ascii=False) if matched_knowledge else None,
             "retrieval_query": retrieval_query,
             "validation_status": validation_status,
@@ -1225,7 +1255,7 @@ class SQLiteClient:
             FROM sql_generation_history {where_clause}
         )
         SELECT id, session_id, user_query, generated_sql, sql_dialect, is_live_target, target_database_id,
-               validation_status, validation_error,
+               target_database_id_type, validation_status, validation_error,
                execution_status, execution_error, execution_result, created_at, totals.*
         FROM sql_generation_history CROSS JOIN totals
         {where_clause}
@@ -1235,7 +1265,7 @@ class SQLiteClient:
         params["limit"] = limit
         params["offset"] = offset
 
-        return self.execute_query(query, params)
+        return [_decode_history_target(row) for row in self.execute_query(query, params)]
 
     def get_successful_history_for_few_shot(
         self,
@@ -1274,6 +1304,9 @@ class SQLiteClient:
         conditions = [
             "validation_status = 'success'",
             "execution_status = 'success'",
+            # 和即时索引一致。旧记录的执行结果可能为空或不是 JSON。
+            "CASE WHEN json_valid(execution_result) THEN "
+            "COALESCE(json_array_length(execution_result, '$.semantic_warnings'), 0) ELSE 0 END = 0",
         ]
         params = {"limit": limit}
         if governed:
@@ -1314,16 +1347,24 @@ class SQLiteClient:
                 "semantic_content_sha256 IS NULL",
             ))
             if target_database_id is None:
-                conditions.extend(("COALESCE(is_live_target, 0) = 0", "target_database_id IS NULL"))
+                conditions.extend((
+                    "COALESCE(is_live_target, 0) = 0", "target_database_id IS NULL",
+                    "target_database_id_type IS NULL",
+                ))
             else:
-                conditions.extend(("is_live_target = 0", "target_database_id = :target_database_id"))
-                params["target_database_id"] = str(target_database_id)
+                conditions.extend((
+                    "is_live_target = 0", "target_database_id = :target_database_id",
+                    "target_database_id_type = :target_database_id_type",
+                ))
+                params["target_database_id"] = target_database_id
+                params["target_database_id_type"] = database_id_type(target_database_id)
         if dialect is not None:
             conditions.append("sql_dialect = :dialect")
             params["dialect"] = dialect
         where_clause = " AND ".join(conditions)
         query = f"""
         SELECT id, user_query, generated_sql, validation_status, execution_status, target_database_id,
+               target_database_id_type,
                semantic_datasource, semantic_dialect, semantic_version,
                semantic_content_sha256, governance_validated
         FROM sql_generation_history
@@ -1331,7 +1372,21 @@ class SQLiteClient:
         ORDER BY created_at DESC, id DESC
         LIMIT :limit
         """
-        return self.execute_query(query, params)
+        return [_decode_history_target(row) for row in self.execute_query(query, params)]
+
+    def session_history_sql(self, session_id: str, history_ids: list[int]) -> dict[int, str]:
+        """一次核对聊天窗口的历史归属。执行时仍须复核完整的授权与 SQL。"""
+        if not session_id or not history_ids:
+            return {}
+        rows = self.execute_query(
+            """SELECT id, generated_sql FROM sql_generation_history
+               WHERE session_id = :session AND validation_status = 'success'
+                 AND id IN (SELECT value FROM json_each(:ids))
+                 AND (target_database_id IS NULL OR target_database_id_type IN ('integer', 'text'))
+                 AND (semantic_version IS NULL OR execution_status = 'pending')""",
+            {"session": session_id, "ids": json.dumps(history_ids)},
+        )
+        return {row["id"]: row["generated_sql"] for row in rows}
 
     def get_history_detail(self, history_id: int) -> Optional[Dict]:
         """
@@ -1345,7 +1400,7 @@ class SQLiteClient:
         """
         query = "SELECT * FROM sql_generation_history WHERE id = :history_id"
         results = self.execute_query(query, {"history_id": history_id})
-        return results[0] if results else None
+        return _decode_history_target(results[0]) if results else None
 
     def get_schema_snapshot(self, table_name: Optional[str] = None) -> Dict[str, List[Dict]]:
         """在同一条 SQLite 查询中读取业务表和字段，按表名与字段序号排序。"""
@@ -1358,10 +1413,11 @@ class SQLiteClient:
             f"""
             SELECT m.name AS table_name, c.cid AS id, c.name AS column_name,
                    c.type AS column_type, c."notnull" AS is_not_null,
-                   c.pk AS pk, c.dflt_value AS default_value
+                   c.pk AS pk, c.dflt_value AS default_value,
+                   {SQLITE_KEY_KIND} AS key_kind
             FROM main.sqlite_master AS m
-            CROSS JOIN pragma_table_info(m.name, 'main') AS c
-            WHERE m.type = 'table' AND lower(m.name) NOT GLOB 'sqlite_*'
+            CROSS JOIN pragma_table_xinfo(m.name, 'main') AS c
+            WHERE m.type = 'table' AND c.hidden != 1 AND lower(m.name) NOT GLOB 'sqlite_*'
               AND lower(m.name) NOT IN ({placeholders})
               AND (:table_name IS NULL OR m.name = :table_name COLLATE NOCASE)
             ORDER BY m.name, c.cid
@@ -1371,6 +1427,7 @@ class SQLiteClient:
         names_by_table: Dict[str, List[str]] = {}
         for column in rows:
             names_by_table.setdefault(column["table_name"], []).append(column["column_name"])
+            annotate_column_key(column, column.pop("key_kind"))
             column.update(
                 table_id=None, is_nullable=int(not column.pop("is_not_null")),
                 is_primary_key=int(bool(column.pop("pk"))), column_comment="",

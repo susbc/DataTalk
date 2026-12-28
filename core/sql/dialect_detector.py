@@ -37,21 +37,21 @@ class SQLDialectDetector:
             neo4j_client: Neo4j 客户端实例
         """
         self.neo4j_client = neo4j_client
-        self.database_cache: List[Dict] = []
-        self._load_database_metadata()
+        self.database_cache: List[Dict] = self.read_database_metadata(raise_on_error=False)
 
-    def _load_database_metadata(self):
-        """从 Neo4j 加载数据库元数据"""
+    def read_database_metadata(self, *, raise_on_error=True) -> List[Dict]:
+        """先读取候选目录，待检索索引也更新成功后再替换原目录。"""
         if not self.neo4j_client:
-            return
+            return []
 
         result = self.neo4j_client.execute_query("""
             MATCH (d:Database)
-            RETURN d.database_id as database_id, d.name as name, d.db_type as db_type,
+            RETURN coalesce(d.database_id, d.id) as database_id, d.name as name, d.db_type as db_type,
                    d.db_language as db_language, d.description as description
-        """)
+            ORDER BY CASE WHEN d.schema_source = 'schema_copy' THEN 1 ELSE 0 END
+        """, raise_on_error=raise_on_error)
 
-        self.database_cache = [
+        return [
             {
                 "database_id": r["database_id"],
                 "name": r["name"],
@@ -59,11 +59,10 @@ class SQLDialectDetector:
                 "db_language": r.get("db_language", "SQL"),
                 "description": r.get("description", "")
             }
-            for r in result
+            for r in result if isinstance(r.get("name"), str) and r["name"].strip()
         ]
-        logger.info(f"加载数据库元数据：{len(self.database_cache)} 个数据库")
 
-    def detect_from_query(self, query: str) -> Tuple[str, Optional[int]]:
+    def detect_from_query(self, query: str) -> Tuple[str, Optional[int | str]]:
         """
         从用户查询中检测目标数据库类型
 
@@ -71,16 +70,16 @@ class SQLDialectDetector:
             query: 用户自然语言查询
 
         Returns:
-            Tuple[str, Optional[int]]: (数据库类型，数据库 ID)
+            (数据库类型，数据库 ID)
         """
         query_lower = query.lower()
 
-        # 1. 检查是否明确提到数据库名称
-        for db in self.database_cache:
-            db_name = db["name"].lower()
-            if db_name in query_lower:
-                logger.info(f"检测到数据库名称：{db['name']} -> {db['db_type']}")
-                return db["db_type"], db["database_id"]
+        # 1. 完整副本名可能包含原库名，优先匹配最长的名称。
+        db = max((d for d in self.database_cache if d["name"].lower() in query_lower),
+                 key=lambda d: len(d["name"]), default=None)
+        if db is not None:
+            logger.info(f"检测到数据库名称：{db['name']} -> {db['db_type']}")
+            return db["db_type"], db["database_id"]
 
         # 2. 检查数据库类型关键词
         for db_type, keywords in DATABASE_KEYWORDS.items():
@@ -112,7 +111,7 @@ class SQLDialectDetector:
         logger.warning("未检测到数据库，返回默认 sqlite")
         return "sqlite", None
 
-    def get_database_info(self, database_id: Optional[int] = None) -> Optional[Dict]:
+    def get_database_info(self, database_id: Optional[int | str] = None) -> Optional[Dict]:
         """
         获取数据库信息
 

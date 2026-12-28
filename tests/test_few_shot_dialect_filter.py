@@ -426,35 +426,36 @@ async def test_named_sqlite_history_separated_after_upgrade_and_restart(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_knowledge_base_scope_survives_switch_and_restart(client):
+@pytest.mark.parametrize("original,other", [("kb-A", "kb-B"), (0, "0"), ("0", 0), (42, "42")])
+async def test_knowledge_base_scope_survives_switch_and_restart(client, original, other):
     generator = _offline_generator(client)
     sample = "历史示例-甲库"
-    first = generator.generate_sql(sample, target_database_id="kb-A", session_id="a")
+    first = generator.generate_sql(sample, target_database_id=original, session_id="a")
     assert first["status"] == "success"
-    assert first["target_database_id"] == "kb-A"
+    assert first["target_database_id"] == original
     executed = generator.execute_sql(first["sql"], history_id=first["history_id"], session_id="a")
     assert executed["status"] == "success"
-    assert client.get_history_detail(first["history_id"])["target_database_id"] == "kb-A"
-    assert client.get_history_list(session_id="a")[0]["target_database_id"] == "kb-A"
-    for target in ("kb-B", None, "kb-A"):
+    assert client.get_history_detail(first["history_id"])["target_database_id"] == original
+    assert client.get_history_list(session_id="a")[0]["target_database_id"] == original
+    for target in (other, None, original):
         result = generator.generate_sql("查询", target_database_id=target, auto_save_history=False)
         assert result["status"] == "success"
         prompt = generator.llm.invoke.call_args.args[0][0].content
-        assert (sample in prompt) == (target == "kb-A")
+        assert (sample in prompt) == (target == original)
 
     client.close()
     assert client.connect()
     restarted = _offline_generator(client)
     assert sample not in restarted._get_few_shot_examples(
-        "查询", dialect="mysql", target_database_id="kb-A",
+        "查询", dialect="mysql", target_database_id=original,
     )
-    for target in ("kb-A", "kb-B"):
+    for target in (original, other):
         result = await restarted.generate_sql_async(
             "查询", target_database_id=target, auto_save_history=False,
         )
         assert result["status"] == "success"
         prompt = restarted.llm.ainvoke.call_args.args[0][0].content
-        assert (sample in prompt) == (target == "kb-A")
+        assert (sample in prompt) == (target == original)
 
 
 @pytest.mark.parametrize("change", ["delete", "fail", "prune"])

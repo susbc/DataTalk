@@ -45,6 +45,13 @@ class RecordingAgent:
         )
 
 
+def _finish_check(app):
+    # AppTest 不运行浏览器计时器，主动消费独立进程的检测结果。
+    if "_pending_live_check" in app.session_state:
+        app.session_state["_pending_live_check"].future.result(timeout=6)
+        app.run()
+
+
 def _launch_chat(store, manager, agent, *, conversation_id=None, graph_choices=()):
     script = """
 import streamlit as st
@@ -69,6 +76,7 @@ with (
     app.session_state["current_conversation_id"] = conversation_id
     app.session_state["test_graph_choices"] = list(graph_choices)
     app.run()
+    _finish_check(app)
     assert not app.exception
     return app
 
@@ -83,6 +91,7 @@ def test_live_target_is_selected_without_a_graph_and_persisted(live_target, tmp_
     assert "库存测试库 · SQLite" in app.selectbox(key="live_db_sel_None").options
     assert store.list_conversations() == []
     app.selectbox(key="live_db_sel_None").select("库存测试库 · SQLite").run()
+    _finish_check(app)
     assert not app.exception
     assert not app.chat_input[0].disabled
     app.chat_input[0].set_value("查询库存").run()
@@ -92,6 +101,9 @@ def test_live_target_is_selected_without_a_graph_and_persisted(live_target, tmp_
     conversation = store.list_conversations()[0]
     cid = conversation["id"]
     assert conversation["database_id"] == target_id
+    revision = manager.target_revision(target_id)
+    assert conversation["target_revision"] == agent.requests[0]["target_revision"] == revision
+    assert all(msg["meta"]["target_revision"] == revision for msg in store.get_messages(cid))
     assert agent.requests[0]["target_database_id"] == target_id
     assert agent.requests[0]["target_dialect"] == "sqlite"
     assert [msg["meta"]["database_connection_id"] for msg in store.get_messages(cid)] == [target_id, target_id]
@@ -111,28 +123,37 @@ def test_removed_live_target_requires_an_explicit_switch(live_target, tmp_path):
     app.selectbox(key=f"live_db_sel_{cid}").select("不直连（使用知识库）").run()
     assert not app.exception
     assert not app.chat_input[0].disabled
-    assert store.get_conversation(cid)["database_id"] == GRAPH["id"]
+    selected = app.session_state["current_conversation_id"]
+    assert selected != cid and store.get_conversation(selected)["database_id"] == GRAPH["id"]
+    assert store.get_conversation(cid)["database_id"] == target_id
 
 
 def test_execution_cards_follow_the_selected_database_and_availability(tmp_path):
     store = ConversationStore(str(tmp_path / "chat.db"))
     live = {"id": "live:mysql", "name": "MySQL", "dialect": "mysql", "can_execute": True}
     targets = [live]
-    manager = SimpleNamespace(list_legacy_targets=lambda: targets)
-    cid = store.create_conversation(database_id=live["id"])
-    local_id = store.add_message(cid, "assistant", sql="SELECT 1", status="success", meta={
-        "database_connection_id": GRAPH["id"],
-    })
+    manager = SimpleNamespace(list_legacy_targets=lambda: targets, target_revision=lambda _: "v1")
+    cid = store.create_conversation(database_id=live["id"], target_revision="v1")
+    local_id = store.add_message(cid, "assistant", sql="SELECT 1", status="success")
+    # 模拟升级前同一会话保存的异库消息。
+    with sqlite3.connect(store._path) as db:
+        db.execute("UPDATE chat_messages SET meta = json_object('database_connection_id', ?) WHERE id = ?",
+                   (GRAPH["id"], local_id))
     live_id = store.add_message(cid, "assistant", sql="SELECT 2", status="success", meta={
         "database_connection_id": live["id"], "db_target": live["id"], "execution_allowed": True,
+        "target_revision": "v1", "diagnostics": {"validation_valid": True},
     })
     app = _launch_chat(store, manager, RecordingAgent(), conversation_id=cid, graph_choices=[GRAPH])
+    assert sum("SQL 结构校验通过" in m.value for m in app.markdown) == 1
+    assert any("核对筛选条件" in c.value for c in app.caption)
     assert not app.button(key=f"exec_{live_id}").disabled
     assert app.button(key=f"exec_{local_id}").disabled
     app.selectbox(key=f"live_db_sel_{cid}").select("不直连（使用知识库）").run()
-    assert not app.exception and not app.button(key=f"exec_{local_id}").disabled
-    assert app.button(key=f"exec_{live_id}").disabled
-    store.set_database(cid, live["id"])
+    new_cid = app.session_state["current_conversation_id"]
+    assert not app.exception and new_cid != cid
+    assert store.get_conversation(new_cid)["database_id"] == GRAPH["id"]
+    assert not app.code
+    app.session_state["current_conversation_id"] = cid
     targets.clear()
     app.run()
     assert not app.exception and app.chat_input[0].disabled
@@ -152,7 +173,10 @@ def test_missing_or_unknown_graph_requires_explicit_selection(tmp_path, database
     assert store.get_conversation(cid)["database_id"] == database_id
     app.selectbox(key=f"db_sel_{cid}").select(GRAPH["label"]).run()
     assert not app.exception and not app.chat_input[0].disabled
-    assert store.get_conversation(cid)["database_id"] == GRAPH["id"]
+    new_cid = app.session_state["current_conversation_id"]
+    assert new_cid != cid and store.get_conversation(new_cid)["database_id"] == GRAPH["id"]
+    assert store.get_conversation(cid)["database_id"] == database_id
+    assert store.count_messages(cid) == 2 and store.count_messages(new_cid) == 0
 
 
 @pytest.mark.parametrize("live", [False, True])
@@ -160,15 +184,20 @@ def test_same_named_targets_are_disambiguated_by_id(tmp_path, live):
     store = ConversationStore(str(tmp_path / "chat.db"))
     prefix = "live:sqlite:" if live else ""
     choices = [{**GRAPH, "id": prefix + name, "can_execute": False} for name in ("a", "b")]
-    cid = store.create_conversation(database_id=choices[0]["id"])
-    manager = SimpleNamespace(list_legacy_targets=lambda: choices) if live else None
+    cid = store.create_conversation(database_id=choices[0]["id"], target_revision="v1" if live else None)
+    manager = SimpleNamespace(list_legacy_targets=lambda: choices, target_revision=lambda _: "v1") if live else None
     app = _launch_chat(store, manager, RecordingAgent(), conversation_id=cid,
                        graph_choices=[] if live else choices)
     selector = app.selectbox(key=f"{'live_' if live else ''}db_sel_{cid}")
     assert selector.value.endswith(f"[{prefix}a]")
     assert store.get_conversation(cid)["database_id"] == prefix + "a"
     selector.select(next(opt for opt in selector.options if opt.endswith(f"[{prefix}b]"))).run()
-    assert not app.exception and store.get_conversation(cid)["database_id"] == prefix + "b"
+    new_cid = app.session_state["current_conversation_id"]
+    assert not app.exception and new_cid != cid
+    assert store.get_conversation(new_cid)["database_id"] == prefix + "b"
+    assert store.get_conversation(cid)["database_id"] == prefix + "a"
+    app.run()
+    assert len(store.list_conversations()) == 2
 
 
 @pytest.mark.parametrize("change", ["database", "answer", "delete"])
@@ -179,7 +208,7 @@ def test_stale_chat_input_does_not_use_an_unseen_database_or_answer(tmp_path, ch
     agent = RecordingAgent()
     app = _launch_chat(store, None, agent, conversation_id=cid, graph_choices=[GRAPH, other])
     if change == "database":
-        store.set_database(cid, other["id"])
+        app.session_state["current_conversation_id"] = store.bind_or_create(cid, other["id"])
     elif change == "answer":
         store.add_message(cid, "user", content="查询商品")
         store.add_message(cid, "assistant", sql="SELECT * FROM products")
@@ -188,10 +217,10 @@ def test_stale_chat_input_does_not_use_an_unseen_database_or_answer(tmp_path, ch
     app.chat_input[0].set_value("再把金额翻倍").run()
     assert not app.exception and not agent.requests
     assert any("重新提问" in warning.value for warning in app.warning)
-    assert len(store.list_conversations()) == (0 if change == "delete" else 1)
+    assert len(store.list_conversations()) == {"database": 2, "delete": 0, "answer": 1}[change]
 
 
-def test_old_history_retry_requires_an_explicit_click_after_an_external_switch(tmp_path):
+def test_history_retry_cannot_follow_a_switch_to_another_database(tmp_path):
     store = ConversationStore(str(tmp_path / "chat.db"))
     cid = store.create_conversation(database_id=GRAPH["id"])
     store.add_message(cid, "user", content="查询订单")
@@ -199,13 +228,16 @@ def test_old_history_retry_requires_an_explicit_click_after_an_external_switch(t
     other = {**GRAPH, "id": "products", "label": "商品库 (mysql)"}
     agent = RecordingAgent()
     app = _launch_chat(store, None, agent, conversation_id=cid, graph_choices=[GRAPH, other])
-    store.set_database(cid, other["id"])
+    app.session_state["current_conversation_id"] = store.bind_or_create(cid, other["id"])
     app.button(key=f"regen_{mid}").click().run()
     assert not app.exception and not agent.requests
     assert store.get_message(mid)
+    assert f"regen_{mid}" not in {button.key for button in app.button}
+    app.session_state["current_conversation_id"] = cid
+    app.run()
     app.button(key=f"regen_{mid}").click().run()
     assert not app.exception and len(agent.requests) == 1
-    assert agent.requests[0]["target_database_id"] == other["id"]
+    assert agent.requests[0]["target_database_id"] == GRAPH["id"]
 
 
 def test_graph_request_does_not_reuse_memory_from_a_live_target(live_target, tmp_path):
@@ -213,7 +245,10 @@ def test_graph_request_does_not_reuse_memory_from_a_live_target(live_target, tmp
     store = ConversationStore(str(tmp_path / "conversations.db"))
     cid = store.create_conversation(database_id=GRAPH["id"])
     store.update_memory(cid, "库存测试库的旧会话摘要", [])
-    store.add_message(cid, "assistant", meta={"database_connection_id": target_id})
+    mid = store.add_message(cid, "assistant")
+    with sqlite3.connect(store._path) as db:
+        db.execute("UPDATE chat_messages SET meta = json_object('database_connection_id', ?) WHERE id = ?",
+                   (target_id, mid))
     agent = RecordingAgent()
     app = _launch_chat(store, manager, agent, conversation_id=cid, graph_choices=[GRAPH])
 

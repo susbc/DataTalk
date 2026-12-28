@@ -113,10 +113,14 @@ class Neo4jGraphBuilder:
             d.db_language = db.db_language,
             d.create_statement = db.create_statement,
             d.updated_at = datetime()
+        FOREACH (_ IN CASE WHEN db.ddl_digest IS NULL THEN [] ELSE [1] END |
+            SET d.ddl_digest = db.ddl_digest)
         RETURN count(d) as count
         """
 
-        params = {"databases": [db.model_dump() for db in databases]}
+        params = {"databases": [
+            {**db.model_dump(), "ddl_digest": db.properties.get("ddl_digest")} for db in databases
+        ]}
         self._write(cypher, params, len(databases))
         logger.info(f"装载 {len(databases)} 个数据库节点")
         return len(databases)
@@ -280,14 +284,17 @@ class Neo4jGraphBuilder:
             from_column: rel.from_column,
             to_column: rel.to_column
         }]->(to)
-        SET r.relationship_type = rel.relationship_type,
-            r.join_type = rel.join_type,
-            r.join_sql = rel.join_sql,
-            r.extra_condition = rel.extra_condition,
-            r.weight = COALESCE(rel.weight, 1.0),
-            r.occurrence_count = COALESCE(rel.occurrence_count, 1),
-            r.source = COALESCE(rel.source, 'manual'),
-            r.updated_at = datetime()
+        // 同一端点和字段的人工审核关系保留原连接方式、来源和审核标识。
+        FOREACH (_ IN CASE WHEN r.source = 'manual_review' THEN [] ELSE [1] END |
+            SET r.relationship_type = rel.relationship_type,
+                r.join_type = rel.join_type,
+                r.join_sql = rel.join_sql,
+                r.extra_condition = rel.extra_condition,
+                r.weight = COALESCE(rel.weight, 1.0),
+                r.occurrence_count = COALESCE(rel.occurrence_count, 1),
+                r.source = COALESCE(rel.source, 'manual'),
+                r.updated_at = datetime()
+        )
 
         RETURN count(r) as count
         """

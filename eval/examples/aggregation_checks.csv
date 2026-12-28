@@ -1,0 +1,5 @@
+﻿question,expected_tables,expected_joins,generated_sql
+每个支付渠道中本金最高的是哪些交易？并列全部保留，输出渠道、交易单号和本金。,transaction_record,,"SELECT pay_channel, trans_no, trans_amount FROM transaction_record ORDER BY trans_amount DESC LIMIT 1"
+每个支付渠道中本金最高的是哪些交易？并列全部保留，输出渠道、交易单号和本金。,transaction_record,,"SELECT pay_channel, trans_no, trans_amount FROM (SELECT pay_channel, trans_no, trans_amount, DENSE_RANK() OVER (PARTITION BY pay_channel ORDER BY trans_amount DESC) AS pos FROM transaction_record) AS ranked WHERE pos = 1"
+按交易创建日期统计笔数，返回日期和总笔数。,transaction_record,,"SELECT create_time, COUNT(*) FROM transaction_record GROUP BY DATE(create_time)"
+按交易创建日期统计笔数，返回日期和总笔数。,transaction_record,,"SELECT DATE(create_time), COUNT(*) FROM transaction_record GROUP BY DATE(create_time)"

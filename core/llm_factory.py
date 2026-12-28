@@ -33,6 +33,9 @@ def create_llm(provider: str = "openai", model: str = "gpt-4",
     Returns:
         LLM 实例
     """
+    # 由调用链按剩余时间决定是否重试，避免 SDK 在请求已超时后继续发起新调用。
+    if provider not in ("local", "ollama"):
+        kwargs.setdefault("max_retries", 0)
     if provider == "openai":
         return _create_openai_llm(model, api_key, base_url, temperature, **kwargs)
     elif provider == "azure":

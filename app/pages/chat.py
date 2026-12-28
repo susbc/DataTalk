@@ -9,7 +9,6 @@
 import csv
 import io
 import time
-from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
@@ -17,8 +16,11 @@ from typing import Any, Dict, List, Optional
 import streamlit as st
 from loguru import logger
 
+from app.connection_check import schedule_check_update
+from app.database_catalog import DatabaseCatalog, load_graph_choices
+from app.database_catalog import choices_by_label as _choices_by_label
 from app.i18n import _t
-from app.state import matches_chat_result, prune_chat_results
+from app.state import matches_chat_result, prepare_database_catalog, prune_chat_results, request_connection_check
 from app.styles import render_page_header, render_user_bubble
 from config import (
     MEMORY_LONGTERM_INTERVAL,
@@ -28,6 +30,7 @@ from config import (
     SQL_DIALECT,
 )
 from core.conversation.messages import sql_validation_state
+from core.database_id import same_database_id
 from core.live_db import LiveDbError, dialect_label, parse_live_target
 from core.memory import LongTermMemory, build_memory_context
 
@@ -53,18 +56,16 @@ def _store():
 
 
 def _active_conversation_id(store) -> Optional[str]:
-    """当前有效会话 id；无效/不存在时返回 None。
-
-    无副作用——渲染页面绝不自动创建会话（创建只发生在明确的用户动作：
-    新建会话按钮 / 发送消息 / 点击示例问题）。
-    """
+    """只读取当前有效会话，页面刷新不创建会话。"""
     cid = st.session_state.get("current_conversation_id")
     return cid if (cid and store.get_conversation(cid)) else None
 
 
-def _create_conversation(store, database_id=None) -> str:
+def _create_conversation(store, database_id=None, *, target_revision=None, database_name=None) -> str:
     """显式创建并设为当前会话（用户动作触发）。"""
-    cid = store.create_conversation(database_id=database_id)
+    cid = store.create_conversation(
+        database_id=database_id, target_revision=target_revision, database_name=database_name,
+    )
     prune_chat_results(store)
     st.session_state.current_conversation_id = cid
     return cid
@@ -86,63 +87,54 @@ def _date_label(ts: float) -> str:
 
 
 def _db_choices(ctx) -> List[Dict[str, Any]]:
-    """仅返回图谱中实际存在的知识库；未连接或空图谱时不补固定选项。"""
-    if not (NEO4J_ENABLED and ctx and ctx.neo4j_client
-            and ctx.neo4j_client.driver):
-        return []
-
-    from core.lineage import list_knowledge_bases
-
-    choices: List[Dict[str, Any]] = []
-    seen = set()
-    try:
-        for db in list_knowledge_bases(ctx.neo4j_client):
-            db_id = db.get("id")
-            name = db.get("name")
-            if db_id is None or not name or db_id in seen:
-                continue
-            dialect = str(db.get("db_type") or "hive").lower()
-            choices.append({
-                "id": db_id,
-                "label": f"{name} ({dialect})",
-                "dialect": dialect,
-                "name": str(name),
-            })
-            seen.add(db_id)
-    except Exception as e:
-        logger.warning("获取数据库列表失败 ({})", type(e).__name__)
-        return []
-    return choices
+    return load_graph_choices(ctx, enabled=NEO4J_ENABLED) or []
 
 
 def _open_database_page(page: str) -> None:
     st.session_state.active_nav = page
 
 
-def _choices_by_label(choices: list[dict]) -> dict[str, dict]:
-    """同名目标展示稳定的来源 ID，避免后一个目标覆盖前一个。"""
-    counts = Counter(choice["label"] for choice in choices)
-    return {
-        (choice["label"] if counts[choice["label"]] == 1
-         else f"{choice['label']} [{choice['id']}]"): choice
-        for choice in choices
-    }
+def _target_revision(ctx, database_id) -> str | None:
+    if not parse_live_target(database_id):
+        return None
+    manager = getattr(ctx, "live_manager", None)
+    if manager is None or not callable(getattr(manager, "target_revision", None)):
+        raise LiveDbError("活体连接不可用")
+    revision = manager.target_revision(database_id)
+    if not isinstance(revision, str) or not revision.strip():
+        raise LiveDbError("无法核对活体连接版本")
+    return revision
+
+
+def _target_is_current(ctx, choice: dict) -> bool:
+    try:
+        return _target_revision(ctx, choice["id"]) == choice.get("target_revision")
+    except (LiveDbError, ValueError):
+        return False
+
+
+def _select_database(cid, updated_at, key, options) -> None:
+    """回调中的选项来自上次渲染，等本次目录就绪后再决定是否绑定。"""
+    choice = options.get(st.session_state.get(key))
+    if choice:
+        st.session_state["_pending_database_selection"] = (cid, updated_at, key, choice)
 
 
 def _render_database_choices(
-    ctx, cid: str | None, current_db, *, require_selection: bool = False,
+    cid: str | None, conv: dict, catalog: DatabaseCatalog,
 ) -> Dict[str, Any] | None:
     """提供互斥的图谱和活体数据库目标，活体连接的目录由服务端提供。"""
-    graph_choices = _db_choices(ctx)
-    manager = getattr(ctx, "live_manager", None)
-    try:
-        live_choices = manager.list_legacy_targets() if manager else []
-    except (LiveDbError, ValueError) as exc:
-        logger.warning("读取活体数据库清单失败 ({})", type(exc).__name__)
-        live_choices = []
+    current_db = conv.get("database_id")
+    require_selection = current_db is None and bool(
+        conv.get("message_count") or conv.get("database_id_ambiguous")
+    )
+    graph_choices = catalog.graph_choices or []
+    live_choices = catalog.live.targets if catalog.live else []
+    binding = catalog.conversation_target(conv)
+    unverified = binding.status == "待核验"
 
     knowledge_option = _t("不直连（使用知识库）")
-    unavailable_option = _t("原活体连接不可用，请重新选择")
+    unavailable_option = _t("原活体连接待核验") if unverified else _t("原活体连接不可用，请重新选择")
     labeled_live = []
     for choice in live_choices:
         label = f"{choice['name']} · {dialect_label(choice['dialect'])}"
@@ -155,34 +147,74 @@ def _render_database_choices(
     live_options = [knowledge_option, *live_by_label]
     active_live_label = next((label for label, choice in live_by_label.items()
                               if choice["id"] == current_live), None)
+    if (active_live_label is not None
+            and live_by_label[active_live_label]["target_revision"] != conv.get("target_revision")):
+        unavailable_option = _t("原连接已变更或缺少版本，请重新选择")
+        active_live_label = None
     if current_live and active_live_label is None:
         live_options.append(unavailable_option)
         active_live_label = unavailable_option
 
-    graph_picker = st.empty()
-    live_label = st.selectbox(
-        _t("活体数据库"), options=live_options, index=live_options.index(active_live_label or knowledge_option),
-        key=f"live_db_sel_{cid}", disabled=len(live_options) == 1,
-    )
     graph_by_label = _choices_by_label(graph_choices)
     graph_labels = list(graph_by_label)
     default_graph = next((i for i, choice in enumerate(graph_by_label.values())
-                          if str(choice["id"]) == str(current_db)), None)
+                          if same_database_id(choice["id"], current_db)), None)
     missing_graph = current_db is not None and not current_live and default_graph is None
-    if default_graph is None and graph_labels and not (missing_graph or require_selection):
+    if (default_graph is None and graph_labels and not (missing_graph or require_selection)
+            and (not current_live or len(graph_labels) == 1)):
         default_graph = 0
+    live_key, graph_key = f"live_db_sel_{cid}", f"db_sel_{cid}"
+    switch_help = _t("切换数据库将自动新建会话。要继续原对话，请从侧栏打开。")
+    live_selections = dict(live_by_label)
+    if default_graph is not None:
+        live_selections[knowledge_option] = graph_by_label[graph_labels[default_graph]]
+        # 目录暂不可用时下拉框曾为空。恢复已核实的原绑定，避免空状态覆盖 index。
+        if current_db is not None and not current_live and st.session_state.get(graph_key) is None:
+            st.session_state.pop(graph_key, None)
+    graph_picker = st.empty()
+    live_label = st.selectbox(
+        _t("活体数据库"), options=live_options, index=live_options.index(active_live_label or knowledge_option),
+        key=live_key, disabled=len(live_options) == 1, help=switch_help,
+        on_change=_select_database, args=(cid, conv.get("updated_at"), live_key, live_selections),
+    )
     graph_label = graph_picker.selectbox(
         _t("目标知识库"), options=graph_labels,
-        index=default_graph, key=f"db_sel_{cid}",
-        disabled=live_label != knowledge_option or not graph_labels,
+        index=default_graph, key=graph_key,
+        disabled=live_label != knowledge_option or not graph_labels, help=switch_help,
+        on_change=_select_database, args=(cid, conv.get("updated_at"), graph_key, graph_by_label),
     )
+
+    if unverified and (missing_graph or live_label == unavailable_option):
+        st.caption(_t("暂时无法核验原数据库，当前会话仅供查看。"))
+        st.button(_t("重新核验"), key="chat_recheck_target", use_container_width=True,
+                  on_click=request_connection_check, args=(cid,))
+        return None
 
     if live_label != knowledge_option:
         choice = live_by_label.get(live_label)
         if choice is None:
-            st.caption(unavailable_option)
-        else:
-            st.caption(_t("问询、SQL 生成与优化将使用实时表结构"))
+            st.caption(_t("原对话仅供查看。选择可用数据库后将开启新会话。"))
+            return None
+        if binding.status == "检测中":
+            st.caption(_t("正在等待检测名额，空闲后将自动检测…") if catalog.waiting_for_slot
+                       else _t("正在检测当前数据库连接…"))
+            return None
+        if binding.checked_at or callable(getattr(catalog.ctx.live_manager, "check_target_connection", None)):
+            caption = _t(binding.status)
+            if binding.checked_at:
+                caption += " · " + _t("上次检测 {time}").format(time=binding.checked_at)
+            st.caption(caption)
+            st.button(_t("重新检测"), key="chat_check_connection", use_container_width=True,
+                      on_click=request_connection_check, args=(cid,))
+            if binding.status != "连接正常":
+                if binding.status == "检测超时":
+                    st.warning(_t("检测超时，暂时无法确认连接状态。请稍后重试。"))
+                elif binding.status == "检测繁忙":
+                    st.warning(_t("其他连接正在检测，请稍后重试。"))
+                elif binding.status == "连接失败":
+                    st.warning(_t("暂时无法连接原数据库。历史消息仍可查看，连接恢复后可继续对话。"))
+                return None
+        st.caption(_t("问询、SQL 生成与优化将使用实时表结构"))
         return choice
 
     if not live_choices:
@@ -210,6 +242,10 @@ def _render_database_choices(
 
 # ==================== 生成 / 执行 / 反馈 ====================
 
+def _chat_view(cid, choice, tail, conv) -> tuple:
+    return (cid, (choice or {}).get("id"), tail, conv.get("updated_at"), (choice or {}).get("target_revision"))
+
+
 def _run_generation(ctx, store, cid: str, user_query: str,
                     db_choice: Dict[str, Any], *, replace_id: int | None = None,
                     question_id: int | None = None, expected_tail: int | None = None) -> bool:
@@ -228,9 +264,21 @@ def _run_generation(ctx, store, cid: str, user_query: str,
             view = None
         if (
             not current or (expected_tail is not None and tail != expected_tail)
-            or (view and view[0] == cid and view != (cid, str(db_choice["id"]), tail, current["updated_at"]))
-            or (current["database_id"] is not None and str(current["database_id"]) != str(db_choice["id"]))
+            or (view and view[0] == cid and view != _chat_view(cid, db_choice, tail, current))
+            or current.get("database_id_ambiguous")
+            or not _target_is_current(ctx, db_choice)
         ):
+            st.warning(_t("会话或目标数据库已更改，请核对后重新提问。"))
+            return False
+        # 未显式选库的空白会话在首次提交时才绑定默认选项。
+        if current["database_id"] is None and not tail:
+            bound = store.bind_or_create(
+                cid, db_choice["id"], target_revision=db_choice.get("target_revision"),
+                expected_updated_at=current["updated_at"], database_name=db_choice["name"],
+            )
+            current = store.get_conversation(cid) if bound == cid else None
+        if (not current or not same_database_id(current["database_id"], db_choice["id"])
+                or current.get("target_revision") != db_choice.get("target_revision")):
             st.warning(_t("会话或目标数据库已更改，请核对后重新提问。"))
             return False
         return _generate_turn(
@@ -276,15 +324,24 @@ def _generate_turn(ctx, store, cid, user_query, db_choice, tail, replace_id, que
         session_id=st.session_state.session_id,
         conversation_context=memory_context,
         target_database_id=database_id,
+        target_revision=db_choice.get("target_revision"),
         target_dialect=dialect,
         before_message_id=question_id,
         defer_context_update=True,
     )
-
-    # 从 AgentResponse 中提取 SQL 与执行所需上下文
-    sql_artifact = _find_artifact(response, "sql")
-    sql = sql_artifact.get("sql") if sql_artifact else None
-    artifact_data = sql_artifact or {}
+    # 防止把其他会话或其他库的回复重新标记为当前目标。
+    artifact_data = _find_artifact(response, "sql") or {}
+    task = response.context_update.get("task") or {}
+    sources = (artifact_data.get("database_id"), task.get("database_connection_id"))
+    if (
+        response.diagnostics.get("target_mismatch") or response.conversation_id != cid
+        or any(source is not None and not same_database_id(source, database_id) for source in sources)
+        or st.session_state.get("current_conversation_id", cid) != cid
+        or not _target_is_current(ctx, db_choice)
+    ):
+        st.warning(_t("会话或目标数据库已更改，请核对后重新提问。"))
+        return False
+    sql = artifact_data.get("sql")
 
     meta = {
         "history_id": artifact_data.get("history_id"),
@@ -299,7 +356,7 @@ def _generate_turn(ctx, store, cid, user_query, db_choice, tail, replace_id, que
         # 多 Agent 诊断信息
         "agent": response.agent,
         "intent": response.intent,
-        "task_tables": ((response.context_update.get("task") or {}).get("tables") or [])[:20],
+        "task_tables": (task.get("tables") or [])[:20],
         "agent_status": response.status.value,
         "artifacts": [
             {"type": a.type, "data": a.data} for a in response.artifacts
@@ -328,7 +385,8 @@ def _generate_turn(ctx, store, cid, user_query, db_choice, tail, replace_id, que
             st.warning(_t("重新生成未成功，已保留原回复。"))
             return False
         reply_id = store.replace_last_assistant(
-            cid, replace_id, question_id=question_id, expected_updated_at=updated_at, **message,
+            cid, replace_id, question_id=question_id, expected_updated_at=updated_at,
+            target_revision=db_choice.get("target_revision"), **message,
         )
         if not reply_id:
             st.warning(_t("会话已更新，未替换原回复。"))
@@ -337,7 +395,8 @@ def _generate_turn(ctx, store, cid, user_query, db_choice, tail, replace_id, que
     else:
         reply_id = store.append_turn(
             cid, tail, question=user_query, title=_auto_title(user_query),
-            database_id=database_id, expected_updated_at=updated_at, **message,
+            database_id=database_id, target_revision=db_choice.get("target_revision"),
+            expected_updated_at=updated_at, **message,
         )
         if not reply_id:
             st.warning(_t("会话或目标数据库已更改，请核对后重新提问。"))
@@ -404,13 +463,14 @@ def _target_restriction(msg: dict, db_choice: dict | None = None) -> str:
     target = parse_live_target(execution_target)
     # 缺失活体执行标识会让执行器改用本地 SQLite。两种目标信息必须一致。
     live = execution_target is not None or str(source).startswith("live:")
-    if meta.get("history_preview") or (
-        live and (not target or source != execution_target)
+    if msg.get("meta_invalid") or meta.get("history_preview") or (
+        live and (not target or source != execution_target or not meta.get("target_revision")
+                  or meta["target_revision"] != (db_choice or {}).get("target_revision"))
     ):
         return _t("无法确认原执行目标或会话，请选择目标后重新生成。")
     selected = (db_choice or {}).get("id")
     if (
-        (source is not None and (selected is None or str(source) != str(selected)))
+        (source is not None and not same_database_id(source, selected))
         or (source is None and parse_live_target(selected))
     ):
         return _t("请切回原数据库后执行 SQL。")
@@ -428,27 +488,43 @@ def _execution_block_reason(msg: dict, db_choice: dict | None = None) -> str:
 
 def _execute_message(ctx, store, msg: dict, db_choice: dict | None = None) -> bool:
     """执行消息中的 SQL，结果缓存到会话状态用于展示与导出。"""
-    if not msg.get("sql") or _execution_block_reason(msg, db_choice):
+    if db_choice is None or not msg.get("sql") or _execution_block_reason(msg, db_choice):
         return False
     cache = st.session_state.chat_exec_results
-    cache.pop(msg["id"], None)
     current = store.get_message(msg["id"])
     cid = msg["conversation_id"]
     if (
         not current or current["role"] != "assistant" or current["conversation_id"] != cid
         or st.session_state.get("current_conversation_id", cid) != cid
         or current["sql"] != msg["sql"] or _execution_block_reason(current, db_choice)
-        or (db_choice and str(current["conversation_database_id"]) != str(db_choice["id"]))
+        or not same_database_id(current["conversation_database_id"], db_choice["id"])
+        or current.get("conversation_target_revision") != db_choice.get("target_revision")
+        or not _target_is_current(ctx, db_choice)
     ):
         st.warning(_t("消息或目标数据库已更改，请刷新后重试。"))
         return False
     session_id = st.session_state.session_id
     target = (cid, current["conversation_database_id"])
-    execution_id = store.begin_message_execution(msg["id"], current["sql"], expected_target=target)
-    if not execution_id:
+    execution_id = None
+
+    def begin_execution() -> bool:
+        nonlocal execution_id
+        execution_id = store.begin_message_execution(msg["id"], current["sql"], expected_target=target)
+        if not execution_id:
+            return False
+        cache.pop(msg["id"], None)
+        return True
+
+    meta = current["meta"]
+    options = {}
+    if meta.get("history_id") is not None:
+        # 先由执行器复核会话、历史和目标。被拒绝的请求不能撤销另一窗口的执行标识。
+        options = {"before_execute": begin_execution, "expected_database_id": target[1]}
+    elif not begin_execution():
         st.warning(_t("消息或目标数据库已更改，请刷新后重试。"))
         return False
-    meta = current["meta"]
+    if meta.get("db_target"):
+        options["expected_target_revision"] = meta["target_revision"]
     with st.spinner(_t("⏳ 正在执行 SQL...")):
         start = time.monotonic()
         try:
@@ -462,15 +538,20 @@ def _execute_message(ctx, store, msg: dict, db_choice: dict | None = None) -> bo
                 content_sha256=meta.get("content_sha256"),
                 session_id=session_id,
                 execution_target=meta.get("db_target"),
+                **options,
             )
         except Exception as exc:
             logger.warning("SQL 执行异常 ({})", type(exc).__name__)
             exec_result = {"status": "error", "error": _t("执行失败")}
         duration_ms = int((time.monotonic() - start) * 1000)
 
+    if not execution_id:
+        st.warning(exec_result.get("error") or _t("无法确认原执行目标或会话，请选择目标后重新生成。"))
+        return False
     ok = exec_result.get("status") == "success"
     status = "executed" if ok else "execute_failed"
     if (st.session_state.get("session_id") != session_id
+            or not _target_is_current(ctx, db_choice)
             or st.session_state.get("current_conversation_id", cid) != cid):
         st.warning(_t("消息或目标数据库已更改，请刷新后重试。"))
         return False
@@ -489,7 +570,8 @@ def _execute_message(ctx, store, msg: dict, db_choice: dict | None = None) -> bo
     cache[msg["id"]] = {
         **exec_result, "duration_ms": duration_ms,
         "_session_id": session_id,
-        "_scope": (*target, current["sql"], status, exec_result.get("row_count"), duration_ms, execution_id),
+        "_scope": (*target, current["conversation_target_revision"], current["sql"], status,
+                   exec_result.get("row_count"), duration_ms, execution_id),
     }
     while len(cache) > _MAX_CACHED_RESULTS:
         cache.pop(next(iter(cache)))
@@ -515,10 +597,10 @@ def _regenerate(ctx, store, cid: str, db_choice: Dict[str, Any], *,
         return False
     for item in messages:
         meta = item.get("meta") or {}
-        source = meta.get("database_connection_id")
-        if source is None:
-            source = meta.get("db_target")
-        if source is not None and str(source) != str(db_choice["id"]):
+        sources = (meta.get("database_connection_id"), meta.get("db_target"))
+        if (item.get("meta_invalid")
+                or any(source is not None and not same_database_id(source, db_choice["id"]) for source in sources)
+                or meta.get("target_revision") != db_choice.get("target_revision")):
             st.warning(_t("请切回原数据库后重新生成。"))
             return False
     try:
@@ -578,18 +660,22 @@ def _render_welcome(ctx, store, db_choice: Optional[Dict[str, Any]], *, stale: b
             label = _t(example)
             if st.button(label, key=f"example_{example}",
                          use_container_width=True, disabled=db_choice is None):
-                if stale:
+                if stale or db_choice is None:
                     st.warning(_t("会话或目标数据库已更改，请核对后重新提问。"))
                     return
-                cid = (_active_conversation_id(store)
-                       or _create_conversation(store, db_choice["id"]))
+                cid = (_active_conversation_id(store) or _create_conversation(
+                    store, db_choice["id"], target_revision=db_choice.get("target_revision"),
+                    database_name=db_choice["name"],
+                ))
                 with st.spinner(_t("正在生成 SQL...")):
                     if _run_generation(ctx, store, cid, label, db_choice, expected_tail=0):
                         st.rerun()
 
 
 def _render_assistant_message(ctx, store, msg: Dict[str, Any],
-                              is_last: bool, db_choice, *, stale: bool = False) -> None:
+                              is_last: bool, db_choice, *, stale: bool = False,
+                              checking: bool = False,
+                              session_sql: dict[int, str] | None = None) -> None:
     exec_cache = None
     feedback = msg.get("feedback") or 0
     status = msg.get("status")
@@ -614,23 +700,41 @@ def _render_assistant_message(ctx, store, msg: Dict[str, Any],
 
     if msg.get("sql"):
         warning = _validation_warning(msg)
-        blocked_reason = warning or _target_restriction(msg, db_choice)
+        blocked_reason = _t("正在检测当前数据库连接…") if checking else warning or _target_restriction(msg, db_choice)
+        if not blocked_reason and db_choice is None:
+            blocked_reason = _t("请选择可用的活体数据库或知识库")
         cache = st.session_state.chat_exec_results
-        exec_cache = cache.get(msg["id"])
+        # 复测期间隐藏结果，检测完成后再按原会话和执行标识校验。
+        exec_cache = None if checking else cache.get(msg["id"])
         if exec_cache:
-            selected = str(db_choice["id"]) if db_choice else None
-            scope = (msg["conversation_id"], selected, msg["sql"], status,
+            selected = db_choice["id"] if db_choice else None
+            scope = (msg["conversation_id"], selected, meta.get("target_revision"), msg["sql"], status,
                      msg.get("row_count"), msg.get("duration_ms"), meta.get("_execution_id"))
             if blocked_reason or not matches_chat_result(exec_cache, scope):
                 cache.pop(msg["id"])
                 exec_cache = None
+        history_id = meta.get("history_id")
+        if history_id is not None and (
+            type(history_id) is not int or (session_sql or {}).get(history_id) != msg["sql"]
+        ):
+            blocked_reason = blocked_reason or _t("无法确认原执行目标或会话，请选择目标后重新生成。")
         if warning:
             st.warning(warning)
         elif status in ("success", "executed", "execute_failed"):
-            steps = _t("✓ 理解需求　✓ 匹配表结构　✓ 生成 SQL")
+            steps = _t("✓ 已生成 SQL")
             if sql_validation_state(msg)[0] == "passed":
-                steps += _t("　✓ 通过校验")
+                steps += _t("　✓ SQL 结构校验通过")
             st.markdown(f'<div class="dt-steps">{steps}</div>', unsafe_allow_html=True)
+            if is_last and status == "success" and not blocked_reason:
+                st.caption(_t("执行前请核对筛选条件、关联键和统计口径。"))
+            for artifact in meta.get("artifacts") or []:
+                if artifact.get("type") == "sql":
+                    validation = (artifact.get("data") or {}).get("validation") or {}
+                    for note in validation.get("business_adjustments") or []:
+                        st.caption(_t(note) if isinstance(note, str) else note)
+                    for note in validation.get("business_warnings") or []:
+                        st.warning(_t(note) if isinstance(note, str) else note)
+                    break
 
     if msg.get("content") and msg.get("thinking"):
         with st.expander(_t("解读"), expanded=False):
@@ -679,7 +783,7 @@ def _render_assistant_message(ctx, store, msg: Dict[str, Any],
         st.rerun()
     if msg.get("sql") and is_last and n_cols == 4:
         if cols[idx + 2].button(_t("↻ 重新生成"), key=f"regen_{msg['id']}",
-                                use_container_width=True, disabled=db_choice is None):
+                                use_container_width=True, disabled=db_choice is None or bool(msg.get("meta_invalid"))):
             if stale or not db_choice:
                 st.warning(_t("消息或目标数据库已更改，请刷新后重试。"))
             elif _regenerate(ctx, store, st.session_state.current_conversation_id, db_choice,
@@ -705,6 +809,8 @@ def _render_assistant_message(ctx, store, msg: Dict[str, Any],
             f'</div>',
             unsafe_allow_html=True,
         )
+        for note in exec_cache.get("semantic_warnings") or []:
+            st.warning(note)
         if ok and exec_cache.get("data"):
             if exec_cache.get("truncated"):
                 st.warning(_t("查询结果已截断，页面和 CSV 仅包含前 {rows} 行。").format(rows=rows))
@@ -851,9 +957,18 @@ def _render_artifact(artifact: Dict[str, Any], message_id: int) -> None:
 
 
 def _render_messages(ctx, store, messages: List[Dict[str, Any]],
-                     db_choice, *, stale: bool = False) -> None:
+                     db_choice, *, stale: bool = False, checking: bool = False) -> None:
     last_index = len(messages) - 1
     prev_date = None
+    history_ids = [
+        hid for msg in messages
+        if msg.get("sql") and type(hid := (msg.get("meta") or {}).get("history_id")) is int
+    ]
+    session_sql = {}
+    if history_ids:
+        client = getattr(getattr(ctx, "sql_generator", None), "db_client", None)
+        if client is not None:
+            session_sql = client.session_history_sql(st.session_state.session_id, history_ids)
     for i, msg in enumerate(messages):
         day = datetime.fromtimestamp(msg["created_at"]).date()
         if day != prev_date:
@@ -865,12 +980,12 @@ def _render_messages(ctx, store, messages: List[Dict[str, Any]],
         else:
             with st.chat_message("assistant", avatar=_ASSISTANT_AVATAR):
                 _render_assistant_message(ctx, store, msg, i == last_index,
-                                          db_choice, stale=stale)
+                                          db_choice, stale=stale, checking=checking, session_sql=session_sql)
 
 
 # ==================== 页面入口 ====================
 
-def show_chat() -> None:
+def show_chat(catalog: DatabaseCatalog | None = None) -> None:
     ctx = st.session_state.get("app_context")
     store = _store()
 
@@ -878,16 +993,19 @@ def show_chat() -> None:
         st.warning(_t("系统未初始化，请先在侧边栏完成初始化"))
         return
 
+    if catalog is None:
+        catalog = prepare_database_catalog(ctx, graph_choices=_db_choices(ctx))
+
     # 侧边栏「新建会话」请求（仅未初始化时的兜底；正常路径已在侧栏点击时原子创建）
     if st.session_state.pop("pending_new_conversation", False):
         _create_conversation(store)
         st.rerun()
 
     # 渲染期绝不自动创建会话：当前 id 失效（被删/被裁剪）则清理并回到空状态
-    cid = _active_conversation_id(store)
-    if cid is None and st.session_state.get("current_conversation_id"):
-        st.session_state.current_conversation_id = None
+    cid = st.session_state.get("current_conversation_id")
     conv = (store.get_conversation(cid) if cid else None) or {}
+    if cid and not conv:
+        cid = st.session_state.current_conversation_id = None
 
     # ---------- 页头 ----------
     col_title, col_db = st.columns([3, 1])
@@ -898,12 +1016,18 @@ def show_chat() -> None:
         render_page_header(title, _t("SQL 对话"))
     with col_db:
         current_db = conv.get("database_id")
-        db_choice = _render_database_choices(
-            ctx, cid, current_db, require_selection=current_db is None and bool(conv.get("message_count")),
-        )
-        if db_choice and cid and str(db_choice["id"]) != str(current_db):
-            store.set_database(cid, db_choice["id"])
-            conv = store.get_conversation(cid) or {}
+        db_choice = _render_database_choices(cid, conv, catalog)
+        if db_choice and (current_db is not None or conv.get("message_count")) and (
+            not same_database_id(db_choice["id"], current_db)
+            or db_choice.get("target_revision") != conv.get("target_revision")
+        ):
+            # 目录或其他窗口更新后，旧控件残留的选择不能修改已有会话。
+            db_choice = None
+            st.warning(_t("会话或目标数据库已更改，请核对后重新提问。"))
+    if st.session_state.pop("_chat_selection_failed", False):
+        st.warning(_t("会话或目标数据库已更改，请核对后重新提问。"))
+    if cid and st.session_state.pop("_chat_switched", None) == cid:
+        st.info(_t("已为所选数据库新建会话。原对话保留在侧栏。"))
 
     # ---------- 对话流 ----------
     if st.session_state.get("_chat_window_cid") != cid:
@@ -917,21 +1041,28 @@ def show_chat() -> None:
             st.session_state["_chat_window_limit"] = limit + _MESSAGE_PAGE_SIZE
             st.rerun()
         messages = messages[-limit:]
-    # 切库再切回、删除较早消息都会保留原尾消息，所以还要核对页面看到的版本。
+    # 删除较早消息或同一连接改指新库时，尾消息可能不变。
     tail = messages[-1]["id"] if messages else 0
-    view = (cid, str(db_choice["id"]) if db_choice else None, tail, conv.get("updated_at"))
-    stale = st.session_state.get("_chat_view", view) != view
+    view = _chat_view(cid, db_choice, tail, conv)
+    previous_view = st.session_state.get("_chat_view", view)
+    stale = previous_view != view
     st.session_state["_chat_view"] = view
     prune_chat_results(store)
     if not messages:
         _render_welcome(ctx, store, db_choice, stale=stale)
     else:
-        _render_messages(ctx, store, messages, db_choice, stale=stale)
+        _render_messages(ctx, store, messages, db_choice, stale=stale, checking=catalog.checking is not None)
 
     # ---------- 输入 ----------
     prompt = st.chat_input(
-        _t("继续提问，或描述你的数据查询需求…"), disabled=db_choice is None
+        _t("继续提问，或描述你的数据查询需求…"), key=f"chat_prompt_{cid}", disabled=db_choice is None
     )
+    if catalog.checking is not None:
+        schedule_check_update(time.monotonic() - catalog.check_started)
+    # 切换时隔离草稿。旧控件刚提交的消息也不能无提示地丢弃或投递到新会话。
+    if previous_view[0] != cid and st.session_state.get(f"chat_prompt_{previous_view[0]}"):
+        st.warning(_t("会话或目标数据库已更改，请核对后重新提问。"))
+        return
     if prompt:
         if stale:
             st.warning(_t("会话或目标数据库已更改，请核对后重新提问。"))
@@ -944,7 +1075,10 @@ def show_chat() -> None:
             return
         # 发送消息是会话创建的合法时机之一（空状态下直接提问）
         if cid is None:
-            cid = _create_conversation(store, db_choice["id"])
+            cid = _create_conversation(
+                store, db_choice["id"], target_revision=db_choice.get("target_revision"),
+                database_name=db_choice["name"],
+            )
         with st.spinner(_t("正在生成 SQL...")):
             try:
                 if _run_generation(ctx, store, cid, prompt.strip(), db_choice, expected_tail=tail):

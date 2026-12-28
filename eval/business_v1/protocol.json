@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "count": 120,
+  "items_per_group": 40,
+  "attempts_per_question": 1,
+  "model": "gemma4:E4B",
+  "embedding_model": "bge-m3:latest",
+  "temperature": 0,
+  "seed": 42,
+  "prompt_limit": 4000,
+  "output_limit": 1024,
+  "context_limit": 8192,
+  "retrieval_top_k": 5,
+  "few_shot": false,
+  "history": false,
+  "primary": "success + application validation + read-only execution + exact results on both fixtures",
+  "mysql": "SQLite application execution without rewriting",
+  "hive": "SQLGlot Hive to SQLite syntax translation only",
+  "comparison": "Same column count, ignore column aliases and column order, respect row multiplicity and ordered flags, round floats to six decimal places",
+  "failure": "All questions stay in denominator. No SQL, generation failure, validation rejection, translation failure, execution error or wrong result fails the case.",
+  "grouping": "Number of distinct physical tables in the reference query excluding CTE names"
+}

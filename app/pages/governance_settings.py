@@ -318,6 +318,7 @@ def show_governance_settings() -> None:
                 min_value=1, max_value=3_600_000,
                 value=int(current['sql_query_timeout_ms']),
                 key="cfg_gov_sql_query_timeout_ms",
+                help=_t("直连查询超时后会丢弃迟到的结果，数据库端可能继续运行。"),
             )
         st.number_input(
             _t("SQL 最大长度"),

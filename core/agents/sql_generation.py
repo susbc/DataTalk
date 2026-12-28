@@ -7,6 +7,7 @@ from core.utils.log_sanitizer import log_safe_exception
 
 from .base import AgentInput, BaseAgent
 from .response import AgentResponse, AgentStatus, Artifact
+from .sql_input import split_sql_request
 
 
 class SQLGenerationAgent(BaseAgent):
@@ -30,12 +31,8 @@ class SQLGenerationAgent(BaseAgent):
         params = agent_input.parameters or {}
         context_task = agent_input.context.get("current_task") or {}
 
-        # 解析目标数据库与方言：优先 Router 参数，其次继承上下文
-        database_id = (
-            params.get("database_connection")
-            or params.get("database_id")
-            or context_task.get("database_connection_id")
-        )
+        # 显式选库优先，数字 0 不能被视作缺失的路由参数。
+        database_id = agent_input.selected_database()
         dialect = (
             params.get("source_dialect")
             or params.get("dialect")
@@ -43,6 +40,10 @@ class SQLGenerationAgent(BaseAgent):
         )
 
         user_query = self._build_generation_query(agent_input, context_task)
+        # 路由已判定是独立问题时，不能再通过近期消息把旧 SQL 和过滤条件带回来。
+        conversation = agent_input.context.get("conversation_context", "")
+        if agent_input.context_reference.get("use_history") is False:
+            conversation = ""
 
         try:
             result = generator.generate_sql(
@@ -55,7 +56,7 @@ class SQLGenerationAgent(BaseAgent):
                     or self.context.config.get("history_auto_save", True)
                 ),
                 use_few_shot=True,
-                conversation_context=agent_input.context.get("conversation_context", ""),
+                conversation_context=conversation,
             )
         except Exception as exc:
             log_safe_exception("sql_generation_agent", exc)
@@ -162,22 +163,24 @@ class SQLGenerationAgent(BaseAgent):
         """
         user_query = agent_input.user_query
         params = agent_input.parameters or {}
-        inherited_sql = params.get("sql") or context_task.get("sql")
-        is_incremental = bool(
-            params.get("query_requirement")
-            and inherited_sql
-            and agent_input.context_reference.get("inherited_sql")
-        )
-
-        if is_incremental:
+        if (params.get("action") == "incremental_modify_sql"
+                or agent_input.context_reference.get("inherited_sql")):
             from core.chain.prompts import IncrementalSQLQuery
 
-            requirement = params.get("query_requirement") or user_query
+            explicit_sql, instruction = split_sql_request(user_query)
+            existing_sql = explicit_sql if explicit_sql is not None else (
+                params.get("sql") or context_task.get("sql")
+            )
+            if not existing_sql:
+                return user_query
+            if explicit_sql:
+                user_query = instruction.strip()
+            requirement = user_query if explicit_sql else (params.get("query_requirement") or user_query)
             original = f"用户原始表达：{user_query}\n" if requirement != user_query else ""
             return IncrementalSQLQuery(
                 "请基于以下已有 SQL 进行增量修改，保持未被要求修改的条件不变。\n"
                 f"修改要求：{requirement}\n{original}\n"
-                f"已有 SQL：\n{inherited_sql}"
+                f"已有 SQL：\n{existing_sql}"
             )
 
         return params.get("query_requirement") or user_query

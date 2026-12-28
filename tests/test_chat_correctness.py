@@ -154,7 +154,7 @@ def test_late_answer_cannot_overwrite_newer_conversation_state(ui, conversation,
         if change == "delete":
             other_store.delete_conversation(cid)
         elif change == "switch":
-            other_store.set_database(cid, "products")
+            ui.session_state.current_conversation_id = other_store.bind_or_create(cid, "products")
         else:
             other_store.add_message(cid, "user", content="别的问题")
         return {"sql": "SELECT 2", "status": "success", "validation": {"valid": True}}
@@ -197,7 +197,7 @@ def test_old_unvalidated_message_cannot_be_executed(ui):
 def test_stale_conversation_does_not_start_a_generation(ui, conversation, change):
     ctx, store, cid, target = conversation
     if change == "switch":
-        store.set_database(cid, "products")
+        cid = store.bind_or_create(cid, "products")
     else:
         store.delete_conversation(cid)
     assert not chat._run_generation(ctx, store, cid, "查订单", target)
@@ -207,11 +207,15 @@ def test_stale_conversation_does_not_start_a_generation(ui, conversation, change
 @pytest.mark.parametrize("db_target", [None, "live:oracle", "live:missing", "live:mysql"])
 def test_only_matching_live_execution_target_can_run(ui, conversation, db_target):
     ctx, store, cid, _ = conversation
-    target = {"id": "live:mysql", "dialect": "mysql", "can_execute": True}
-    store.set_database(cid, target["id"])
+    target = {"id": "live:mysql", "dialect": "mysql", "can_execute": True, "target_revision": "v1"}
+    ctx.live_manager = SimpleNamespace(target_revision=lambda _: "v1")
+    cid = store.bind_or_create(cid, target["id"], target_revision="v1")
     mid = store.add_message(cid, "assistant", sql="SELECT 1", status="success", meta={
-        "database_connection_id": target["id"], "db_target": db_target, "execution_allowed": True,
+        "database_connection_id": target["id"], "db_target": target["id"], "execution_allowed": True,
+        "target_revision": "v1",
     })
+    with store.database.connect() as db:
+        db.execute("UPDATE chat_messages SET meta = json_set(meta, '$.db_target', ?) WHERE id = ?", (db_target, mid))
     msg = store.get_message(mid)
     ctx.sql_generator.execute_sql.return_value = {"status": "success"}
     assert not chat._execute_message(ctx, store, msg, {**target, "can_execute": False})
@@ -220,6 +224,7 @@ def test_only_matching_live_execution_target_can_run(ui, conversation, db_target
     if db_target == target["id"]:
         assert chat._execute_message(ctx, store, msg, target)
         assert ctx.sql_generator.execute_sql.call_args.kwargs["execution_target"] == target["id"]
+        assert ctx.sql_generator.execute_sql.call_args.kwargs["expected_target_revision"] == "v1"
         assert store.get_message(mid)["status"] == "executed"
     else:
         assert not chat._execute_message(ctx, store, msg, target)
@@ -238,7 +243,7 @@ def test_execution_rechecks_message_and_target_before_and_after_query(ui, conver
 
     def change_in_other_window(**kwargs):
         if change == "switch":
-            other.set_database(cid, "products")
+            ui.session_state.current_conversation_id = other.bind_or_create(cid, "products")
         elif change == "replace":
             other.replace_last_assistant(cid, mid, content="", sql="SELECT 2")
         else:
@@ -304,11 +309,11 @@ def test_results_bounded_and_removed_on_delete_and_prune(ui, conversation, monke
     cache = ui.session_state.chat_exec_results
     for i in range(3):
         mid = store.add_message(cid, "assistant", sql=f"SELECT {i}", status="success")
-        chat._execute_message(ctx, store, store.get_message(mid))
+        chat._execute_message(ctx, store, store.get_message(mid), target)
     assert list(cache) == [mid - 1, mid]
-    other = chat._create_conversation(store)
+    other = chat._create_conversation(store, target["id"])
     key = store.add_message(other, "assistant", sql="SELECT 4")
-    assert chat._execute_message(ctx, store, store.get_message(key))
+    assert chat._execute_message(ctx, store, store.get_message(key), target)
     chat._create_conversation(store)
     assert list(cache) == [key]
     sidebar._delete_conversation(store, other, "confirm_del")

@@ -27,13 +27,14 @@ def _load_history(ctx, page: int):
 
 def _open_in_chat(store, record) -> None:
     """把历史记录回填为新会话并切到对话页。"""
-    target = record.get("target_database_id")
+    ambiguous = record.get("target_database_id_ambiguous")
+    target = None if ambiguous else record.get("target_database_id")
     cid = store.create_conversation(database_id=target)
     prune_chat_results(store)
     validation = record.get("validation_status")
     # 执行历史不保留外部连接身份。未知来源和其他会话的记录只允许查看。
     local = (
-        record.get("is_live_target") == 0 and record.get("sql_dialect") == "sqlite"
+        not ambiguous and record.get("is_live_target") == 0 and record.get("sql_dialect") == "sqlite"
         and record.get("session_id") == st.session_state.session_id and validation == "success"
     )
     store.add_message(
@@ -185,6 +186,7 @@ def show_history() -> None:
                         target = latest.get("target_database_id")
                         if (
                             latest.get("is_live_target") != 0 or latest.get("validation_status") != "success"
+                            or latest.get("target_database_id_ambiguous")
                             or target is None or not str(target).strip() or str(target).startswith("live:")
                             or latest.get("governance_validated") or latest.get("semantic_datasource")
                         ):

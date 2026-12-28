@@ -164,3 +164,17 @@ async def test_repair_keeps_the_final_filter_or_declines_before_calling_the_mode
     assert (await small.fix_sql_async(sql, "missing field", {}))["status"] == "fix_failed"
     model.invoke.assert_called_once()
     model.ainvoke.assert_awaited_once()
+
+
+def test_repair_cannot_execute_nonexistent_column(repair):
+    generator, db, model = repair
+    model.invoke.return_value.content = "SELECT missing FROM invoices"
+    first = generator.generate_sql("查询发票编号", session_id="s")
+    original = db.get_history_detail(first["history_id"])
+    assert original["validation_status"] == "fail"
+    model.invoke.return_value.content = "SELECT wrong FROM invoices"
+    generator.execute_sql = Mock()
+    result = generator.fix_and_retry(first["history_id"], first["error"], session_id="s")
+    assert result["status"] == "error" and "wrong" in result["error"]
+    generator.execute_sql.assert_not_called()
+    assert db.get_history_detail(first["history_id"]) == original

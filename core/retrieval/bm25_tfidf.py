@@ -6,7 +6,7 @@
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import RLock
 from typing import Dict, List, Optional, Tuple
@@ -23,9 +23,11 @@ except ImportError:
     logger.warning("FAISS 未安装，向量检索功能将不可用。安装：pip install faiss-cpu")
 
 # 导入 Embedding 工厂
+from ..database_id import same_database_id
 from ..embedding_factory import EmbeddingFactory
 from ..history.identity import GovernedHistoryIdentity
 from ..utils.log_sanitizer import log_safe_exception
+from .schema_search import SchemaIndex, SchemaTable, is_qualified
 from .vector_cache import VectorCache, embedding_identity, save_arrays
 
 
@@ -49,38 +51,18 @@ def _default_embedding_factory() -> EmbeddingFactory:
 class TextPreprocessor:
     """文本预处理器 - 支持中英文混合分词"""
 
-    _CHINESE_RE = re.compile(r'[\u4e00-\u9fff\u3400-\u4dbf]')
-
-    def __init__(self):
-        """初始化预处理器"""
-        # 中英文标点符号
-        self.punctuation = r'[!"#$%&\'()*+,\-./:;<=>?@\[\\\]^_`{|}~，。！？；：""''、·…—（）《》「」『』]'
+    # 汉字按字切分。与中文紧邻的英文标识符、数字和下划线仍组成完整词。
+    _TOKEN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]|[^\W\u3400-\u4dbf\u4e00-\u9fff]+")
 
     def tokenize(self, text: str) -> List[str]:
-        """
-        对文本进行分词 - 支持中英文混合
-
-        Args:
-            text: 输入文本
-
-        Returns:
-            List[str]: 分词结果
-        """
-        text = text.lower()
-        text = re.sub(self.punctuation, ' ', text)
-        words = text.split()
-        result = []
-
-        for w in words:
-            if not w:
-                continue
-            # 库表名和字段名允许单字母或单汉字。
-            if self._CHINESE_RE.search(w):
-                result.extend(list(w))
-            else:
-                result.append(w)
-
-        return result
+        tokens = []
+        for word in self._TOKEN.findall(text.lower()):
+            if word.strip("_"):
+                tokens.append(word)
+                # 保留原来的组成词搜索能力，例如 orders 也能匹配 daily_orders。
+                if "_" in word:
+                    tokens.extend(part for part in word.split("_") if part)
+        return tokens
 
 
 class DenseVectorEmbedder:
@@ -231,6 +213,7 @@ class _IndexSnapshot:
     tokens: List[List[str]]
     bm25: Optional[BM25Okapi]
     dense: DenseVectorEmbedder
+    schema: SchemaIndex | None = None
 
 
 class HybridRetriever:
@@ -293,7 +276,8 @@ class HybridRetriever:
         return self._snapshot.dense
 
     def index_documents(self, documents: List[str], metadata: Optional[List[Dict]] = None,
-                        *, vector_cache: Optional[VectorCache] = None):
+                        *, vector_cache: Optional[VectorCache] = None,
+                        schema_tables: tuple[SchemaTable, ...] | None = None):
         """
         索引文档
 
@@ -309,8 +293,37 @@ class HybridRetriever:
         with self._writer_lock:
             rows = [dict(item) for item in metadata] if metadata is not None else [{} for _ in documents]
             candidate = self._prepare_index(list(documents), rows)
+            if schema_tables is not None:
+                candidate = self._with_schema(candidate, schema_tables)
             candidate.dense.build_index(candidate.documents, vector_cache=vector_cache)
             self._snapshot = candidate
+
+    @staticmethod
+    def _with_schema(snapshot, tables: tuple[SchemaTable, ...]) -> _IndexSnapshot:
+        if len(tables) != len(snapshot.metadata) or any(
+            row.get("name") != table.name or not same_database_id(row.get("database_id"), table.database_id)
+            for row, table in zip(snapshot.metadata, tables)
+        ):
+            raise ValueError("字段索引与表文档的归属不一致")
+        return replace(snapshot, schema=SchemaIndex(tables))
+
+    def refresh_schema_fields(self, documents, metadata, tables: tuple[SchemaTable, ...]) -> bool:
+        """表文档相同时复用 BM25 和向量，只替换发生变化的本地字段索引。"""
+        with self._writer_lock:
+            current = self._snapshot
+            if (current.documents != documents or current.metadata != metadata
+                    or len(tables) != len(documents)):
+                return False
+            if current.schema is None or current.schema.tables != tables:
+                self._snapshot = self._with_schema(current, tables)
+            return True
+
+    def search_local_schema(self, query, *, database_id, top_k):
+        snapshot = self._snapshot
+        if snapshot.schema is None:
+            return []
+        results = snapshot.schema.search(query, database_id, top_k)
+        return results if self._snapshot is snapshot else []
 
     def _prepare_index(self, documents: List[str], metadata: List[Dict]) -> _IndexSnapshot:
         """构建期间仍可读取原索引，所有组件成功后再一起发布。"""
@@ -345,6 +358,7 @@ class HybridRetriever:
 
     def search(
         self, query: str, top_k: int = 5, *, metadata_filter: Callable[[Dict], bool] | None = None,
+        schema_database_id: str | int | None = None,
     ) -> List[Tuple[Dict, float]]:
         """
         搜索文档 - 两路混合检索 (BM25 + FAISS 向量)
@@ -363,6 +377,26 @@ class HybridRetriever:
         if not snapshot.documents:
             logger.warning("检索器未初始化，返回空结果")
             return []
+
+        # 整串表名.字段名必须在同一作用域内精确配对。不可分开匹配，更不能用
+        # 近似表名替代不存在或已停用的字段。字段说明留给 SQL 层从当前结构复核。
+        if (snapshot.schema is not None and schema_database_id is not None
+                and is_qualified(query)):
+            found = snapshot.schema.matches(query, schema_database_id)
+            if not found:
+                return []
+            idx, (_, field) = next(iter(found.items()))
+            table = snapshot.metadata[idx]
+            node = {
+                "node_type": "column", "database_id": table["database_id"],
+                "table_name": table["name"], "name": field.column, "content": field.column,
+            }
+            if metadata_filter and not metadata_filter(node):
+                if not metadata_filter(table):
+                    return []
+                node = dict(table, content=snapshot.documents[idx])
+            node.update(index=idx, scores={"bm25": 0.0, "dense": 0.0, "local": 1.0, "final": 1.0})
+            return [(node, 1.0)] if snapshot is self._snapshot else []
 
         # 先确定候选范围，避免其他库占满 BM25 或向量检索的前 K 名。
         candidates = None
@@ -407,8 +441,22 @@ class HybridRetriever:
         final_scores = (self.bm25_weight * bm25_norm +
                        self.dense_weight * dense_norm)
 
+        # 图谱字段只参与选定库的表排序，不把命中的字段文本放进模型输入或磁盘清单。
+        # 原混合得分用于同分细排，并保留其他表的语义召回，供关联查询使用。
+        matches = {}
+        if snapshot.schema is not None and schema_database_id is not None:
+            matches = snapshot.schema.matches(query, schema_database_id)
+            if matches:
+                for rank, idx in enumerate(candidates if candidates is not None else range(count)):
+                    evidence = matches.get(idx)
+                    if evidence:
+                        final_scores[rank] = 0.96 * evidence[0] + 0.04 * final_scores[rank]
+                    else:
+                        final_scores[rank] *= 0.4
+
         # 获取 Top-K
-        top_indices = np.argsort(final_scores)[::-1][:top_k]
+        top_indices = (np.argsort(-final_scores, kind="stable") if matches
+                       else np.argsort(final_scores)[::-1])[:top_k]
 
         results = []
         for rank in top_indices:
@@ -623,6 +671,7 @@ class KnowledgeRetriever:
         if (
             record.get('validation_status') != 'success'
             or record.get('execution_status') != 'success'
+            or record.get('target_database_id_ambiguous')
             or not record.get('user_query')
             or not record.get('generated_sql')
         ):
@@ -686,7 +735,7 @@ class KnowledgeRetriever:
             ])
 
     def _read_history(
-        self, dialect: str | None, target_database_id: str | None,
+        self, dialect: str | None, target_database_id: str | int | None,
         identity: GovernedHistoryIdentity | None,
     ) -> List[Dict]:
         """两次复核均使用本次请求的方言、来源或治理身份。"""
@@ -714,7 +763,8 @@ class KnowledgeRetriever:
         k = self.few_shot_top_k if top_k is None else top_k
         if not FAISS_AVAILABLE or k <= 0 or not query or not query.strip():
             return []
-        target = str(target_database_id) if target_database_id is not None else None
+        if target_database_id is not None and type(target_database_id) not in (str, int):
+            return []
         reader = getattr(self, '_history_reader', None)
         if reader is not None:
             with self._history_lock:
@@ -722,7 +772,7 @@ class KnowledgeRetriever:
                     return []
                 if self._history_governed and not self.history_records:
                     return []
-                rows = self._read_history(dialect, target, governance_identity)
+                rows = self._read_history(dialect, target_database_id, governance_identity)
                 if governance_identity is not None:
                     # 仅剔除本进程已晋升的失效记录，禁止从审计表重新晋升。
                     valid = {self._example_key(r) for r in rows}
@@ -751,7 +801,7 @@ class KnowledgeRetriever:
             with self._history_lock:
                 if self._history_reader is not reader:
                     return []
-                rows = self._read_history(dialect, target, governance_identity)
+                rows = self._read_history(dialect, target_database_id, governance_identity)
                 valid = {self._example_key(r) for r in rows}
                 if self.history_records is records:
                     self._replace_history([r for r in records if self._example_key(r) in valid])
@@ -760,7 +810,7 @@ class KnowledgeRetriever:
             if (
                 0 <= idx < len(records)
                 and score >= self.few_shot_min_similarity
-                and records[idx].get('target_database_id') == target
+                and same_database_id(records[idx].get('target_database_id'), target_database_id)
                 and (valid is None or self._example_key(records[idx]) in valid)
             ):
                 examples.append(dict(records[idx], similarity_score=float(score)))
@@ -826,7 +876,12 @@ class KnowledgeRetriever:
                 type(source) is type(database_id_filter) and source == database_id_filter
             )
 
-        return self.retriever.search(query, top_k, metadata_filter=matches)
+        return self.retriever.search(query, top_k, metadata_filter=matches,
+                                     schema_database_id=database_id_filter)
+
+    def search_local_schema(self, query: str, *, database_id: str | int, top_k: int = 5) -> list[dict]:
+        """仅在当前会话的图谱索引内试搜，返回表、字段和命中理由。无需数据库或模型。"""
+        return self.retriever.search_local_schema(query, database_id=database_id, top_k=top_k)
 
     def retrieve_all(self, query: str, top_k: int = 5, database_id: str | int | None = None) -> List[Tuple[Dict, float]]:
         """检索所有类型的节点"""

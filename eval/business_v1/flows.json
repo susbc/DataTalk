@@ -1,0 +1,242 @@
+[
+  {
+    "id": "T01",
+    "question": "财务想核对扣费。未删除的成功流水里，哪些交易的本金大于实际到账或扣减金额？只列平台交易单号、本金减实际金额的差值、手续费。",
+    "reference": "SELECT trans_no, trans_amount - actual_amount AS amount_gap, fee_amount FROM transaction_record WHERE is_deleted = 0 AND trans_status = 2 AND trans_amount > actual_amount",
+    "ordered": false
+  },
+  {
+    "id": "T02",
+    "question": "找出处理过至少两种交易类型的支付渠道，只看未删除的成功交易。请给出支付渠道、不同交易类型数和不同资金账号数。",
+    "reference": "SELECT pay_channel, COUNT(DISTINCT trans_type) AS type_count, COUNT(DISTINCT account_no) AS account_count FROM transaction_record WHERE is_deleted = 0 AND trans_status = 2 GROUP BY pay_channel HAVING COUNT(DISTINCT trans_type) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "T03",
+    "question": "失败的充值中，哪些已经取得外部渠道单号？排除已删除的流水和外部渠道单号为 NULL 或空串的记录。需要平台交易单号、外部渠道单号、支付渠道。",
+    "reference": "SELECT trans_no, out_trans_no, pay_channel FROM transaction_record WHERE trans_type = 1 AND trans_status = 3 AND is_deleted = 0 AND out_trans_no IS NOT NULL AND out_trans_no <> ''",
+    "ordered": false
+  },
+  {
+    "id": "T04",
+    "question": "对账时发现有些提现没有批次号。按交易币种列出批次号为 NULL 的未删除成功提现笔数和实际扣减金额合计，只列有这类提现的币种。",
+    "reference": "SELECT currency_code, COUNT(*) AS missing_batch_count, SUM(actual_amount) AS actual_total FROM transaction_record WHERE trans_type = 2 AND trans_status = 2 AND is_deleted = 0 AND order_batch_no IS NULL GROUP BY currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T05",
+    "question": "只看没有删除的成功转账支出和转账收入，过滤掉对方账号为空或 NULL 的流水。请列出交易类型编码、资金账号、对方账号和交易后账户余额，每条流水一行。",
+    "reference": "SELECT trans_type, account_no, opposite_account_no, balance_after FROM transaction_record WHERE trans_type IN (3, 4) AND is_deleted = 0 AND trans_status = 2 AND opposite_account_no IS NOT NULL AND opposite_account_no <> ''",
+    "ordered": false
+  },
+  {
+    "id": "T06",
+    "question": "哪些资金账号在至少两个支付渠道有成功记录？只统计未删除的成功流水，返回账号、渠道去重数和成功笔数。",
+    "reference": "SELECT account_no, COUNT(DISTINCT pay_channel) AS channel_count, COUNT(*) AS success_count FROM transaction_record WHERE is_deleted = 0 AND trans_status = 2 GROUP BY account_no HAVING COUNT(DISTINCT pay_channel) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "T07",
+    "question": "每个支付渠道在每种币种下，单笔本金最高的成功流水是哪几笔？不算已删除流水，并列都保留。输出支付渠道、币种、平台交易单号和本金。",
+    "reference": "SELECT t.pay_channel, t.currency_code, t.trans_no, t.trans_amount FROM transaction_record t WHERE t.is_deleted = 0 AND t.trans_status = 2 AND t.trans_amount = (SELECT MAX(s.trans_amount) FROM transaction_record s WHERE s.pay_channel = t.pay_channel AND s.currency_code = t.currency_code AND s.is_deleted = 0 AND s.trans_status = 2)",
+    "ordered": false
+  },
+  {
+    "id": "T08",
+    "question": "把未删除的充值流水按创建日期做日报，日期不带时分秒。每个有充值的日期给出成功笔数、失败笔数，两项分列，没有的填零。按日期从早到晚排列。",
+    "reference": "SELECT DATE(create_time) AS created_day, SUM(CASE WHEN trans_status = 2 THEN 1 ELSE 0 END) AS success_count, SUM(CASE WHEN trans_status = 3 THEN 1 ELSE 0 END) AS failure_count FROM transaction_record WHERE is_deleted = 0 AND trans_type = 1 GROUP BY DATE(create_time) ORDER BY created_day ASC",
+    "ordered": true
+  },
+  {
+    "id": "T09",
+    "question": "风控校验通过、但交易并没有成功的未删除流水有哪些？我只要平台交易单号、交易状态编码、交易摘要。",
+    "reference": "SELECT trans_no, trans_status, trans_desc FROM transaction_record WHERE risk_verify_result = 1 AND trans_status <> 2 AND is_deleted = 0",
+    "ordered": false
+  },
+  {
+    "id": "T10",
+    "question": "从未删除且成功的人民币（CNY）交易中，按手续费从高到低取前三条，手续费相同时按平台交易单号升序。列出平台交易单号、交易类型编码、手续费和本金。",
+    "reference": "SELECT trans_no, trans_type, fee_amount, trans_amount FROM transaction_record WHERE is_deleted = 0 AND trans_status = 2 AND currency_code = 'CNY' ORDER BY fee_amount DESC, trans_no ASC LIMIT 3",
+    "ordered": true
+  },
+  {
+    "id": "T11",
+    "question": "按资金账号找第一笔未删除的交易，不限状态。取创建时间最早的一笔，同一时刻就取平台交易单号最小的。返回账号、平台交易单号和交易后余额。",
+    "reference": "SELECT t.account_no, t.trans_no, t.balance_after FROM transaction_record t WHERE t.is_deleted = 0 AND NOT EXISTS (SELECT 1 FROM transaction_record s WHERE s.is_deleted = 0 AND s.account_no = t.account_no AND (s.create_time < t.create_time OR (s.create_time = t.create_time AND s.trans_no < t.trans_no)))",
+    "ordered": false
+  },
+  {
+    "id": "T12",
+    "question": "在未删除的成功交易中，按交易币种对比有无手续费的平均本金。每个币种输出一行，分别给出手续费大于零、等于零的平均本金，两列中缺少数据的那列留 NULL。",
+    "reference": "SELECT currency_code, AVG(CASE WHEN fee_amount > 0 THEN trans_amount END) AS avg_charged, AVG(CASE WHEN fee_amount = 0 THEN trans_amount END) AS avg_free FROM transaction_record WHERE is_deleted = 0 AND trans_status = 2 GROUP BY currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T13",
+    "question": "企业账户成功提现的每笔手续费是多少？账户和流水都排除已删除项，列出企业账户的用户ID、平台交易单号、交易币种和手续费。",
+    "reference": "SELECT a.user_id, t.trans_no, t.currency_code, t.fee_amount FROM user_account a JOIN transaction_record t ON a.account_no = t.account_no WHERE a.account_type = 2 AND a.is_deleted = 0 AND t.is_deleted = 0 AND t.trans_type = 2 AND t.trans_status = 2",
+    "ordered": false
+  },
+  {
+    "id": "T14",
+    "question": "有充值失败的客户是从哪儿开户的？按开户渠道、账户风险等级分组，给出充值失败的不同用户数。只列出现过失败的组合，排除已删除的账户和流水。",
+    "reference": "SELECT a.open_channel, a.risk_level, COUNT(DISTINCT a.user_id) AS affected_users FROM user_account a JOIN transaction_record t ON t.account_no = a.account_no WHERE t.trans_type = 1 AND t.trans_status = 3 AND a.is_deleted = 0 AND t.is_deleted = 0 GROUP BY a.open_channel, a.risk_level",
+    "ordered": false
+  },
+  {
+    "id": "T15",
+    "question": "哪些未删除的资金账户至今没有一笔未删除的成功交易？从未发生交易的账户也要算。输出用户ID、账号、账户状态编码。",
+    "reference": "SELECT a.user_id, a.account_no, a.account_status FROM user_account a WHERE a.is_deleted = 0 AND NOT EXISTS (SELECT 1 FROM transaction_record t WHERE t.account_no = a.account_no AND t.trans_status = 2 AND t.is_deleted = 0)",
+    "ordered": false
+  },
+  {
+    "id": "T16",
+    "question": "给每个未删除的资金账号汇总与账户同币种的成功充值本金，忽略已删除流水。返回账号、账户币种、充值本金合计，从未成功充值的也要列出并填零。",
+    "reference": "SELECT a.account_no, a.currency_code, COALESCE(SUM(t.trans_amount), 0) AS deposit_total FROM user_account a LEFT JOIN transaction_record t ON t.account_no = a.account_no AND t.currency_code = a.currency_code AND t.trans_type = 1 AND t.trans_status = 2 AND t.is_deleted = 0 WHERE a.is_deleted = 0 GROUP BY a.account_no, a.currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T17",
+    "question": "查看成功交易中单笔本金超过该资金账户当前可用余额的情况。只比较同币种且双方都未删除的记录，列出用户ID、平台交易单号以及本金比余额高出的金额。",
+    "reference": "SELECT a.user_id, t.trans_no, t.trans_amount - a.balance AS excess_amount FROM transaction_record t JOIN user_account a ON a.account_no = t.account_no AND a.currency_code = t.currency_code WHERE t.trans_status = 2 AND t.is_deleted = 0 AND a.is_deleted = 0 AND t.trans_amount > a.balance",
+    "ordered": false
+  },
+  {
+    "id": "T18",
+    "question": "看一下开户渠道和支付渠道的交叉分布，只显示有交易的渠道组合。每行要有开户渠道、支付渠道、不同持有人数和交易笔数。交易状态不限，两张表只取未删除记录。",
+    "reference": "SELECT a.open_channel, t.pay_channel, COUNT(DISTINCT a.user_id) AS holders, COUNT(*) AS tx_count FROM user_account a JOIN transaction_record t ON t.account_no = a.account_no WHERE a.is_deleted = 0 AND t.is_deleted = 0 GROUP BY a.open_channel, t.pay_channel",
+    "ordered": false
+  },
+  {
+    "id": "T19",
+    "question": "找出高于本账号同币种成功交易平均本金的成功流水。平均值包含待比较的这一笔，账户和交易均须未删除。列出持有人用户ID、平台交易单号、交易币种和本金。",
+    "reference": "SELECT a.user_id, t.trans_no, t.currency_code, t.trans_amount FROM transaction_record t JOIN user_account a ON t.account_no = a.account_no WHERE a.is_deleted = 0 AND t.is_deleted = 0 AND t.trans_status = 2 AND t.trans_amount > (SELECT AVG(s.trans_amount) FROM transaction_record s WHERE s.account_no = t.account_no AND s.currency_code = t.currency_code AND s.trans_status = 2 AND s.is_deleted = 0)",
+    "ordered": false
+  },
+  {
+    "id": "T20",
+    "question": "同一个账号既成功充值过又成功提现过的客户有哪些？每个账号只列一行，给出账号、用户ID和开户渠道。已删除的账户和交易不参与。",
+    "reference": "SELECT a.account_no, a.user_id, a.open_channel FROM user_account a JOIN transaction_record t ON t.account_no = a.account_no WHERE a.is_deleted = 0 AND t.is_deleted = 0 AND t.trans_status = 2 AND t.trans_type IN (1, 2) GROUP BY a.account_no, a.user_id, a.open_channel HAVING COUNT(DISTINCT t.trans_type) = 2",
+    "ordered": false
+  },
+  {
+    "id": "T21",
+    "question": "按成功人民币交易（CNY）的手续费合计给账号排名，只保留合计为正的前两名，金额从高到低，同额按账号升序。账户和交易均未删除。返回账号、用户ID、手续费合计。",
+    "reference": "SELECT a.account_no, a.user_id, SUM(t.fee_amount) AS fee_total FROM user_account a JOIN transaction_record t ON a.account_no = t.account_no WHERE t.trans_status = 2 AND t.currency_code = 'CNY' AND a.is_deleted = 0 AND t.is_deleted = 0 GROUP BY a.account_no, a.user_id HAVING SUM(t.fee_amount) > 0 ORDER BY fee_total DESC, a.account_no ASC LIMIT 2",
+    "ordered": true
+  },
+  {
+    "id": "T22",
+    "question": "转账支出成功后，钱从谁的账户转给了谁？每笔只列平台交易单号、付款人用户ID、收款人用户ID。只取流水和双方账户都未删除且两边都能匹配到的记录。",
+    "reference": "SELECT t.trans_no, src.user_id AS payer_id, dst.user_id AS receiver_id FROM transaction_record t JOIN user_account src ON src.account_no = t.account_no JOIN user_account dst ON dst.account_no = t.opposite_account_no WHERE t.trans_type = 3 AND t.trans_status = 2 AND t.is_deleted = 0 AND src.is_deleted = 0 AND dst.is_deleted = 0",
+    "ordered": false
+  },
+  {
+    "id": "T23",
+    "question": "对成功的转账收入流水，想知道不同开户渠道组合收了多少笔。按付款方开户渠道、收款方开户渠道列出笔数。付款方用对方账号匹配，收款方用流水自身账号匹配。双方账户和流水均需存在且未删除。",
+    "reference": "SELECT src.open_channel AS payer_channel, dst.open_channel AS receiver_channel, COUNT(*) AS transfer_count FROM transaction_record t JOIN user_account src ON src.account_no = t.opposite_account_no JOIN user_account dst ON dst.account_no = t.account_no WHERE t.trans_type = 4 AND t.trans_status = 2 AND t.is_deleted = 0 AND src.is_deleted = 0 AND dst.is_deleted = 0 GROUP BY src.open_channel, dst.open_channel",
+    "ordered": false
+  },
+  {
+    "id": "T24",
+    "question": "列出作为成功转账支出的对方账号收过钱、但自己没有成功转账支出过的账户。只使用未删除的账户和流水，返回账号与用户ID，每户一行。",
+    "reference": "SELECT a.account_no, a.user_id FROM user_account a WHERE a.is_deleted = 0 AND EXISTS (SELECT 1 FROM transaction_record t WHERE t.opposite_account_no = a.account_no AND t.trans_type = 3 AND t.trans_status = 2 AND t.is_deleted = 0) AND NOT EXISTS (SELECT 1 FROM transaction_record p WHERE p.account_no = a.account_no AND p.trans_type = 3 AND p.trans_status = 2 AND p.is_deleted = 0)",
+    "ordered": false
+  },
+  {
+    "id": "T25",
+    "question": "成功的转账流水中，哪几笔的对方账户风险等级比本方更高？转账收入和支出都查，排除流水或任一账户已删除、账号未匹配的情况。返回平台交易单号、本方风险等级、对方风险等级。",
+    "reference": "SELECT t.trans_no, a.risk_level AS own_risk, b.risk_level AS opposite_risk FROM transaction_record t JOIN user_account a ON a.account_no = t.account_no JOIN user_account b ON b.account_no = t.opposite_account_no WHERE t.trans_type IN (3, 4) AND t.trans_status = 2 AND t.is_deleted = 0 AND a.is_deleted = 0 AND b.is_deleted = 0 AND b.risk_level > a.risk_level",
+    "ordered": false
+  },
+  {
+    "id": "T26",
+    "question": "按开户渠道和账户币种，汇总有成功交易的账户当前可用余额。每个账号的余额只能计入一次，不同账号余额相同也都要算。只列有成功交易的组合，返回开户渠道、币种、余额合计。忽略已删除的流水和账户。",
+    "reference": "SELECT a.open_channel, a.currency_code, SUM(a.balance) AS balance_total FROM user_account a WHERE a.is_deleted = 0 AND EXISTS (SELECT 1 FROM transaction_record t WHERE t.account_no = a.account_no AND t.trans_status = 2 AND t.is_deleted = 0) GROUP BY a.open_channel, a.currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T27",
+    "question": "每个资金账号取最近一笔与账户同币种的未删除流水，以创建时间为准，并列取平台交易单号最大的。列出账号、用户ID、该笔交易后余额和账户当前可用余额，只要未删除且有相应流水的账户。",
+    "reference": "SELECT a.account_no, a.user_id, t.balance_after, a.balance FROM user_account a JOIN transaction_record t ON t.account_no = a.account_no AND t.currency_code = a.currency_code WHERE a.is_deleted = 0 AND t.is_deleted = 0 AND t.trans_no = (SELECT s.trans_no FROM transaction_record s WHERE s.account_no = a.account_no AND s.currency_code = a.currency_code AND s.is_deleted = 0 ORDER BY s.create_time DESC, s.trans_no DESC LIMIT 1)",
+    "ordered": false
+  },
+  {
+    "id": "T28",
+    "question": "每种账户类型下，未删除的成功人民币（CNY）交易中手续费最高的流水是哪几笔？排除已删除的账户，只看有正手续费的交易，最高并列时全部列出。输出账户类型编码、平台交易单号和手续费。",
+    "reference": "SELECT a.account_type, t.trans_no, t.fee_amount FROM transaction_record t JOIN user_account a ON a.account_no = t.account_no JOIN (SELECT b.account_type, MAX(s.fee_amount) AS peak_fee FROM user_account b JOIN transaction_record s ON s.account_no = b.account_no WHERE s.currency_code = 'CNY' AND s.trans_status = 2 AND s.is_deleted = 0 AND b.is_deleted = 0 AND s.fee_amount > 0 GROUP BY b.account_type) peak ON peak.account_type = a.account_type AND peak.peak_fee = t.fee_amount WHERE t.currency_code = 'CNY' AND t.trans_status = 2 AND t.is_deleted = 0 AND a.is_deleted = 0",
+    "ordered": false
+  },
+  {
+    "id": "T29",
+    "question": "检查支付渠道的账号匹配质量。按支付渠道列出未删除流水总笔数和其中找不到未删除账户的笔数，匹配全部成功的渠道也要列出，未匹配笔数填零。",
+    "reference": "SELECT t.pay_channel, COUNT(*) AS all_flows, COUNT(*) - COUNT(a.account_no) AS missing_accounts FROM transaction_record t LEFT JOIN user_account a ON a.account_no = t.account_no AND a.is_deleted = 0 WHERE t.is_deleted = 0 GROUP BY t.pay_channel",
+    "ordered": false
+  },
+  {
+    "id": "T30",
+    "question": "按持有人用户ID和交易币种计算成功充值本金减成功提现本金的净额。只列有成功充值或提现的组合，缺一项按零算。排除已删除的账户和交易，输出用户ID、币种、净额。",
+    "reference": "SELECT a.user_id, t.currency_code, SUM(CASE WHEN t.trans_type = 1 THEN t.trans_amount ELSE -t.trans_amount END) AS net_amount FROM user_account a JOIN transaction_record t ON a.account_no = t.account_no WHERE a.is_deleted = 0 AND t.is_deleted = 0 AND t.trans_status = 2 AND t.trans_type IN (1, 2) GROUP BY a.user_id, t.currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T31",
+    "question": "有多少正常状态的资金账户做过不收手续费的成功交易？按账户类型列出全部正常账户数和其中发生过这类交易的账号数，没有的填零。排除已删除记录，保留每种有正常账户的类型编码。",
+    "reference": "SELECT a.account_type, COUNT(*) AS normal_accounts, COUNT(f.account_no) AS no_fee_accounts FROM user_account a LEFT JOIN (SELECT DISTINCT account_no FROM transaction_record WHERE is_deleted = 0 AND trans_status = 2 AND fee_amount = 0) f ON f.account_no = a.account_no WHERE a.account_status = 1 AND a.is_deleted = 0 GROUP BY a.account_type",
+    "ordered": false
+  },
+  {
+    "id": "T32",
+    "question": "未删除的个人账户中，哪些只有成功交易，从未出现其他状态？排除没有任何流水的账户和已删除流水，输出账号、用户ID、交易笔数。",
+    "reference": "SELECT a.account_no, a.user_id, COUNT(*) AS tx_count FROM user_account a JOIN transaction_record t ON t.account_no = a.account_no WHERE a.is_deleted = 0 AND a.account_type = 1 AND t.is_deleted = 0 GROUP BY a.account_no, a.user_id HAVING MIN(t.trans_status) = 2 AND MAX(t.trans_status) = 2",
+    "ordered": false
+  },
+  {
+    "id": "T33",
+    "question": "想看中风险账户的成功交易分布。按交易类型编码和交易币种汇总，列出交易类型编码、币种、最小单笔本金和最大单笔本金。只看有成交的组合，两张表均排除已删除记录。",
+    "reference": "SELECT t.trans_type, t.currency_code, MIN(t.trans_amount) AS min_principal, MAX(t.trans_amount) AS max_principal FROM user_account a JOIN transaction_record t ON t.account_no = a.account_no WHERE a.risk_level = 2 AND a.is_deleted = 0 AND t.trans_status = 2 AND t.is_deleted = 0 GROUP BY t.trans_type, t.currency_code",
+    "ordered": false
+  },
+  {
+    "id": "T34",
+    "question": "在收过正手续费的账户中，还有哪些成功交易没有收费？正手续费也必须来自成功交易，两类流水和账户都不能已删除。逐笔列出未收费交易的平台交易单号、持有人用户ID和支付渠道。",
+    "reference": "SELECT t.trans_no, a.user_id, t.pay_channel FROM transaction_record t JOIN user_account a ON a.account_no = t.account_no WHERE a.is_deleted = 0 AND t.is_deleted = 0 AND t.trans_status = 2 AND t.fee_amount = 0 AND EXISTS (SELECT 1 FROM transaction_record s WHERE s.account_no = a.account_no AND s.is_deleted = 0 AND s.trans_status = 2 AND s.fee_amount > 0)",
+    "ordered": false
+  },
+  {
+    "id": "T35",
+    "question": "哪些客户在开户当天就有交易？按账户和流水的创建日期比较，忽略时分秒及交易状态。返回开户日期、用户ID和当天的交易笔数，只算未删除的账户及流水。",
+    "reference": "SELECT DATE(a.create_time) AS opened_day, a.user_id, COUNT(*) AS tx_count FROM user_account a JOIN transaction_record t ON a.account_no = t.account_no AND DATE(a.create_time) = DATE(t.create_time) WHERE a.is_deleted = 0 AND t.is_deleted = 0 GROUP BY DATE(a.create_time), a.user_id",
+    "ordered": false
+  },
+  {
+    "id": "T36",
+    "question": "查出至少有一笔成功交易的未删除子账户，按账号列出用户ID、账号、第一笔和最后一笔成功交易的创建时间。已删除的流水不计。",
+    "reference": "SELECT a.user_id, a.account_no, MIN(t.create_time) AS first_time, MAX(t.create_time) AS last_time FROM user_account a JOIN transaction_record t ON a.account_no = t.account_no WHERE a.account_type = 3 AND a.is_deleted = 0 AND t.is_deleted = 0 AND t.trans_status = 2 GROUP BY a.user_id, a.account_no",
+    "ordered": false
+  },
+  {
+    "id": "T37",
+    "question": "按可用余额从低到高列出有过失败交易的未删除人民币（CNY）账户，相同余额按账号升序。失败流水必须未删除，结果每个账户一行，仅给账号和可用余额。",
+    "reference": "SELECT a.account_no, a.balance FROM user_account a WHERE a.currency_code = 'CNY' AND a.is_deleted = 0 AND EXISTS (SELECT 1 FROM transaction_record t WHERE t.account_no = a.account_no AND t.is_deleted = 0 AND t.trans_status = 3) ORDER BY a.balance ASC, a.account_no ASC",
+    "ordered": true
+  },
+  {
+    "id": "T38",
+    "question": "我想看未删除的高风险账户有哪些未成功的交易，失败的也要。只列未删除且交易状态不是成功的流水，返回用户ID、平台交易单号、账户状态编码和交易状态编码。",
+    "reference": "SELECT a.user_id, t.trans_no, a.account_status, t.trans_status FROM user_account a JOIN transaction_record t ON t.account_no = a.account_no WHERE a.risk_level = 3 AND a.is_deleted = 0 AND t.is_deleted = 0 AND t.trans_status <> 2",
+    "ordered": false
+  },
+  {
+    "id": "T39",
+    "question": "找有成功交易但从未成功提现的账户。按开户渠道统计这样的不同账户数，只列有符合条件账户的渠道。流水及账户中的已删除记录都排除。",
+    "reference": "SELECT a.open_channel, COUNT(*) AS qualifying_accounts FROM user_account a WHERE a.is_deleted = 0 AND EXISTS (SELECT 1 FROM transaction_record t WHERE t.account_no = a.account_no AND t.trans_status = 2 AND t.is_deleted = 0) AND NOT EXISTS (SELECT 1 FROM transaction_record s WHERE s.account_no = a.account_no AND s.trans_status = 2 AND s.trans_type = 2 AND s.is_deleted = 0) GROUP BY a.open_channel",
+    "ordered": false
+  },
+  {
+    "id": "T40",
+    "question": "针对已有未删除流水的每种账户风险等级和交易币种，汇总成功交易的实际到账或扣减金额，并统计未成功的交易笔数。只关联未删除账户，没有成功交易时金额记零。返回等级、币种、金额合计、未成功笔数。",
+    "reference": "SELECT a.risk_level, t.currency_code, SUM(CASE WHEN t.trans_status = 2 THEN t.actual_amount ELSE 0 END) AS success_actual, SUM(CASE WHEN t.trans_status <> 2 THEN 1 ELSE 0 END) AS not_successful FROM user_account a JOIN transaction_record t ON a.account_no = t.account_no WHERE a.is_deleted = 0 AND t.is_deleted = 0 GROUP BY a.risk_level, t.currency_code",
+    "ordered": false
+  }
+]

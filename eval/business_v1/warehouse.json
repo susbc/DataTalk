@@ -1,0 +1,242 @@
+[
+  {
+    "id": "D01",
+    "question": "商品目录里哪些类目有至少两款商品？列出类目 ID、商品数和该类目最高价与最低价的差额。",
+    "reference": "SELECT category_id, COUNT(*) AS product_count, MAX(price) - MIN(price) AS price_spread FROM goods_info GROUP BY category_id HAVING COUNT(*) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "D02",
+    "question": "挑出标价高于本类目平均标价的商品，给我商品 ID、商品名和标价。",
+    "reference": "SELECT g.goods_id, g.goods_name, g.price FROM goods_info g JOIN (SELECT category_id, AVG(price) AS avg_price FROM goods_info GROUP BY category_id) a ON g.category_id = a.category_id WHERE g.price > a.avg_price",
+    "ordered": false
+  },
+  {
+    "id": "D03",
+    "question": "按用户档案中的城市编码汇总注册人数、最早注册时间和最晚注册时间。列出城市编码和这三项，人数多的在前，同人数时城市编码升序。",
+    "reference": "SELECT city_code, COUNT(*) AS registrations, MIN(register_time) AS first_registration, MAX(register_time) AS last_registration FROM user_info GROUP BY city_code ORDER BY registrations DESC, city_code ASC",
+    "ordered": true
+  },
+  {
+    "id": "D04",
+    "question": "同一订单拆成多笔退款的情况有哪些？只看至少有两条退款记录的订单，返回订单号、退款笔数和累计退款金额。",
+    "reference": "SELECT order_id, COUNT(*) AS refund_count, SUM(refund_amount) AS amount_refunded FROM order_refund GROUP BY order_id HAVING COUNT(*) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "D05",
+    "question": "要做退款日报。按退款表的 dt 统计 2026 年 12 月 1 日至 5 日（含首尾）每天涉及的不同订单数、退款金额合计，只列有退款记录的日期和这两项，按日期从早到晚。",
+    "reference": "SELECT dt, COUNT(DISTINCT order_id) AS affected_orders, SUM(refund_amount) AS refunded FROM order_refund WHERE dt BETWEEN '2026-12-01' AND '2026-12-05' GROUP BY dt ORDER BY dt ASC",
+    "ordered": true
+  },
+  {
+    "id": "D06",
+    "question": "哪些用户在同一天下过至少两单？按订单日期 dt 和用户分组，返回用户 ID、日期、当天买过的商品种数和当天支付总额。",
+    "reference": "SELECT user_id, dt, COUNT(DISTINCT goods_id) AS products, SUM(pay_amount) AS daily_payment FROM user_order GROUP BY user_id, dt HAVING COUNT(*) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "D07",
+    "question": "找出 2026 年 11 月和 12 月这两个月都下过单的用户，只列用户 ID，不要重复。月份以订单 dt 为准。",
+    "reference": "SELECT user_id FROM user_order WHERE dt >= '2026-11-01' AND dt < '2027-01-01' GROUP BY user_id HAVING MIN(dt) < '2026-12-01' AND MAX(dt) >= '2026-12-01'",
+    "ordered": false
+  },
+  {
+    "id": "D08",
+    "question": "在订单明细中，仅考虑发生退款的订单，按类目汇总。返回类目 ID、有退款的订单数和这些订单的净销售额合计。",
+    "reference": "SELECT category_id, COUNT(*) AS orders_with_refunds, SUM(net_sales_amount) AS net_sales FROM dwd_order_detail WHERE refund_amount > 0 GROUP BY category_id",
+    "ordered": false
+  },
+  {
+    "id": "D09",
+    "question": "城市销售日报里，净销售额最高的三个城市与日期组合是哪几个？返回城市编码、日期 dt 和净销售额，净销售额降序，并列时先按日期再按城市编码升序。",
+    "reference": "SELECT city_code, dt, net_sales_amount FROM dws_city_sales_d ORDER BY net_sales_amount DESC, dt ASC, city_code ASC LIMIT 3",
+    "ordered": true
+  },
+  {
+    "id": "D10",
+    "question": "看类目每日排名，每个曾拿过第一名的类目一共夺冠多少天？只要类目 ID 和去重后的天数。",
+    "reference": "SELECT category_id, COUNT(DISTINCT stat_date) AS winning_days FROM ads_category_rank_d WHERE rank_no = 1 GROUP BY category_id",
+    "ordered": false
+  },
+  {
+    "id": "D11",
+    "question": "给运营列一份从未下单的注册用户名单，只要用户 ID 和用户名。",
+    "reference": "SELECT u.user_id, u.user_name FROM user_info u LEFT JOIN user_order o ON u.user_id = o.user_id WHERE o.order_id IS NULL",
+    "ordered": false
+  },
+  {
+    "id": "D12",
+    "question": "按城市资料汇总各省的注册用户数和有注册用户的城市数。列出省份编码、省名和两个数量，即使整个省没有注册用户也保留并记 0。",
+    "reference": "SELECT c.province_code, c.province_name, COUNT(u.user_id) AS registered, COUNT(DISTINCT u.city_code) AS active_cities FROM city_info c LEFT JOIN user_info u ON c.city_code = u.city_code GROUP BY c.province_code, c.province_name",
+    "ordered": false
+  },
+  {
+    "id": "D13",
+    "question": "商品资料里哪些款从未出现在订单里？列出商品 ID、商品名称和标价。",
+    "reference": "SELECT g.goods_id, g.goods_name, g.price FROM goods_info g LEFT JOIN user_order o ON g.goods_id = o.goods_id WHERE o.order_id IS NULL",
+    "ordered": false
+  },
+  {
+    "id": "D14",
+    "question": "查每位买家的首单商品。以创建时间最早的一单为准，同一时间取订单号最小的那单。列出用户 ID、首单订单号和商品名称。",
+    "reference": "SELECT f.user_id, f.order_id, g.goods_name FROM (SELECT user_id, order_id, goods_id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY create_time ASC, order_id ASC) AS seq FROM user_order) f JOIN goods_info g ON f.goods_id = g.goods_id WHERE f.seq = 1",
+    "ordered": false
+  },
+  {
+    "id": "D15",
+    "question": "帮我核对支付金额低于商品标价的订单，列出订单号、商品名称和少付的金额（标价减支付金额），不要扣退款。",
+    "reference": "SELECT o.order_id, g.goods_name, g.price - o.pay_amount AS discount_amount FROM user_order o JOIN goods_info g ON o.goods_id = g.goods_id WHERE o.pay_amount < g.price",
+    "ordered": false
+  },
+  {
+    "id": "D16",
+    "question": "按下过单的不同用户数选出覆盖人数最多的两个商品类目。列类目 ID、类目名和人数，人数降序，相同时类目 ID 升序。",
+    "reference": "SELECT g.category_id, g.category_name, COUNT(DISTINCT o.user_id) AS buyers FROM user_order o JOIN goods_info g ON o.goods_id = g.goods_id GROUP BY g.category_id, g.category_name ORDER BY buyers DESC, g.category_id ASC LIMIT 2",
+    "ordered": true
+  },
+  {
+    "id": "D17",
+    "question": "只看部分退款的订单，即累计退款大于 0 且小于该订单支付金额。请列订单号、支付金额和累计退款。",
+    "reference": "SELECT o.order_id, o.pay_amount, SUM(r.refund_amount) AS refunded FROM user_order o JOIN order_refund r ON o.order_id = r.order_id GROUP BY o.order_id, o.pay_amount HAVING SUM(r.refund_amount) > 0 AND SUM(r.refund_amount) < o.pay_amount",
+    "ordered": false
+  },
+  {
+    "id": "D18",
+    "question": "剔除有过任意退款记录的整笔订单后，按商品汇总剩余订单。给出商品 ID、剩余笔数和支付总额，没剩订单的商品不列。",
+    "reference": "SELECT o.goods_id, COUNT(*) AS kept_orders, SUM(o.pay_amount) AS kept_payment FROM user_order o LEFT JOIN order_refund r ON o.order_id = r.order_id WHERE r.refund_id IS NULL GROUP BY o.goods_id",
+    "ordered": false
+  },
+  {
+    "id": "D19",
+    "question": "哪些订单到了下单日之后才发生首次退款？以订单表和退款表各自的 dt 为准，列出订单号、下单日和首次退款日。",
+    "reference": "SELECT o.order_id, o.dt, MIN(r.dt) AS first_refund_date FROM user_order o JOIN order_refund r ON o.order_id = r.order_id GROUP BY o.order_id, o.dt HAVING MIN(r.dt) > o.dt",
+    "ordered": false
+  },
+  {
+    "id": "D20",
+    "question": "从下过单的人里筛出买过至少两种不同商品的用户，再按用户档案中的城市编码统计这些用户的人数。只返回有符合条件用户的城市编码和人数。",
+    "reference": "SELECT u.city_code, COUNT(*) AS buyers FROM user_info u JOIN (SELECT user_id FROM user_order GROUP BY user_id HAVING COUNT(DISTINCT goods_id) >= 2) b ON u.user_id = b.user_id GROUP BY u.city_code",
+    "ordered": false
+  },
+  {
+    "id": "D21",
+    "question": "按买家的注册城市归属省份汇总订单。给出有订单的省份编码、省名、支付总额和去重买家数，支付总额从高到低，同额按省份编码升序。",
+    "reference": "SELECT c.province_code, c.province_name, SUM(o.pay_amount) AS total_payment, COUNT(DISTINCT o.user_id) AS buyers FROM user_order o JOIN user_info u ON o.user_id = u.user_id JOIN city_info c ON u.city_code = c.city_code GROUP BY c.province_code, c.province_name ORDER BY total_payment DESC, c.province_code ASC",
+    "ordered": true
+  },
+  {
+    "id": "D22",
+    "question": "各城市按注册用户的单笔支付金额选出第一名的订单，同额取订单号最小的。输出城市名称、订单号、下单用户名和支付金额，只列有订单的城市。",
+    "reference": "SELECT c.city_name, b.order_id, b.user_name, b.pay_amount FROM (SELECT u.city_code, u.user_name, o.order_id, o.pay_amount, ROW_NUMBER() OVER (PARTITION BY u.city_code ORDER BY o.pay_amount DESC, o.order_id ASC) AS seq FROM user_order o JOIN user_info u ON o.user_id = u.user_id) b JOIN city_info c ON b.city_code = c.city_code WHERE b.seq = 1",
+    "ordered": false
+  },
+  {
+    "id": "D23",
+    "question": "按商品看售后，取累计退款金额排名前三的商品。返回商品 ID、名称、退款总额和涉及的去重订单数。退款总额降序，同额按商品 ID 升序，只算有退款记录的商品。",
+    "reference": "SELECT g.goods_id, g.goods_name, SUM(r.refund_amount) AS total_refund, COUNT(DISTINCT o.order_id) AS affected_orders FROM order_refund r JOIN user_order o ON r.order_id = o.order_id JOIN goods_info g ON o.goods_id = g.goods_id GROUP BY g.goods_id, g.goods_name ORDER BY total_refund DESC, g.goods_id ASC LIMIT 3",
+    "ordered": true
+  },
+  {
+    "id": "D24",
+    "question": "各省份在哪些商品类目有买家？按用户档案里的城市定位省份，返回省份编码、类目 ID、下过该类目订单的城市数量，同一城市只算一次。只列有订单的组合。",
+    "reference": "SELECT c.province_code, g.category_id, COUNT(DISTINCT u.city_code) AS city_count FROM user_order o JOIN user_info u ON o.user_id = u.user_id JOIN city_info c ON u.city_code = c.city_code JOIN goods_info g ON o.goods_id = g.goods_id GROUP BY c.province_code, g.category_id",
+    "ordered": false
+  },
+  {
+    "id": "D25",
+    "question": "按用户统计退款情况，只列出有退款的人。给出用户 ID、用户名、退款记录数、发生退款的不同订单数、累计退款额。",
+    "reference": "SELECT u.user_id, u.user_name, COUNT(r.refund_id) AS refunds, COUNT(DISTINCT o.order_id) AS affected_orders, SUM(r.refund_amount) AS total_refund FROM order_refund r JOIN user_order o ON r.order_id = o.order_id JOIN user_info u ON o.user_id = u.user_id GROUP BY u.user_id, u.user_name",
+    "ordered": false
+  },
+  {
+    "id": "D26",
+    "question": "每个省份下单人数最多的商品是哪款？人数并列时取商品 ID 最小的。按用户城市确定省份，只列有订单的省份编码、商品 ID、商品名和去重买家数。",
+    "reference": "SELECT b.province_code, b.goods_id, g.goods_name, b.buyers FROM (SELECT a.province_code, a.goods_id, a.buyers, ROW_NUMBER() OVER (PARTITION BY a.province_code ORDER BY a.buyers DESC, a.goods_id ASC) AS seq FROM (SELECT c.province_code, o.goods_id, COUNT(DISTINCT o.user_id) AS buyers FROM user_order o JOIN user_info u ON o.user_id = u.user_id JOIN city_info c ON u.city_code = c.city_code GROUP BY c.province_code, o.goods_id) a) b JOIN goods_info g ON b.goods_id = g.goods_id WHERE b.seq = 1",
+    "ordered": false
+  },
+  {
+    "id": "D27",
+    "question": "想看看各性别用户购买不同类目商品的情况。对有订单的组合，输出性别、类目 ID、下单人数（去重）和订单笔数。",
+    "reference": "SELECT u.gender, g.category_id, COUNT(DISTINCT o.user_id) AS buyer_count, COUNT(*) AS order_count FROM user_order o JOIN user_info u ON o.user_id = u.user_id JOIN goods_info g ON o.goods_id = g.goods_id GROUP BY u.gender, g.category_id",
+    "ordered": false
+  },
+  {
+    "id": "D28",
+    "question": "用用户档案、订单和退款流水核算所有注册用户的实付净额（总支付减总退款）。没下过单的也要列出，净额为 0。返回用户 ID、用户名和净额，按净额降序、用户 ID 升序排列。",
+    "reference": "SELECT u.user_id, u.user_name, COALESCE(SUM(o.pay_amount - COALESCE(r.refunded, 0)), 0) AS net_payment FROM user_info u LEFT JOIN user_order o ON u.user_id = o.user_id LEFT JOIN (SELECT order_id, SUM(refund_amount) AS refunded FROM order_refund GROUP BY order_id) r ON o.order_id = r.order_id GROUP BY u.user_id, u.user_name ORDER BY net_payment DESC, u.user_id ASC",
+    "ordered": true
+  },
+  {
+    "id": "D29",
+    "question": "按买家所在省份看单笔退款的平均金额。每条退款流水算一笔，输出有退款的省份编码、省名和平均退款额，保留原始精度。",
+    "reference": "SELECT c.province_code, c.province_name, AVG(r.refund_amount) AS mean_refund FROM order_refund r JOIN user_order o ON r.order_id = o.order_id JOIN user_info u ON o.user_id = u.user_id JOIN city_info c ON u.city_code = c.city_code GROUP BY c.province_code, c.province_name",
+    "ordered": false
+  },
+  {
+    "id": "D30",
+    "question": "列出下过单但名下所有订单都没有退款记录的用户，给出用户 ID 和用户名，一人一行。",
+    "reference": "SELECT u.user_id, u.user_name FROM user_info u JOIN user_order o ON u.user_id = o.user_id LEFT JOIN order_refund r ON o.order_id = r.order_id GROUP BY u.user_id, u.user_name HAVING COUNT(r.refund_id) = 0",
+    "ordered": false
+  },
+  {
+    "id": "D31",
+    "question": "商品目录中的每一款商品都要保留，分商品计算有退款记录的订单数和累计退款金额，无退款的两项都记 0。返回商品 ID、商品名和这两项。",
+    "reference": "SELECT g.goods_id, g.goods_name, COUNT(DISTINCT r.order_id) AS orders_with_refunds, COALESCE(SUM(r.refund_amount), 0) AS total_refund FROM goods_info g LEFT JOIN user_order o ON g.goods_id = o.goods_id LEFT JOIN order_refund r ON o.order_id = r.order_id GROUP BY g.goods_id, g.goods_name",
+    "ordered": false
+  },
+  {
+    "id": "D32",
+    "question": "找出商品标价高于全目录平均标价，实际支付却低于标价的订单。给出订单号、用户名、商品名、标价、支付金额。",
+    "reference": "SELECT o.order_id, u.user_name, g.goods_name, g.price, o.pay_amount FROM user_order o JOIN user_info u ON o.user_id = u.user_id JOIN goods_info g ON o.goods_id = g.goods_id WHERE g.price > (SELECT AVG(price) FROM goods_info) AND o.pay_amount < g.price",
+    "ordered": false
+  },
+  {
+    "id": "D33",
+    "question": "哪些订单的累计退款超过商品标价的一半？要订单号、商品名称、商品标价和累计退款金额，每单一行。",
+    "reference": "SELECT o.order_id, g.goods_name, g.price, SUM(r.refund_amount) AS total_refund FROM user_order o JOIN goods_info g ON o.goods_id = g.goods_id JOIN order_refund r ON o.order_id = r.order_id GROUP BY o.order_id, g.goods_name, g.price HAVING SUM(r.refund_amount) > g.price * 0.5",
+    "ordered": false
+  },
+  {
+    "id": "D34",
+    "question": "按城市看注册用户的下单转化。仅列有注册用户的城市，返回城市编码、城市名、注册用户数和至少下过单的注册用户数，同一人只计一次。",
+    "reference": "SELECT c.city_code, c.city_name, COUNT(DISTINCT u.user_id) AS registrations, COUNT(DISTINCT o.user_id) AS buyers FROM city_info c JOIN user_info u ON c.city_code = u.city_code LEFT JOIN user_order o ON u.user_id = o.user_id GROUP BY c.city_code, c.city_name",
+    "ordered": false
+  },
+  {
+    "id": "D35",
+    "question": "想找跨类目购买的客户。给出下过至少两个不同商品类目订单的用户 ID、用户名和下单涉及的类目数。",
+    "reference": "SELECT u.user_id, u.user_name, COUNT(DISTINCT g.category_id) AS category_count FROM user_info u JOIN user_order o ON u.user_id = o.user_id JOIN goods_info g ON o.goods_id = g.goods_id GROUP BY u.user_id, u.user_name HAVING COUNT(DISTINCT g.category_id) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "D36",
+    "question": "请按订单创建日期 dt 核对每天各商品类目的净销售额。用原始订单、商品资料和退款记录，金额按支付额减去订单的全部退款，未退款也计入。列出有成交订单的下单日期、类目 ID 和净销售额。",
+    "reference": "SELECT o.dt, g.category_id, SUM(o.pay_amount - COALESCE(r.refunded, 0)) AS net_sales FROM user_order o JOIN goods_info g ON o.goods_id = g.goods_id LEFT JOIN (SELECT order_id, SUM(refund_amount) AS refunded FROM order_refund GROUP BY order_id) r ON o.order_id = r.order_id GROUP BY o.dt, g.category_id",
+    "ordered": false
+  },
+  {
+    "id": "D37",
+    "question": "哪些用户至少两次购买了同一款商品？按用户和商品分别列出用户 ID、用户名、商品 ID、商品名以及第一笔和最后一笔订单的创建时间。",
+    "reference": "SELECT u.user_id, u.user_name, g.goods_id, g.goods_name, MIN(o.create_time) AS first_purchase, MAX(o.create_time) AS last_purchase FROM user_order o JOIN user_info u ON o.user_id = u.user_id JOIN goods_info g ON o.goods_id = g.goods_id GROUP BY u.user_id, u.user_name, g.goods_id, g.goods_name HAVING COUNT(*) >= 2",
+    "ordered": false
+  },
+  {
+    "id": "D38",
+    "question": "哪些买家买过某个类目中标价最低的商品？同价最低都算。返回用户 ID、用户名、类目 ID、商品 ID，相同用户和商品只列一次。",
+    "reference": "SELECT DISTINCT u.user_id, u.user_name, g.category_id, g.goods_id FROM user_order o JOIN user_info u ON o.user_id = u.user_id JOIN goods_info g ON o.goods_id = g.goods_id JOIN (SELECT category_id, MIN(price) AS low_price FROM goods_info GROUP BY category_id) a ON g.category_id = a.category_id AND g.price = a.low_price",
+    "ordered": false
+  },
+  {
+    "id": "D39",
+    "question": "按用户所在城市看大额订单，筛选单笔支付金额至少 100 元的订单。仅列这些订单的城市名、订单号、商品名和支付金额，按支付金额降序、订单号升序。",
+    "reference": "SELECT c.city_name, o.order_id, g.goods_name, o.pay_amount FROM user_order o JOIN user_info u ON o.user_id = u.user_id JOIN city_info c ON u.city_code = c.city_code JOIN goods_info g ON o.goods_id = g.goods_id WHERE o.pay_amount >= 100 ORDER BY o.pay_amount DESC, o.order_id ASC",
+    "ordered": true
+  },
+  {
+    "id": "D40",
+    "question": "按买家档案里的城市归属省份，找出销售覆盖至少两个省份的商品，返回商品 ID、商品名和覆盖的不同省份数。",
+    "reference": "SELECT g.goods_id, g.goods_name, COUNT(DISTINCT c.province_code) AS provinces FROM user_order o JOIN user_info u ON o.user_id = u.user_id JOIN city_info c ON u.city_code = c.city_code JOIN goods_info g ON o.goods_id = g.goods_id GROUP BY g.goods_id, g.goods_name HAVING COUNT(DISTINCT c.province_code) >= 2",
+    "ordered": false
+  }
+]

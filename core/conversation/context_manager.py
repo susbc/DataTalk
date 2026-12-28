@@ -16,11 +16,14 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
+
+from ..database_id import decode_database_id, same_database_id
+from .database import ConversationDatabase
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversation_contexts (
@@ -53,7 +56,7 @@ def has_context_schema(conn: sqlite3.Connection) -> bool:
 
 
 def invalidate_context(conn: sqlite3.Connection, conversation_id: str, now: float) -> None:
-    """删除消息时清空无法追溯来源的任务，同时使其他窗口的旧版本失效。"""
+    """删除消息或首次绑定草稿时清空旧任务，同时使其他窗口的旧版本失效。"""
     columns = _context_columns(conn)
     if not _CONTEXT_COLUMNS <= columns:
         return
@@ -81,7 +84,7 @@ class TaskState:
     requirement: Optional[str] = None
     sql: Optional[str] = None
     dialect: Optional[str] = None
-    database_connection_id: Optional[str] = None
+    database_connection_id: str | int | None = None
     database_name: Optional[str] = None
     tables: List[str] = field(default_factory=list)
     columns: List[str] = field(default_factory=list)
@@ -90,6 +93,8 @@ class TaskState:
     last_metadata_object: Optional[Dict[str, Any]] = None
     # 最近一次 Router 判定，用于调试与澄清恢复
     last_route: Optional[Dict[str, Any]] = None
+    # 只用于继续分析同一条 SQL。不能作为已验证的查询、历史示例或执行授权。
+    discussion_sql: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -111,6 +116,7 @@ class TaskState:
             last_execution_result=payload.get("last_execution_result"),
             last_metadata_object=payload.get("last_metadata_object"),
             last_route=payload.get("last_route"),
+            discussion_sql=payload.get("discussion_sql"),
         )
 
 
@@ -173,22 +179,29 @@ class ContextConflictError(RuntimeError):
 class ConversationContextManager:
     """显式上下文管理器（线程安全 + 乐观锁版本控制）。"""
 
-    def __init__(self, db_path: str, max_recent_sqls: int = 5, *,
+    def __init__(self, db_path: str | ConversationDatabase, max_recent_sqls: int = 5, *,
                  require_conversation: bool = False):
-        self._path = str(db_path)
         self._max_recent_sqls = max(1, int(max_recent_sqls))
         self._require_conversation = require_conversation
-        self._lock = threading.RLock()
+        self._owns_database = not isinstance(db_path, ConversationDatabase)
+        self._database = ConversationDatabase(db_path) if self._owns_database else db_path
+        self._path = self._database.path
+        self._lock = self._database.lock
         # 细粒度锁：避免不同会话互相阻塞
         self._session_locks: Dict[str, threading.RLock] = {}
-        Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         self._ensure_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._path, timeout=30)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+    @property
+    def requires_conversation(self) -> bool:
+        """工作台任务必须属于尚未删除的会话，独立工具可以自行提供任务 ID。"""
+        return self._require_conversation
+
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return self._database.connect()
+
+    def close(self) -> None:
+        if self._owns_database:
+            self._database.close()
 
     def _ensure_schema(self) -> None:
         with self._lock, self._connect() as conn:
@@ -252,22 +265,38 @@ class ConversationContextManager:
         with self._session_lock(conversation_id), self._lock, self._connect() as conn:
             # 在读取版本和会话状态前获得写锁，防止其他连接在检查与写入之间删除会话。
             conn.execute("BEGIN IMMEDIATE")
-            if self._require_conversation and not conn.execute(
-                "SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)
-            ).fetchone():
-                raise ContextConflictError("会话不存在或已删除，无法保存上下文")
-            if expected_reply_id is not None:
-                reply = conn.execute(
-                    """SELECT m.id, m.role, c.database_id,
-                              CASE WHEN json_valid(m.meta) THEN coalesce(
-                                  json_extract(m.meta, '$.database_connection_id'),
-                                  json_extract(m.meta, '$.db_target')) END AS target
-                       FROM chat_messages m JOIN conversations c ON c.id = m.conversation_id
-                       WHERE m.conversation_id = ? ORDER BY m.id DESC LIMIT 1""",
+            if self._require_conversation or expected_reply_id is not None:
+                conversation = conn.execute(
+                    "SELECT database_id, database_id_type, target_revision FROM conversations WHERE id = ?",
                     (conversation_id,),
                 ).fetchone()
-                if (not reply or reply["id"] != expected_reply_id or reply["role"] != "assistant"
-                        or (reply["target"] is not None and str(reply["target"]) != reply["database_id"])):
+                if not conversation:
+                    raise ContextConflictError("会话不存在或已删除，无法保存上下文")
+                bound = decode_database_id(conversation["database_id"], conversation["database_id_type"])
+                revision = conversation["target_revision"]
+                task_target = context.task.database_connection_id
+                if ((conversation["database_id"] is not None and bound is None)
+                        or (isinstance(bound, str) and bound.startswith("live:") and not revision)
+                        or (task_target is not None and not same_database_id(task_target, bound))):
+                    raise ContextConflictError("任务与会话的目标数据库不一致，无法保存上下文")
+            if expected_reply_id is not None:
+                reply = conn.execute(
+                    """SELECT id, role, meta FROM chat_messages
+                       WHERE conversation_id = ? ORDER BY id DESC LIMIT 1""",
+                    (conversation_id,),
+                ).fetchone()
+                if not reply or reply["id"] != expected_reply_id or reply["role"] != "assistant":
+                    raise ContextConflictError("回复或目标数据库已变更，无法覆盖上下文")
+                # 保留 JSON 原始类型，避免 SQLite json_extract 把 false 当成整数 0。
+                try:
+                    meta = json.loads(reply["meta"])
+                    target = meta.get("database_connection_id")
+                    if target is None:
+                        target = meta.get("db_target")
+                except (TypeError, ValueError, AttributeError) as exc:
+                    raise ContextConflictError("无法确认回复的目标数据库") from exc
+                if (not same_database_id(target, bound) or meta.get("target_revision") != revision
+                        or (meta.get("db_target") is not None and not same_database_id(meta["db_target"], bound))):
                     raise ContextConflictError("回复或目标数据库已变更，无法覆盖上下文")
             row = conn.execute(
                 "SELECT version FROM conversation_contexts WHERE conversation_id = ?",
@@ -333,6 +362,8 @@ class ConversationContextManager:
         context = self.get_context(conversation_id)
         if expected_version is not None:
             context.version = expected_version
+        if "sql" in task_updates:
+            context.task.discussion_sql = None
         for key, value in task_updates.items():
             if not hasattr(context.task, key):
                 raise ValueError(f"未知任务字段：{key}")
@@ -358,7 +389,15 @@ class ConversationContextManager:
             context.version = expected_version
 
         update = getattr(response, "context_update", None) or {}
+        if update.get("reset_topic"):
+            context.task = TaskState()
+            context.recent_sqls.clear()
+            context.recent_tables.clear()
+            context.recent_columns.clear()
+            context.recent_message_ids.clear()
         task_update = update.get("task") or {}
+        if "sql" in task_update:
+            context.task.discussion_sql = None
         for key, value in task_update.items():
             if hasattr(context.task, key):
                 setattr(context.task, key, value)
@@ -390,7 +429,7 @@ class ConversationContextManager:
                 task.agent,
                 task.requirement,
                 task.sql,
-                task.database_connection_id,
+                task.database_connection_id is not None,
             ]
         ):
             return None

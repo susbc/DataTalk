@@ -42,6 +42,7 @@ packaging/windows/Output/
 /logs/
 data/index_cache/
 data/*.db
+data/*.db-journal
 data/*.db-wal
 data/*.db-shm
 data/database_connections.json

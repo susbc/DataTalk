@@ -1,0 +1,146 @@
+[
+  {
+    "id": "A81",
+    "question": "给我一个客服负荷指标。只统计未流失、近30天下过单且有过工单的用户，输出人数和每百单对应的客服工单数。后者用这批人的工单总数乘以100再除以近30天订单总数，不要取整。",
+    "reference": "SELECT COUNT(*) AS users_n, 100.0*SUM(support_tickets)/SUM(orders_30d) AS per_hundred FROM users WHERE is_churned=0 AND orders_30d>0 AND support_tickets>0",
+    "ordered": false
+  },
+  {
+    "id": "A82",
+    "question": "按流失标记分别选出距该组最高RFM评分不超过15分的用户，最高分本人也保留。返回流失标记、用户ID和与所在组最高分的差距（最高分减本人评分）。",
+    "reference": "SELECT u.is_churned, u.user_id, m.peak-u.rfm_score AS gap_value FROM users u JOIN (SELECT is_churned, MAX(rfm_score) AS peak FROM users GROUP BY is_churned) m ON u.is_churned=m.is_churned WHERE m.peak-u.rfm_score<=15",
+    "ordered": false
+  },
+  {
+    "id": "A83",
+    "question": "按客服工单数分组，哪些组的人均近30天订单数高于全体用户的人均近30天订单数？返回每组的工单数、人数和人均近30天订单数。全体均值也要包括零订单用户。",
+    "reference": "SELECT support_tickets, COUNT(*) AS people, AVG(orders_30d) AS group_average FROM users GROUP BY support_tickets HAVING AVG(orders_30d)>(SELECT AVG(orders_30d) FROM users)",
+    "ordered": false
+  },
+  {
+    "id": "A84",
+    "question": "以2026年11月1日零点为准，黑名单中有哪些对象类型仍受限制？记录须未删除、创建时间不晚于该时刻，且没有到期时间或到期时间严格晚于该时刻。按对象类型编码返回类型编码、受限的不同对象数和不同录入人员数。",
+    "reference": "SELECT target_type, COUNT(DISTINCT target_id) AS targets, COUNT(DISTINCT create_operator) AS staff FROM risk_blacklist WHERE is_deleted=0 AND create_time<='2026-11-01 00:00:00' AND (expire_time IS NULL OR expire_time>'2026-11-01 00:00:00') GROUP BY target_type",
+    "ordered": false
+  },
+  {
+    "id": "A85",
+    "question": "每种账户币种里，哪些开户渠道的可用余额合计最高？排除已删除账户，并列第一的渠道都要。返回币种、开户渠道和该渠道在该币种下的可用余额合计。",
+    "reference": "SELECT currency_code, open_channel, channel_balance FROM (SELECT currency_code, open_channel, SUM(balance) AS channel_balance, DENSE_RANK() OVER (PARTITION BY currency_code ORDER BY SUM(balance) DESC) AS priority_no FROM user_account WHERE is_deleted=0 GROUP BY currency_code, open_channel) g WHERE priority_no=1",
+    "ordered": false
+  },
+  {
+    "id": "A86",
+    "question": "找不同账户类型的配对样本。两账户都未删除，开户渠道相同，币种也相同，但账户类型不同。每对只出现一次，列出按字典序较小的资金账号、较大的资金账号、开户渠道和币种。",
+    "reference": "SELECT a.account_no AS first_no, b.account_no AS second_no, a.open_channel, a.currency_code FROM user_account a JOIN user_account b ON a.open_channel=b.open_channel AND a.currency_code=b.currency_code AND a.account_no<b.account_no WHERE a.is_deleted=0 AND b.is_deleted=0 AND a.account_type<>b.account_type",
+    "ordered": false
+  },
+  {
+    "id": "A87",
+    "question": "分别看两类黑名单的影响面。对每个有未删除资金账户的开户渠道，给出渠道名、持有人命中用户类黑名单的不同资金账号数、资金账号本身命中对象类型编码为2的黑名单的不同资金账号数。名单只看未删除记录，未命中填0。",
+    "reference": "SELECT a.open_channel, COUNT(DISTINCT CASE WHEN u.target_id IS NOT NULL THEN a.account_no END) AS owner_hits, COUNT(DISTINCT CASE WHEN b.target_id IS NOT NULL THEN a.account_no END) AS account_hits FROM user_account a LEFT JOIN risk_blacklist u ON u.target_type=1 AND u.target_id=a.user_id AND u.is_deleted=0 LEFT JOIN risk_blacklist b ON b.target_type=2 AND b.target_id=a.account_no AND b.is_deleted=0 WHERE a.is_deleted=0 GROUP BY a.open_channel",
+    "ordered": false
+  },
+  {
+    "id": "A88",
+    "question": "按币种比较个人账户与其余类型账户的资金。每种币种给出币种、个人账户的可用余额总和、其余账户的可用余额总和及前者减后者的差额。排除已删除账户，某一类不存在时该类余额按0计。",
+    "reference": "SELECT currency_code, individual_amt, other_amt, individual_amt-other_amt AS gap_value FROM (SELECT currency_code, SUM(CASE WHEN account_type=1 THEN balance ELSE 0 END) AS individual_amt, SUM(CASE WHEN account_type<>1 THEN balance ELSE 0 END) AS other_amt FROM user_account WHERE is_deleted=0 GROUP BY currency_code) s",
+    "ordered": false
+  },
+  {
+    "id": "T81",
+    "question": "看未删除的成功人民币流水，按有无对方账号分成两类。对方账号为NULL或空字符串记为0，其余记为1。按此标记输出标记值、交易笔数和本金最高值。只显示实际出现的类别。",
+    "reference": "SELECT CASE WHEN opposite_account_no IS NULL OR opposite_account_no='' THEN 0 ELSE 1 END AS has_peer, COUNT(*) AS txn_count, MAX(trans_amount) AS highest FROM transaction_record WHERE is_deleted=0 AND trans_status=2 AND currency_code='CNY' GROUP BY has_peer",
+    "ordered": false
+  },
+  {
+    "id": "T82",
+    "question": "不论交易状态，查出交易后余额低于该笔交易本金的未删除流水。列出平台交易单号、交易状态编码、本金减交易后余额的差额以及交易币种。",
+    "reference": "SELECT trans_no, trans_status, trans_amount-balance_after AS gap_value, currency_code FROM transaction_record WHERE is_deleted=0 AND balance_after<trans_amount",
+    "ordered": false
+  },
+  {
+    "id": "T83",
+    "question": "只看未删除的成功人民币交易，哪个支付渠道的实际到账或扣减金额合计超过了所有支付渠道这项金额总和的一半？返回支付渠道、该渠道笔数和该渠道实际金额合计。",
+    "reference": "SELECT pay_channel, COUNT(*) AS txn_count, SUM(actual_amount) AS channel_total FROM transaction_record WHERE trans_status=2 AND is_deleted=0 AND currency_code='CNY' GROUP BY pay_channel HAVING 2*SUM(actual_amount)>(SELECT SUM(actual_amount) FROM transaction_record WHERE trans_status=2 AND is_deleted=0 AND currency_code='CNY')",
+    "ordered": false
+  },
+  {
+    "id": "T84",
+    "question": "按资金账号、支付渠道和交易币种分组，找出至少有两笔交易且平均本金超过200个本币单位的组合。只考虑未删除的成功流水。列出这三个分组字段、该组的本金合计和单笔本金最大值与最小值的差。",
+    "reference": "SELECT account_no, pay_channel, currency_code, SUM(trans_amount) AS amount_total, MAX(trans_amount)-MIN(trans_amount) AS amount_gap FROM transaction_record WHERE is_deleted=0 AND trans_status=2 GROUP BY account_no, pay_channel, currency_code HAVING COUNT(*)>=2 AND AVG(trans_amount)>200",
+    "ordered": false
+  },
+  {
+    "id": "T85",
+    "question": "按开户渠道看个人账户发生的人民币交易。只看未删除的个人账户及未删除的人民币流水，对方账号为NULL或空字符串才纳入，交易状态不限。列出有这类交易的开户渠道、涉及的不同账号数、笔数和本金合计。",
+    "reference": "SELECT a.open_channel, COUNT(DISTINCT t.account_no) AS accounts_n, COUNT(*) AS transactions_n, SUM(t.trans_amount) AS principal FROM user_account a JOIN transaction_record t ON a.account_no=t.account_no WHERE a.account_type=1 AND a.is_deleted=0 AND t.is_deleted=0 AND t.currency_code='CNY' AND (t.opposite_account_no IS NULL OR t.opposite_account_no='') GROUP BY a.open_channel",
+    "ordered": false
+  },
+  {
+    "id": "T86",
+    "question": "找出单笔手续费达到交易本金千分之五或以上的成功交易，要求本金为正、流水与账户同币种，双方都未删除。按手续费占本金的比例降序列出平台交易单号、持有人用户ID和该比例的小数值，比例相同按平台交易单号升序。",
+    "reference": "SELECT t.trans_no, a.user_id, 1.0*t.fee_amount/t.trans_amount AS fee_ratio FROM transaction_record t JOIN user_account a ON a.account_no=t.account_no AND a.currency_code=t.currency_code WHERE a.is_deleted=0 AND t.is_deleted=0 AND t.trans_status=2 AND t.trans_amount>0 AND t.fee_amount*1000>=t.trans_amount*5 ORDER BY fee_ratio DESC, t.trans_no ASC",
+    "ordered": true
+  },
+  {
+    "id": "T87",
+    "question": "从用户类黑名单出发，逐个对象核对其名下资金账户的交易情况。返回名单对象ID、名单上的风险等级编码、名下流水涉及的不同支付渠道数和失败交易笔数。没有账户或没有流水的对象也要保留，两个统计值均为0。三种记录都排除已删除项。",
+    "reference": "SELECT b.target_id, b.risk_level, COUNT(DISTINCT t.pay_channel) AS channels_n, SUM(CASE WHEN t.trans_status=3 THEN 1 ELSE 0 END) AS failures FROM risk_blacklist b LEFT JOIN user_account a ON b.target_id=a.user_id AND a.is_deleted=0 LEFT JOIN transaction_record t ON t.account_no=a.account_no AND t.is_deleted=0 WHERE b.target_type=1 AND b.is_deleted=0 GROUP BY b.target_id, b.risk_level",
+    "ordered": false
+  },
+  {
+    "id": "T88",
+    "question": "对成功转账支出逐笔查找对应的成功转账收入。要求本方与对方账号互换、交易币种相同且本金相等，不限时间。两边都忽略已删除流水。只列没有匹配收入的支出，给出平台交易单号、本方账号、对方账号和本金。",
+    "reference": "SELECT s.trans_no, s.account_no, s.opposite_account_no, s.trans_amount FROM transaction_record s WHERE s.is_deleted=0 AND s.trans_status=2 AND s.trans_type=3 AND NOT EXISTS (SELECT 1 FROM transaction_record r WHERE r.is_deleted=0 AND r.trans_type=4 AND r.trans_status=2 AND r.account_no=s.opposite_account_no AND r.opposite_account_no=s.account_no AND r.currency_code=s.currency_code AND r.trans_amount=s.trans_amount)",
+    "ordered": false
+  },
+  {
+    "id": "D81",
+    "question": "在原始订单表中，哪些下单日期至少有两个不同买家？按订单的 dt 分组，给出日期、第一单创建时间、最后一单创建时间和当天单笔最高支付金额，日期从早到晚。",
+    "reference": "SELECT dt, MIN(create_time) AS first_time, MAX(create_time) AS last_time, MAX(pay_amount) AS high_pay FROM user_order GROUP BY dt HAVING COUNT(DISTINCT user_id)>=2 ORDER BY dt ASC",
+    "ordered": true
+  },
+  {
+    "id": "D82",
+    "question": "使用用户购买汇总，找出累计支付金额高于全部买家平均累计支付金额，且累计支付金额大于累计净额的买家。只比较有购买记录的人。列出用户ID、性别和累计支付金额。",
+    "reference": "SELECT user_id, gender, total_pay_amount FROM dws_user_buy_summary WHERE total_order_cnt>0 AND total_pay_amount>total_net_amount AND total_pay_amount>(SELECT AVG(total_pay_amount) FROM dws_user_buy_summary WHERE total_order_cnt>0)",
+    "ordered": false
+  },
+  {
+    "id": "D83",
+    "question": "按城市销售日报计算各城市销售额的波动。仅列至少有两天销售日报的城市，返回城市编码、最小单日净销售额、最大单日净销售额以及最大值减最小值的差。没有日报的日期不补零。",
+    "reference": "SELECT city_code, MIN(net_sales_amount) AS low_net, MAX(net_sales_amount) AS high_net, MAX(net_sales_amount)-MIN(net_sales_amount) AS spread FROM dws_city_sales_d GROUP BY city_code HAVING COUNT(DISTINCT dt)>=2",
+    "ordered": false
+  },
+  {
+    "id": "D84",
+    "question": "用订单明细分析不同类目的老客贡献。这里的老客指在同一类目中至少有两笔订单的买家。按类目给出类目ID、这样的买家人数和他们在该类目所有订单的净销售额合计。没有老客的类目不列出。",
+    "reference": "SELECT category_id, COUNT(*) AS recurring_buyers, SUM(buyer_net) AS net_total FROM (SELECT category_id, user_id, SUM(net_sales_amount) AS buyer_net FROM dwd_order_detail GROUP BY category_id, user_id HAVING COUNT(*)>=2) q GROUP BY category_id",
+    "ordered": false
+  },
+  {
+    "id": "D85",
+    "question": "从原始订单确定每个用户的第二个不同下单日，同一天的多笔订单只算一天。对有第二个下单日的用户，返回用户ID、这一天的日期 dt 和这一天的支付总额。",
+    "reference": "SELECT user_id, dt, day_pay FROM (SELECT user_id, dt, SUM(pay_amount) AS day_pay, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY dt ASC) AS day_no FROM user_order GROUP BY user_id, dt) s WHERE day_no=2",
+    "ordered": false
+  },
+  {
+    "id": "D86",
+    "question": "找出同一省份中既有女性买家也有男性买家购买过的商品。以用户资料中的性别（F、M）和注册城市所属省份为准。列出省份编码、商品ID、购买过该商品的不同女性人数和不同男性人数。",
+    "reference": "SELECT c.province_code, o.goods_id, COUNT(DISTINCT CASE WHEN u.gender='F' THEN o.user_id END) AS women, COUNT(DISTINCT CASE WHEN u.gender='M' THEN o.user_id END) AS men FROM user_order o JOIN user_info u ON o.user_id=u.user_id JOIN city_info c ON u.city_code=c.city_code WHERE u.gender IN ('F','M') GROUP BY c.province_code, o.goods_id HAVING COUNT(DISTINCT u.gender)=2",
+    "ordered": false
+  },
+  {
+    "id": "D87",
+    "question": "从业务大盘宽表找出当日类目净销售额超过全站当日净销售额一半的类目，只考虑全站净销售额为正的日期。相同统计日期和类目的指标重复展示时只输出一行。给出统计日期、类目ID、类目当日净销售额和全站当日净销售额。",
+    "reference": "SELECT DISTINCT stat_date, category_id, category_net_sales, global_net_sales FROM ads_business_dashboard_d WHERE global_net_sales>0 AND category_net_sales*2>global_net_sales",
+    "ordered": false
+  },
+  {
+    "id": "D88",
+    "question": "将退款按退款日期和买家注册城市所属省份分组。按退款表与订单表各自的 dt 判断，分别汇总下单当天退的金额和下单日之后退的金额。每笔退款都计入，只有一类退款时另一项补0。返回有退款的日期、省份编码和这两个金额。",
+    "reference": "SELECT r.dt, c.province_code, SUM(CASE WHEN r.dt=o.dt THEN r.refund_amount ELSE 0 END) AS same_day, SUM(CASE WHEN r.dt>o.dt THEN r.refund_amount ELSE 0 END) AS later_day FROM order_refund r JOIN user_order o ON r.order_id=o.order_id JOIN user_info u ON o.user_id=u.user_id JOIN city_info c ON c.city_code=u.city_code GROUP BY r.dt, c.province_code",
+    "ordered": false
+  }
+]
