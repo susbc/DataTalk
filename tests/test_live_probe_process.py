@@ -143,3 +143,23 @@ def test_packaged_worker_route_bypasses_desktop_startup(local, monkeypatch):
     launcher = Path(__file__).resolve().parents[1] / "launcher.py"
     monkeypatch.setattr(probe, "_command", lambda: [sys.executable, "-B", str(launcher), "--live-db-probe"])
     _check(local)
+
+
+def test_packaged_hook_dispatches_before_third_party_imports(local, monkeypatch):
+    hook = Path(__file__).resolve().parents[1] / "packaging" / "pyi_rth_live_probe.py"
+    code = (
+        "import runpy,sys; sys.frozen=True; "
+        "sys.modules['nltk']=sys.modules['streamlit']=sys.modules['config']=None; "
+        f"runpy.run_path({str(hook)!r}); raise RuntimeError('worker did not exit')"
+    )
+    monkeypatch.setattr(probe, "_command", lambda: [sys.executable, "-B", "-c", code, "--live-db-probe"])
+    _check(local)
+
+
+@pytest.mark.parametrize("args", [[], ["-c", "pass"], ["--live-db-probe", "extra"]])
+def test_packaged_hook_leaves_other_invocations_alone(monkeypatch, args):
+    import runpy
+
+    hook = Path(__file__).resolve().parents[1] / "packaging" / "pyi_rth_live_probe.py"
+    monkeypatch.setattr(sys, "argv", ["app", *args])
+    assert "worker_main" not in runpy.run_path(str(hook))

@@ -200,7 +200,8 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    # 检测进程共用 5 秒截止时间，必须早于依赖包的运行时钩子启动。
+    runtime_hooks=[str(PROJECT_ROOT / "packaging" / "pyi_rth_live_probe.py")],
     excludes=excludes,
     noarchive=False,
 )
