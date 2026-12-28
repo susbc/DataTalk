@@ -6,6 +6,7 @@ import sqlite3
 
 import pytest
 
+from core.sql import candidate_feedback
 from core.sql.structured_plan import compile_plan, valid_grain
 
 
@@ -363,11 +364,17 @@ def test_source_only_having_has_no_projection_or_window_dependencies(db):
     assert not build({**row, "order": "ROW_NUMBER() OVER (ORDER BY amount)"})
 
 
-def test_keep_true_having_before_order_and_limit(db):
+def test_keep_true_having_before_order_and_limit(db, monkeypatch):
     base = dict(source="contracts", select="COUNT(*) AS n", having="COUNT(*)>=3")
     sql = build(base).sql
     assert "HAVING" in sql and "WHERE" not in sql
-    assert db.execute(sql).fetchall() == [(6,)]
+    if sqlite3.sqlite_version_info >= (3, 39, 0):
+        assert db.execute(sql).fetchall() == [(6,)]
+    # 交付的 MySQL 保留 HAVING。模拟库的语法与 CI 所用的 SQLite 版本有关。
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 38, 5))
+    stmt, _, original = candidate_feedback._render(sql, "mysql", ALLOWED, schema())
+    assert "HAVING" in original.sql() and "HAVING" not in stmt
+    assert db.execute(stmt).fetchall() == [(6,)]
     sql = build(
         {
             **base,
@@ -379,6 +386,15 @@ def test_keep_true_having_before_order_and_limit(db):
         }
     ).sql
     assert "HAVING" in sql and db.execute(sql).fetchall() == [(1, 5)]
+    assert "HAVING" in candidate_feedback._render(sql, "mysql", ALLOWED, schema())[0]
+
+
+@pytest.mark.parametrize("predicate,expected", [("COUNT(*)=0", [(0,)]), ("COUNT(*)>0", [])])
+def test_global_aggregate_on_empty_input_in_legacy_simulation(db, monkeypatch, predicate, expected):
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 38, 5))
+    sql = build(dict(source="contracts", filter="amount<0", select="COUNT(*) AS n", having=predicate)).sql
+    stmt, _, _ = candidate_feedback._render(sql, "mysql", ALLOWED, schema())
+    assert db.execute(stmt).fetchall() == expected
 
 
 @pytest.mark.parametrize("group", ["SUBSTR(stamp,1,7)", "SUBSTR(t.stamp,1,7)", "period_key"])

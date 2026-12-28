@@ -5,11 +5,13 @@ from copy import deepcopy
 import sqlite3
 
 import pytest
-from sqlglot import parse_one
+from sqlglot import exp, parse_one
 
 from core.chain.query_plan import QueryPlan
+from core.sql.candidate_feedback import _render
 from core.sql.candidate_plan import Catalog
 from core.sql.column_binding import validate_column_bindings
+from core.sql.sqlite_simulation import emulate_full_join
 from core.sql.structured_plan import valid_grain
 from core.sql.warehouse_steps import build
 
@@ -81,7 +83,9 @@ def run(warehouse, text):
     assert planned and planned.stages, text
     assert valid_grain(planned.sql, "hive", schema)
     assert not validate_column_bindings(planned.sql, schema, "hive")
-    return list(db.execute(parse_one(planned.sql, read="hive").sql(dialect="sqlite")))
+    allowed = [t["table_name"] for t in schema["tables"]]
+    stmt, _, _ = _render(planned.sql, "hive", allowed, schema)
+    return list(db.execute(stmt))
 
 
 PER_BUYER = "城市销售日表，只看人均实付额至少4元，用户数为正。输出城市代码、日期、用户数、实付额、人均实付额。"
@@ -144,6 +148,43 @@ def test_order_key_versus_event_key(warehouse):
 
 def test_refund_only_days_and_reverse_display_order(warehouse):
     assert run(warehouse, FLOW) == [(4, 0, 5, 20), (3, 8, 3, 25), (2, 26, 9, 20), (1, 6, 3, 3)]
+
+
+def test_cash_flow_keeps_unmatched_null_days_and_equal_events(warehouse, monkeypatch):
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 38, 5))
+    db, _ = warehouse
+    db.executescript("""
+        DELETE FROM purchases;
+        DELETE FROM returns_log;
+        INSERT INTO purchases VALUES
+          (1,10,8,NULL,10,NULL),(2,10,8,1,11,6),(3,10,8,1,11,6),(4,10,8,2,12,4);
+        INSERT INTO returns_log VALUES
+          (71,1,NULL,NULL),(72,2,2,1),(73,2,2,1),(74,2,3,3);
+    """)
+    # 两端未知日期不满足等值连接，应各留一行；同额事件分别计入各自发生日。
+    expected = [(None, 0, 0, 0), (None, 0, 0, 0), (1, 12, 0, 12), (2, 4, 2, 14), (3, 0, 3, 11)]
+    assert run(warehouse, FLOW.replace("降序", "升序")) == expected
+    assert run(warehouse, FLOW) == expected[::-1]
+
+
+def test_legacy_join_emulation_is_limited_to_daily_sums(warehouse):
+    _, schema = warehouse
+    sql = candidate(schema, FLOW).sql
+    tree = parse_one(sql, read="hive")
+    result = emulate_full_join(tree)
+    assert [j.side for j in result.find_all(exp.Join)] == ["LEFT", "LEFT"]
+    assert result.find(exp.Union).args["distinct"] is False
+    assert tree.find(exp.Join).side == "FULL"
+    for unsupported in (
+        sql.replace("p.event_day=r.event_day", "p.event_day<=>r.event_day"),
+        sql.replace("p.event_day=r.event_day", "p.event_day=r.event_day AND p.amount>0"),
+        sql.replace("SUM(pay_amount)", "SUM(RAND())"),
+        sql.replace("SELECT COALESCE", "SELECT DISTINCT COALESCE"),
+        sql.replace("FULL OUTER", "RIGHT"),
+    ):
+        assert unsupported != sql
+        query = parse_one(unsupported, read="hive")
+        assert emulate_full_join(query) is query
 
 
 def test_first_purchase_is_local_to_each_product(warehouse):

@@ -16,6 +16,7 @@ from sqlglot.optimizer.scope import traverse_scope
 
 from .candidate_plan import Candidate
 from .join_repair import _NAME, _catalog
+from .sqlite_simulation import emulate_full_join, emulate_global_having
 from .validator import is_safe_read_query, validate_query_scope
 
 
@@ -379,6 +380,10 @@ def _render(sql, dialect, tables, schema):
             simulation = query.copy()
         if not _day_intervals(simulation, schema):
             return None
+    if sqlite3.sqlite_version_info < (3, 39, 0) and dialect in ("mysql", "hive"):
+        simulation = emulate_global_having(simulation)
+        if dialect == "hive" and any(j.side == "FULL" for j in simulation.find_all(exp.Join)):
+            simulation = emulate_full_join(simulation)
     stmt = simulation.sql(dialect="sqlite", unsupported_level=ErrorLevel.RAISE)
     if not is_safe_read_query(stmt, "sqlite"):
         return None
